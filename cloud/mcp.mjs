@@ -2,7 +2,7 @@ import { videoStatus } from './video.mjs';
 // The cloud MCP endpoint: Streamable HTTP answered with plain JSON, without sessions or event streams. OAuthProvider has
 // checked the agent's token before a request gets here; ctx.props is the person who connected the agent.
 import { getServerByName } from 'partyserver';
-import { sessionIdentity, validateName } from './auth.mjs';
+import { mcpFileAge, mcpUploadAge, sessionIdentity, signMcpFile, signMcpUpload, validateName } from './auth.mjs';
 import { imageFormat, imageTypes, readBody } from './assets.mjs';
 import { base64, nanoStatus } from './nano-banana.mjs';
 import { model3dStatus, storeModelGlb } from './model3d.mjs';
@@ -16,6 +16,7 @@ const maxRequest = 30 * 1024 * 1024, maxUpload = 20 * 1024 * 1024, maxShown = 4.
 const instructions = 'Concept Graph team boards: prompts, images, 3D models and notes on a shared canvas. Start with list_boards, then get_board; look at images with get_image. '
   + 'Every change appears at once for everyone on the board, made in the name of the person who connected you, so ask before deleting boards, pages or much content. '
   + 'list_chat reads persistent board chat (50 per page); send_chat posts as this person, marked via agent, with an optional nodeId link. Viewers can use both. Chat is separate from canvas versions. '
+  + 'Move files with links, not base64: upload_image, upload_model and upload_video without data give a curl upload link, and get_file_links gives download links. '
   + 'start_run generates like the Generate button: Nano Banana or GPT Image on the team API keys with shared access and limits, Codex on this person\'s own computer through their open board.';
 const directory = env => env.Directory.get(env.Directory.idFromName('boards'));
 const json = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
@@ -37,6 +38,15 @@ async function boardAccess(env, user, id, needs) {
   return board;
 }
 const brief = ({ covers, ...board }) => board;
+// Instead of base64 in the call, the agent's own shell sends the file to a short-lived link (cloud/worker.mjs mcpUpload),
+// so the bytes never pass through its context. The answer it gets back is the asset ID to use next.
+const uploadMaxBytes = { image: 30 * 1024 * 1024, model: 80 * 1024 * 1024, video: 128 * 1024 * 1024 };
+async function uploadLink(env, user, siteOrigin, kind, boardId, next) {
+  const id = crypto.randomUUID(), token = await signMcpUpload({ kind, id, who: user.email, ...(boardId ? { boardId } : {}) }, env.SESSION_SECRET);
+  const uploadUrl = `${siteOrigin}/api/mcp-uploads/${id}?token=${token}`;
+  return { uploadUrl, method: 'PUT', command: `curl -sS --fail-with-body -T <file> '${uploadUrl}'`, maxBytes: uploadMaxBytes[kind], expiresAt: new Date(Date.now() + mcpUploadAge * 1000).toISOString(),
+    answer: `JSON with the asset ID${kind === 'image' ? ' (its extension follows the file: png, jpg, webp or gif)' : ''}; the link stores one file`, next };
+}
 const boardName = value => { try { return validateName(value, 80); } catch (cause) { fail(cause.message); } };
 
 // Account tools: what the Worker answers without opening a board.
@@ -62,7 +72,8 @@ const account = {
     catch (cause) { console.error('Could not close the deleted board:', cause); }
     return { deleted: board.id, restorableUntil: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() };
   },
-  upload_image: async (env, user, args) => {
+  upload_image: async (env, user, args, siteOrigin) => {
+    if (args.data === undefined) return uploadLink(env, user, siteOrigin, 'image', null, 'add_image_node, a custom node, or a model poster');
     const bytes = decode(args.data);
     if (bytes.length > maxUpload) fail('Images can be at most 20 MB.');
     let format;
@@ -71,14 +82,27 @@ const account = {
     await env.FILES.put(`assets/${asset}`, bytes, { httpMetadata: { contentType: imageTypes[format] } });
     return { asset };
   },
-  upload_model: async (env, user, args) => {
+  upload_model: async (env, user, args, siteOrigin) => {
     await boardAccess(env, user, args.boardId, 'edit');
+    if (args.data === undefined) return uploadLink(env, user, siteOrigin, 'model', args.boardId, 'add_model_node');
     if (args.data.length > Math.ceil(maxUpload / 3) * 4) fail('3D models uploaded through MCP can be at most 20 MB.');
     const bytes = decode(args.data);
     if (bytes.length > maxUpload) fail('3D models uploaded through MCP can be at most 20 MB.');
     const asset = `${crypto.randomUUID()}.glb`;
     try { return { asset, bytes: await storeModelGlb(new Response(bytes), env.FILES, asset) }; }
     catch (cause) { fail(cause.message); }
+  },
+  upload_video: async (env, user, args, siteOrigin) => {
+    await boardAccess(env, user, args.boardId, 'edit');
+    return uploadLink(env, user, siteOrigin, 'video', args.boardId, 'add_video_clip');
+  },
+  // Download links: the agent saves files with its own shell instead of receiving their bytes.
+  get_file_links: async (env, user, args, siteOrigin) => {
+    const expiresAt = new Date(Date.now() + mcpFileAge * 1000).toISOString();
+    return { expiresAt, files: await Promise.all(args.assets.map(async asset => {
+      const object = await env.FILES.head(`assets/${asset}`);
+      return object ? { asset, url: `${siteOrigin}/api/mcp-files/${asset}?token=${await signMcpFile(asset, env.SESSION_SECRET)}`, bytes: object.size } : { asset, error: 'Not found.' };
+    })) };
   },
   // As on the board, the shared preview stands in for the original when there is one.
   get_image: async (env, user, args) => {
@@ -110,7 +134,7 @@ async function call(env, user, name, args, siteOrigin) {
   const tool = toolByName.get(name);
   if (!tool) return null;
   checkArgs(args, tool.inputSchema);
-  if (tool.account) return account[name](env, user, args);
+  if (tool.account) return account[name](env, user, args, siteOrigin);
   const board = await boardAccess(env, user, args.boardId, tool.access);
   const answer = await (await getServerByName(env.BoardRoom, board.id)).mcp({ tool: name, args, user, siteOrigin });
   if (answer.error) fail(answer.error);

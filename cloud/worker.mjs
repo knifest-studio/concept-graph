@@ -1,9 +1,9 @@
 import { videoStatus, storeVideoMp4 } from './video.mjs';
-import { verifyVideoInput } from './auth.mjs';
+import { mcpUploadAge, verifyMcpFile, verifyMcpUpload, verifyVideoInput } from './auth.mjs';
 import { getServerByName, routePartykitRequest } from 'partyserver';
 import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
 import { devLoginEnabled, googleCallback, googleSignIn, recordLogin, sessionCookie, sessionIdentity, sessionUser, signSession, validateName } from './auth.mjs';
-import { assetPattern, imageFormat, imageTypes, assetTypes, readBody } from './assets.mjs';
+import { assetPattern, imageFormat, imageTypes, assetTypes, readBody, MAX_IMAGE_BYTES } from './assets.mjs';
 import { privacyHtml } from './privacy.mjs';
 import { nanoSettings, nanoStatus } from './nano-banana.mjs';
 import { gptImageStatus } from './gpt-image.mjs';
@@ -160,6 +160,44 @@ async function versionRoute(request, env, user, url, boardId, versionId) {
   return result.error ? error(result.error, result.status) : json(result);
 }
 
+// A file a signed link names, whole or by byte range (MP4 only): only a request that asks for a range gets one (206);
+// a plain fetch, as fal or curl makes, gets the whole file (200).
+async function signedAsset(request, env, asset) {
+  const method = request.method;
+  if (!['GET', 'HEAD'].includes(method)) return error('Method not allowed.', 405);
+  const ranged = asset.endsWith('.mp4') && request.headers.has('Range');
+  const object = await env.FILES.get(`assets/${asset}`, ranged ? { range: request.headers } : undefined);
+  if (!object) return error('Asset not found.', 404);
+  const headers = { 'Content-Type': assetTypes[asset.split('.').pop()], 'Content-Length': String(object.size), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+  if (asset.endsWith('.mp4')) {
+    headers['Accept-Ranges'] = 'bytes';
+    if (ranged && object.range) { const range = object.range, offset = Number.isFinite(range.suffix) ? object.size - range.suffix : Number.isFinite(range.offset) ? range.offset : 0, length = Number.isFinite(range.length) ? range.length : object.size - offset; headers['Content-Range'] = `bytes ${offset}-${offset + length - 1}/${object.size}`; headers['Content-Length'] = String(length); }
+  }
+  return new Response(method === 'HEAD' ? null : object.body, { status: ranged && object.range ? 206 : 200, headers });
+}
+
+// An agent's shell sends a file to the link upload_image, upload_model or upload_video gave (cloud/mcp.mjs). The link
+// names the new asset's ID, so it stores one file; board uploads check the person can still edit that board.
+const uploadKinds = { image: Object.keys(imageTypes), model: ['glb'], video: ['mp4'] };
+async function mcpUpload(request, env, id, token) {
+  const grant = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/.test(id) && await verifyMcpUpload(token, id, env.SESSION_SECRET);
+  if (!grant || !uploadKinds[grant.kind]) return error(`Upload link expired or invalid. Links last ${mcpUploadAge / 60} minutes; ask for a new one.`, 403);
+  if (!['PUT', 'POST'].includes(request.method)) return error('Send the file with PUT, e.g. curl -T file.', 405);
+  for (const extension of uploadKinds[grant.kind]) if (await env.FILES.head(`assets/${id}.${extension}`)) return error('This upload link was already used. Ask for a new one.', 409);
+  if (grant.kind !== 'image') {
+    const board = boardPattern.test(grant.boardId || '') && await directory(env).boardFor(grant.boardId, grant.who);
+    if (!board?.role) return error('Board not found.', 404);
+    if (!canEdit(board.role)) return error('You can only view this board.', 403);
+  }
+  try {
+    if (grant.kind === 'model') return json({ asset: `${id}.glb`, bytes: await storeModelGlb(request, env.FILES, `${id}.glb`, request.signal) });
+    if (grant.kind === 'video') return json({ asset: `${id}.mp4`, bytes: await storeVideoMp4(request, env.FILES, `${id}.mp4`, request.signal) });
+    const bytes = await readBody(request, MAX_IMAGE_BYTES), format = imageFormat(bytes), asset = `${id}.${format}`;
+    await env.FILES.put(`assets/${asset}`, bytes, { httpMetadata: { contentType: imageTypes[format] } });
+    return json({ asset, bytes: bytes.length });
+  } catch (cause) { return error(cause.status === 413 ? 'Images can be at most 30 MB.' : cause.message, cause.status === 413 ? 413 : 400); }
+}
+
 async function route(request, env) {
   const url = new URL(request.url), path = url.pathname, method = request.method;
   if (path === '/concept-graph-helper-downloads.json') {
@@ -222,18 +260,14 @@ async function route(request, env) {
   if (path.startsWith('/api/video-inputs/')) {
     const asset = path.slice('/api/video-inputs/'.length);
     if (!/^[\da-f-]{36}\.(png|jpg|webp|mp4)$/.test(asset) || !await verifyVideoInput(url.searchParams.get('token'), asset, env.SESSION_SECRET)) return error('Image link expired or invalid.', 403);
-    if (!['GET', 'HEAD'].includes(method)) return error('Method not allowed.', 405);
-    // Only a request that asks for a byte range gets one (206); a plain fetch, as fal makes, gets the whole file (200).
-    const ranged = asset.endsWith('.mp4') && request.headers.has('Range');
-    const object = await env.FILES.get(`assets/${asset}`, ranged ? { range: request.headers } : undefined);
-    if (!object) return error('Asset not found.', 404);
-    const headers = { 'Content-Type': assetTypes[asset.split('.').pop()], 'Content-Length': String(object.size), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
-    if (asset.endsWith('.mp4')) {
-      headers['Accept-Ranges'] = 'bytes';
-      if (ranged && object.range) { const range = object.range, offset = Number.isFinite(range.suffix) ? object.size - range.suffix : Number.isFinite(range.offset) ? range.offset : 0, length = Number.isFinite(range.length) ? range.length : object.size - offset; headers['Content-Range'] = `bytes ${offset}-${offset + length - 1}/${object.size}`; headers['Content-Length'] = String(length); }
-    }
-    return new Response(method === 'HEAD' ? null : object.body, { status: ranged && object.range ? 206 : 200, headers });
+    return signedAsset(request, env, asset);
   }
+  if (path.startsWith('/api/mcp-files/')) {
+    const asset = path.slice('/api/mcp-files/'.length);
+    if (!assetPattern.test(asset) || !await verifyMcpFile(url.searchParams.get('token'), asset, env.SESSION_SECRET)) return error('Download link expired or invalid. Ask get_file_links for a new one.', 403);
+    return signedAsset(request, env, asset);
+  }
+  if (path.startsWith('/api/mcp-uploads/')) return mcpUpload(request, env, path.slice('/api/mcp-uploads/'.length), url.searchParams.get('token'));
   const protectedPath = path.startsWith('/api/') || path.startsWith('/assets/') || path.startsWith('/downloads/') || path.startsWith('/parties/');
   const user = protectedPath ? await sessionUser(request, env.SESSION_SECRET) : null;
   if (protectedPath && !user) return error('Sign in required.', 401);

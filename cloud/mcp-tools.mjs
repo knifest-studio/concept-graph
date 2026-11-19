@@ -10,6 +10,7 @@ import { maxSections, nextSectionName, sectionDefault, sectionMinimum, sectionPa
 import { maxLayer, nextLayer } from '../src/layers.mjs';
 import { switchNodeTemplate } from '../src/node-template.mjs';
 import { upscaleSettings } from './upscale.mjs';
+import { mp4Info } from '../src/video-assets.mjs';
 
 // Expected failures carry `expected`: the agent sees the message, and nothing is logged as a fault.
 export const fail = message => { throw Object.assign(new Error(message), { expected: true }); };
@@ -26,6 +27,8 @@ const boardId = text('Board ID from list_boards', { pattern: uuid });
 const itemId = text('Node, connection, group or section ID from get_board', { minLength: 1, maxLength: 120 });
 const assetId = text('Image asset ID, as in image nodes or from upload_image', { pattern: '^[\\da-f-]{36}\\.(png|jpg|webp|gif)$' });
 const modelAssetId = text('GLB asset ID from upload_model', { pattern: '^[\\da-f-]{36}\\.glb$' });
+const videoAssetId = text('MP4 asset ID from upload_video', { pattern: '^[\\da-f-]{36}\\.mp4$' });
+const fileAssetId = text('Asset ID of an image, GLB model or MP4 video, as in get_board', { pattern: '^[\\da-f-]{36}\\.(png|jpg|webp|gif|glb|mp4)$' });
 const runId = text('Run ID from list_runs', { pattern: uuid });
 const templateId = text('Custom node ID from list_templates', { pattern: uuid });
 const position = object({ x: number('Canvas x'), y: number('Canvas y') }, ['x', 'y']);
@@ -146,8 +149,11 @@ define('list_boards', 'List the cloud boards this person can open, newest first,
 define('create_board', 'Create an empty private board owned by this person.', { name: text('Board name', { minLength: 1, maxLength: 80 }) }, ['name'], { account: true });
 define('rename_board', 'Rename a board. Only its owner can.', { boardId, name: text('New board name', { minLength: 1, maxLength: 80 }) }, ['boardId', 'name'], { account: true });
 define('delete_board', 'Delete a board for everyone. It stays in its owner’s Recently deleted for 30 days, where they can restore it, and is then erased. Only its owner can, and only by repeating its exact current name. Ask the user first.', { boardId, confirmName: text('The board’s exact current name', { minLength: 1, maxLength: 80 }) }, ['boardId', 'confirmName'], { account: true, destructive: true });
-define('upload_image', 'Upload a PNG, JPEG, WebP or GIF (at most 20 MB) and get its asset ID for add_image_node or a custom node.', { data: text('The image file, base64-encoded', { minLength: 8, maxLength: 28 * 1024 * 1024 }) }, ['data'], { account: true });
-define('upload_model', 'Upload a base64 GLB (at most 20 MB) for a cloud board you can edit. No generator access or cost. Then place it with add_model_node.', { boardId, data: text('GLB file, base64-encoded', { minLength: 8, maxLength: 28 * 1024 * 1024 }) }, ['boardId', 'data'], { account: true });
+const linkAdvice = 'Leave out data to get a one-time upload link instead: send the file from your shell with the curl command it gives (the link lasts 15 minutes and stores one file) and read the asset ID from its answer. Prefer the link whenever you can run commands, because base64 data passes the whole file through your context.';
+define('upload_image', `Upload a PNG, JPEG, WebP or GIF and get its asset ID for add_image_node, a custom node or a model poster. ${linkAdvice} Through the link an image can be 30 MB, as base64 20 MB.`, { data: text('The image file, base64-encoded. Leave out to get an upload link', { minLength: 8, maxLength: 28 * 1024 * 1024 }) }, [], { account: true });
+define('upload_model', `Upload a GLB for a cloud board you can edit and get its asset ID for add_model_node. No generator access or cost. ${linkAdvice} Through the link a model can be 80 MB, as base64 20 MB.`, { boardId, data: text('GLB file, base64-encoded. Leave out to get an upload link', { minLength: 8, maxLength: 28 * 1024 * 1024 }) }, ['boardId'], { account: true });
+define('upload_video', 'Get a one-time link to upload an MP4 (at most 128 MB) for a cloud board you can edit: send the file from your shell with the curl command it gives (the link lasts 15 minutes), then place the asset ID from its answer with add_video_clip. No generator access or cost.', { boardId }, ['boardId'], { account: true });
+define('get_file_links', 'Get download links, valid for an hour, for images, GLB models and MP4 videos by asset ID, so your shell can save the files (e.g. curl -o) without their bytes passing through your context. To look at an image yourself, use get_image.', { assets: array('Asset IDs from get_board, get_run or an upload', fileAssetId, { minItems: 1, maxItems: 20, uniqueItems: true }) }, ['assets'], { access: 'view', account: true, writes: false });
 define('get_image', 'Look at images: returns each as image content. Uses the board preview (at most 1024 px) when one exists; pass original for full size.', { boardId, nodeId: itemId, assets: array('Image asset IDs from image nodes or poster IDs from model nodes', assetId, { minItems: 1, maxItems: 6, uniqueItems: true }), original: boolean('Return the original files instead of previews') }, [], { access: 'view', account: true });
 
 define('get_board', 'Read a board as it is now: pages, nodes (each with its page and estimated size on the canvas), connections, groups, sections, custom nodes and recent generations, plus the revision apply_graph needs. Prompts are text nodes; images are image nodes whose asset get_image shows. Video nodes have an MP4 asset, optional poster, duration and optional width/height/fps. Uploaded videos have uploaded:true and fileName; generated videos have videoModel, videoResolution, endpoint and approximate usd. Connect either to a Video prompt; #n numbers images and videos together. Models have a GLB asset, name, optional poster, modeler (hunyuan/trellis/rodin/tripo), uploaded (boolean), fileName (original upload name), source {nodeId, name}, bytes (GLB size), usd (per-model charged estimate), createdAt and author. Older models may lack these facts; recent runs can supply generator and timing. get_image with boardId and nodeId shows their poster. A section holds whatever lies inside it and stores no member list.',
@@ -213,6 +219,20 @@ define('add_model_node', 'Place an uploaded GLB on a cloud board. No generator a
     }, run: ctx => {
       const { args } = ctx;
       return addNode(ctx, 'model', { asset: args.asset, ...(args.poster ? { poster: args.poster } : {}), name: uniqueModelName(ctx.graph.nodes, args.name?.trim() || args.fileName?.replace(/\.glb$/i, '') || '3D model'), ...(args.fileName ? { fileName: args.fileName } : {}), bytes: ctx.prepared.bytes, uploaded: true }, targetPage(ctx.graph, args.pageId), args.position);
+    }
+  });
+define('add_video_clip', 'Place an uploaded MP4 on a cloud board as a video, e.g. to connect into a Video prompt as a motion or style reference. Its duration and size are read from the file. No generator access or cost. Without a poster, the board makes one from the first frame when someone opens it.',
+  { asset: videoAssetId, poster: assetId, name: text('Visible video name', { minLength: 1, maxLength: 120 }), fileName: text('Original MP4 file name', { minLength: 1, maxLength: 1000 }), position: at, pageId }, ['asset'], {
+    prepare: async (args, env) => {
+      const file = await env.FILES.head(`assets/${args.asset}`);
+      if (!file) fail('Video not found. Upload it with upload_video first.');
+      await assetsExist(env, args.poster ? [args.poster] : []);
+      const read = async (offset, length) => { const part = await env.FILES.get(`assets/${args.asset}`, { range: { offset, length: Math.max(1, Math.min(length, file.size - offset)) } }); return part ? new Uint8Array(await part.arrayBuffer()) : new Uint8Array(); };
+      return { bytes: file.size, ...await mp4Info(read, file.size) };
+    }, run: ctx => {
+      const { args } = ctx, { bytes, duration, width, height, aspect } = ctx.prepared;
+      const name = (args.name?.trim() || args.fileName?.replace(/\.mp4$/i, '').trim() || 'Video').slice(0, 120);
+      return addNode(ctx, 'video', { asset: args.asset, name, ...(args.fileName ? { fileName: args.fileName } : {}), uploaded: true, bytes, ...(duration ? { duration } : {}), ...(width ? { width, height, aspect } : {}), ...(args.poster ? { poster: args.poster } : {}) }, targetPage(ctx.graph, args.pageId), args.position);
     }
   });
 define('add_image_node', 'Put an uploaded image on the board, e.g. as a reference to connect into a prompt.', { asset: assetId, caption: text('Visible image name used to refer to it in prompts', { maxLength: 120 }), label: text('Original file name. Used to derive a name when caption is omitted', { maxLength: 100000 }), position: at, pageId }, ['asset'],

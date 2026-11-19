@@ -205,3 +205,17 @@ export async function verifyVideoInput(token, asset, secret, now) {
   const value = await verifyPayload(token, secret, 20 * 60, now);
   return value?.purpose === 'video-input' && value.asset === asset;
 }
+
+// Links an agent's own shell uses to send or fetch a file directly (curl), so the bytes never pass through the agent's
+// context as base64. An upload link names one new asset ID, the kind of file and who asked; neither is a sign-in session.
+export const mcpUploadAge = 15 * 60, mcpFileAge = 60 * 60;
+export const signMcpUpload = (grant, secret, now) => signPayload({ purpose: 'mcp-upload', ...grant }, secret, now);
+export async function verifyMcpUpload(token, id, secret, now) {
+  const value = await verifyPayload(token, secret, mcpUploadAge, now);
+  return value?.purpose === 'mcp-upload' && value.id === id ? value : null;
+}
+export const signMcpFile = (asset, secret, now) => signPayload({ purpose: 'mcp-file', asset }, secret, now);
+export async function verifyMcpFile(token, asset, secret, now) {
+  const value = await verifyPayload(token, secret, mcpFileAge, now);
+  return value?.purpose === 'mcp-file' && value.asset === asset;
+}

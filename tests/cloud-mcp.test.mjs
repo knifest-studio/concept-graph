@@ -126,7 +126,12 @@ function setup(t, settings = {}) {
     BoardRoom: { idFromName: name => name, get: name => rooms.get(name) || room(name) },
     FILES: {
       async put(key, bytes, metadata) { files.set(key, { bytes: new Uint8Array(bytes), size: bytes.byteLength, ...metadata }); },
-      async get(key) { const file = files.get(key); return file ? { size: file.size, httpMetadata: file.httpMetadata, arrayBuffer: async () => file.bytes.slice().buffer } : null; },
+      // A range given as { offset, length } reads only those bytes, as R2 does.
+      async get(key, options) {
+        const file = files.get(key), range = Number.isFinite(options?.range?.offset) ? options.range : null;
+        const bytes = file && range ? file.bytes.slice(range.offset, range.offset + (range.length ?? file.size)) : file?.bytes.slice();
+        return file ? { size: file.size, httpMetadata: file.httpMetadata, arrayBuffer: async () => bytes.buffer, get body() { return new Blob([bytes]).stream(); } } : null;
+      },
       async head(key) { return files.get(key) || null; },
     },
     ASSETS: { fetch: async () => new Response('static') },
@@ -468,6 +473,95 @@ runtimeTest('UI and MCP enforce separate 3D access and whoami reports it indepen
   const usage = (await lead.tool('whoami')).model3d; assert.equal(usage.usedToday, 2); assert.equal(usage.teamSpentUsd, .75);
   directory.changeTeamAccess('owner@studio.example', { model3d: { email: 'lead@studio.example', allowed: false } });
   assert.equal((await lead.tool('whoami')).model3d.allowed, false); assert.equal((await start()).status, 403);
+});
+
+// A minimal MP4: ftyp, mdat and a moov with one video track, the moov first or last as encoders write it.
+function mp4({ width = 320, height = 180, seconds = 2.5, moovFirst = false, turned = false } = {}) {
+  const box = (type, ...parts) => { const body = Buffer.concat(parts), head = Buffer.alloc(8); head.writeUInt32BE(8 + body.length); head.write(type, 4, 'latin1'); return Buffer.concat([head, body]); };
+  const mvhd = Buffer.alloc(100); mvhd.writeUInt32BE(1000, 12); mvhd.writeUInt32BE(seconds * 1000, 16);
+  const tkhd = Buffer.alloc(84); tkhd.writeUInt32BE(width * 65536, 76); tkhd.writeUInt32BE(height * 65536, 80);
+  if (turned) { tkhd.writeInt32BE(0x10000, 44); tkhd.writeInt32BE(-0x10000, 52); } else { tkhd.writeInt32BE(0x10000, 40); tkhd.writeInt32BE(0x10000, 56); }
+  const hdlr = Buffer.alloc(24); hdlr.write('vide', 8, 'latin1');
+  const sound = box('trak', box('tkhd', Buffer.alloc(84)), box('mdia', box('hdlr', Buffer.from('\0\0\0\0\0\0\0\0soun\0\0\0\0\0\0\0\0\0\0\0\0', 'latin1'))));
+  const moov = box('moov', box('mvhd', mvhd), sound, box('trak', box('tkhd', tkhd), box('mdia', box('hdlr', hdlr))));
+  const ftyp = box('ftyp', Buffer.from('isom\0\0\0\0isom', 'latin1')), mdat = box('mdat', Buffer.alloc(64, 7));
+  return new Uint8Array(moovFirst ? Buffer.concat([ftyp, moov, mdat]) : Buffer.concat([ftyp, mdat, moov]));
+}
+
+test('mp4Info reads duration and shown size wherever the moov sits, and turned phone clips stand upright', async () => {
+  const { mp4Info } = await import('../src/video-assets.mjs');
+  const info = bytes => mp4Info(async (offset, length) => bytes.slice(offset, offset + length), bytes.length);
+  assert.deepEqual(await info(mp4()), { duration: 2.5, width: 320, height: 180, aspect: 180 / 320 });
+  assert.deepEqual(await info(mp4({ moovFirst: true, seconds: 4 })), { duration: 4, width: 320, height: 180, aspect: 180 / 320 });
+  assert.deepEqual(await info(mp4({ turned: true })), { duration: 2.5, width: 180, height: 320, aspect: 320 / 180 });
+  assert.deepEqual(await info(mp4().slice(0, 40)), {});
+  assert.deepEqual(await info(new TextEncoder().encode('not a video at all')), {});
+});
+
+test('MCP upload and download links expire, fit only their own file and are never sessions', async () => {
+  const { signMcpUpload, verifyMcpUpload, signMcpFile, verifyMcpFile, mcpUploadAge, mcpFileAge } = await import('../cloud/auth.mjs');
+  const id = '12345678-1234-1234-1234-123456789abc', start = Date.now() - 1000;
+  const token = await signMcpUpload({ kind: 'image', id, who: 'lead@studio.example' }, 'session-test', start);
+  assert.equal((await verifyMcpUpload(token, id, 'session-test')).who, 'lead@studio.example');
+  assert.equal(await verifyMcpUpload(token, '12345678-1234-1234-1234-123456789abd', 'session-test'), null);
+  assert.equal(await verifyMcpUpload(token, id, 'other-secret'), null);
+  assert.equal(await verifyMcpUpload(token, id, 'session-test', start + mcpUploadAge * 1000 + 1000), null);
+  const file = await signMcpFile(`${id}.png`, 'session-test', start);
+  assert.equal(await verifyMcpFile(file, `${id}.png`, 'session-test'), true);
+  assert.equal(await verifyMcpFile(file, `${id}.jpg`, 'session-test'), false);
+  assert.equal(await verifyMcpFile(file, `${id}.png`, 'session-test', start + mcpFileAge * 1000 + 1000), false);
+  assert.equal(await verifyMcpUpload(file, id, 'session-test'), null);
+});
+
+runtimeTest('MCP upload links take images, GLBs and MP4s from a shell, once each, and download links return the files', async t => {
+  const { cubeGlb } = await import('./fixtures/cube-glb.mjs');
+  const { request, directory, files } = setup(t), lead = await connect(request, 'lead@studio.example'), helper = await connect(request, 'helper@studio.example', 'Helper');
+  const { board } = await lead.tool('create_board', { name: 'Links' }), boardId = board.id;
+  const send = (link, body, method = 'PUT') => { const url = new URL(link.uploadUrl); return request(url.pathname + url.search, { method, body }); };
+  const image = await lead.tool('upload_image');
+  assert.match(image.uploadUrl, /^http:\/\/localhost:8787\/api\/mcp-uploads\/[\da-f-]{36}\?token=/);
+  assert.equal(image.command, `curl -sS --fail-with-body -T <file> '${image.uploadUrl}'`); assert.equal(image.maxBytes, 30 * 1024 * 1024);
+  const stored = await (await send(image, png(400, 200))).json();
+  assert.equal(stored.asset, `${new URL(image.uploadUrl).pathname.split('/').pop()}.png`); assert.ok(files.has(`assets/${stored.asset}`));
+  assert.equal((await send(image, png(10, 10))).status, 409);
+  assert.equal((await request(new URL(image.uploadUrl).pathname + new URL(image.uploadUrl).search, { method: 'DELETE' })).status, 405);
+  const forged = new URL(image.uploadUrl); forged.pathname = '/api/mcp-uploads/12345678-1234-1234-1234-123456789abc';
+  assert.equal((await request(forged.pathname + forged.search, { method: 'PUT', body: png() })).status, 403);
+  assert.equal((await request('/api/mcp-uploads/12345678-1234-1234-1234-123456789abc?token=x', { method: 'PUT', body: png() })).status, 403);
+  assert.match((await (await send(await lead.tool('upload_image'), new TextEncoder().encode('not an image'))).json()).error, /PNG, JPEG/);
+  const placed = await lead.tool('add_image_node', { boardId, asset: stored.asset });
+  assert.ok(placed.nodeId);
+
+  const model = await (await send(await lead.tool('upload_model', { boardId }), cubeGlb(), 'POST')).json();
+  assert.match(model.asset, /^[\da-f-]{36}\.glb$/); assert.equal(model.bytes, cubeGlb().length);
+  directory.changeSharing(boardId, 'lead@studio.example', { member: { email: 'helper@studio.example', role: 'view' } });
+  assert.match((await helper.tool('upload_model', { boardId })).error, /only view/);
+  assert.match((await helper.tool('upload_video', { boardId })).error, /only view/);
+  // The role is checked again when the file arrives.
+  directory.changeSharing(boardId, 'lead@studio.example', { member: { email: 'helper@studio.example', role: 'edit' } });
+  const late = await helper.tool('upload_video', { boardId });
+  directory.changeSharing(boardId, 'lead@studio.example', { member: { email: 'helper@studio.example', role: 'view' } });
+  assert.equal((await send(late, mp4())).status, 403);
+
+  const clip = await (await send(await lead.tool('upload_video', { boardId }), mp4())).json();
+  assert.match(clip.asset, /^[\da-f-]{36}\.mp4$/); assert.equal(clip.bytes, mp4().length);
+  assert.match((await (await send(await lead.tool('upload_video', { boardId }), png())).json()).error, /MP4/);
+  const { nodeId } = await lead.tool('add_video_clip', { boardId, asset: clip.asset, fileName: 'Walk cycle.mp4', position: { x: 10, y: 20 } });
+  const node = (await lead.tool('get_board', { boardId })).nodes.find(item => item.id === nodeId);
+  assert.equal(node.type, 'video'); assert.deepEqual(node.position, { x: 10, y: 20 });
+  assert.deepEqual(Object.fromEntries(['name', 'fileName', 'uploaded', 'bytes', 'duration', 'width', 'height'].map(key => [key, node.data[key]])), { name: 'Walk cycle', fileName: 'Walk cycle.mp4', uploaded: true, bytes: mp4().length, duration: 2.5, width: 320, height: 180 });
+  assert.match((await lead.tool('add_video_clip', { boardId, asset: '12345678-1234-1234-1234-123456789abc.mp4' })).error, /upload_video/);
+  assert.match((await helper.tool('add_video_clip', { boardId, asset: clip.asset })).error, /only view/);
+
+  const { files: links } = await helper.tool('get_file_links', { assets: [stored.asset, clip.asset, '12345678-1234-1234-1234-123456789abc.png'] });
+  const fetched = new URL(links[0].url), response = await request(fetched.pathname + fetched.search);
+  assert.equal(response.status, 200); assert.equal(response.headers.get('Content-Type'), 'image/png');
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), png(400, 200));
+  const video = new URL(links[1].url);
+  assert.deepEqual(new Uint8Array(await (await request(video.pathname + video.search)).arrayBuffer()), mp4());
+  assert.equal(links[2].error, 'Not found.');
+  assert.equal((await request(fetched.pathname + video.search)).status, 403);
+  assert.equal((await request(`${fetched.pathname}?token=nope`)).status, 403);
 });
 
 runtimeTest('MCP GLB upload and placement work without generator access, reject invalid models and refuse viewers', async t => {
