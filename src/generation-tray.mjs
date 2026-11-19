@@ -132,3 +132,10 @@ export function generationFocusNodes(run, nodes, groups) {
   for (const group of groups) if (group.collapsed && group.nodeIds.some(id => ids.has(id))) ids.add(group.id);
   return nodes.filter(node => !node.hidden && (ids.has(node.id) || (node.type === 'pending' && node.data.runId === run.id))).map(node => ({ id: node.id }));
 }
+
+// What of a finished generation is gone from the board: how many of its results, and whether nothing at all is left
+// to show (its prompt and every result deleted). History marks these instead of jumping to an empty spot.
+export function runRemains(run, nodeIds) {
+  const outputs = run.outputIds || [], deleted = outputs.filter(id => !nodeIds.has(id)).length;
+  return { deleted, total: outputs.length, nowhere: !nodeIds.has(run.nodeId) && deleted === outputs.length };
+}

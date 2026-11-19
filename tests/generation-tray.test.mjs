@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { advanceTray, formatElapsed, generationRows, generationFocusNodes, partialFailure, readTrayPreference, retireRows, sameRows, trayPreferenceKey, traySummary, traySummaryText, trayTone, writeTrayPreference } from '../src/generation-tray.mjs';
+import { advanceTray, formatElapsed, generationRows, generationFocusNodes, runRemains, partialFailure, readTrayPreference, retireRows, sameRows, trayPreferenceKey, traySummary, traySummaryText, trayTone, writeTrayPreference } from '../src/generation-tray.mjs';
 import { setLanguage } from '../src/i18n.mjs';
 import { canvasView } from '../src/canvas.mjs';
 import { model3dModels } from '../graph.mjs';
@@ -179,4 +179,16 @@ test('focus targets the prompt and outputs, using a visible collapsed group when
   const view = canvasView(nodes, [], groups);
   assert.deepEqual(generationFocusNodes(run('r', 'completed', { outputIds: ['a', 'b', 'deleted'] }), view.nodes, groups), [{ id: 'outputs' }, { id: 'prompt' }]);
   assert.deepEqual(generationFocusNodes({ nodeId: 'deleted' }, view.nodes, groups), []);
+});
+
+test('History knows how much of a generation is gone from the board', () => {
+  const ids = new Set(['prompt', 'a', 'b']);
+  assert.deepEqual(runRemains({ nodeId: 'prompt', outputIds: ['a', 'b'] }, ids), { deleted: 0, total: 2, nowhere: false });
+  assert.deepEqual(runRemains({ nodeId: 'prompt', outputIds: ['a', 'x', 'y'] }, ids), { deleted: 2, total: 3, nowhere: false });
+  // Results gone but the prompt stays: History still shows the prompt.
+  assert.deepEqual(runRemains({ nodeId: 'prompt', outputIds: ['x'] }, ids), { deleted: 1, total: 1, nowhere: false });
+  assert.deepEqual(runRemains({ nodeId: 'gone', outputIds: ['x', 'y'] }, ids), { deleted: 2, total: 2, nowhere: true });
+  // A failed run had no results; with its prompt deleted there is nothing left to show.
+  assert.deepEqual(runRemains({ nodeId: 'gone' }, ids), { deleted: 0, total: 0, nowhere: true });
+  assert.deepEqual(runRemains({ nodeId: 'gone', outputIds: ['a'] }, ids), { deleted: 0, total: 1, nowhere: false });
 });
