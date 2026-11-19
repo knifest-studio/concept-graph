@@ -1045,6 +1045,11 @@ export default {
 
   // Generation history and Codex usage
   'Show this generation': 'Показати цю генерацію',
+  'Deleted from the board': 'Видалено з дошки',
+  'Its prompt and results were deleted, so there is nothing to show': 'Промпт і результати цієї генерації видалено, тож показати нічого',
+  'Result deleted': 'Результат видалено',
+  'All results deleted ({count})': 'Усі результати видалено ({count})',
+  '{count} of {total} results deleted': 'Видалено {count} з {total} результатів',
   'description': 'опис',
   'Cancel generation': 'Скасувати генерацію',
   'Cancel run': 'Скасувати генерацію',
