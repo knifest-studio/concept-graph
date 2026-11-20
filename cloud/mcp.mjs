@@ -135,9 +135,11 @@ async function call(env, user, name, args, siteOrigin) {
   if (!tool) return null;
   checkArgs(args, tool.inputSchema);
   if (tool.account) return account[name](env, user, args, siteOrigin);
-  const board = await boardAccess(env, user, args.boardId, tool.access);
-  const answer = await (await getServerByName(env.BoardRoom, board.id)).mcp({ tool: name, args, user, siteOrigin });
-  if (answer.error) fail(answer.error);
+  const board = await boardAccess(env, user, args.boardId, tool.access), room = await getServerByName(env.BoardRoom, board.id);
+  // Heavy work (cutting images) runs here, in the Worker's own memory; the room only places the result.
+  const prepared = tool.work && await tool.work(env, args, await room.mcpNode(args.nodeId));
+  const answer = await room.mcp({ tool: name, args, user, siteOrigin, ...(prepared ? { prepared } : {}) });
+  if (answer.error) { if (prepared) await tool.discard?.(env, prepared); fail(answer.error); }
   return name === 'get_board' ? { board: { id: board.id, name: board.name, role: board.role, access: board.access, ownerName: board.ownerName }, ...answer.value } : answer.value;
 }
 

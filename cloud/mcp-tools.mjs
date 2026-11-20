@@ -4,13 +4,17 @@ import { nameImageConnections, videoSource } from '../graph.mjs';
 // board. Board tools run inside the board's room (BoardRoom.mcp), so every edit reaches the people on the board at once.
 import { alignNodes, captureSections, detachArrows, estimatedSize, moveCaptured, moveGroup, pruneGroups, sectionContents, wrapBounds } from '../src/canvas.mjs';
 import { arrowPalette, boardAuthor, canAttachArrow, canAttachStamp, drawingFromStroke, penPalette, penWidths, reconcileArrows, shapeDefault, shapeKinds, shapePalette, shiftArrow, stamps, stickyPalette, arrowPosition } from '../src/annotations.mjs';
-import { aspectRatios, byConnection, describeTask, duplicateNodes, generationFields, generators, isGptImage, imageSize, imageSizes, mainImageFor, maxUpscaleImages, maxModel3dImages, model3dTask, modelers, maxVariants, nanoOnlyRatios, reconcileStampGraph, templatePalette, templateSnapshot, upscalers, upscaleTask, validateGraph, imageName, uniqueImageName, uniqueModelName } from '../graph.mjs';
+import { aspectRatios, byConnection, captionHeight, describeTask, duplicateNodes, generationFields, generators, isGptImage, imageSize, imageSizes, mainImageFor, maxUpscaleImages, maxModel3dImages, model3dTask, modelers, maxVariants, nanoOnlyRatios, reconcileStampGraph, templatePalette, templateSnapshot, upscalers, upscaleTask, validateGraph, imageName, uniqueImageName, uniqueModelName } from '../graph.mjs';
 import { boardPages, defaultPages, maxPages, nextPageName, nodePage, pageContent, pageField, pageName, targetPage } from '../src/pages.mjs';
 import { maxSections, nextSectionName, sectionDefault, sectionMinimum, sectionPalette } from '../src/sections.mjs';
 import { maxLayer, nextLayer } from '../src/layers.mjs';
 import { switchNodeTemplate } from '../src/node-template.mjs';
 import { upscaleSettings } from './upscale.mjs';
 import { mp4Info } from '../src/video-assets.mjs';
+import { maxSplitSide, panelLayout } from '../src/storyboard-split.mjs';
+import { imageAspect } from '../src/image-edits.mjs';
+import { freeSpot as openSpot } from '../src/node-placement.mjs';
+import { discardPanels, splitStoredImage } from './split-image.mjs';
 
 // Expected failures carry `expected`: the agent sees the message, and nothing is logged as a fault.
 export const fail = message => { throw Object.assign(new Error(message), { expected: true }); };
@@ -64,10 +68,12 @@ const graphPage = object({ id: text('Page ID', { minLength: 1, maxLength: 120 })
 
 export const tools = [];
 // `access` is the role a board tool needs: view or edit; account tools are answered by the Worker (cloud/mcp.mjs).
-function define(name, description, properties, required, { access = 'edit', account = false, run, prepare, destructive = false, writes = access !== 'view' } = {}) {
+// `work` runs in the Worker before the room, for heavy work the room's memory should not hold, and hands its result to
+// `run` as ctx.prepared; `discard` undoes it when the room refuses.
+function define(name, description, properties, required, { access = 'edit', account = false, run, prepare, work, discard, destructive = false, writes = access !== 'view' } = {}) {
   const board = !account;
   tools.push({ name, description, inputSchema: object(board ? { boardId, ...properties } : properties, board ? ['boardId', ...required] : required),
-    annotations: { readOnlyHint: !writes, destructiveHint: destructive, idempotentHint: !writes, openWorldHint: false }, access, account, run, prepare });
+    annotations: { readOnlyHint: !writes, destructiveHint: destructive, idempotentHint: !writes, openWorldHint: false }, access, account, run, prepare, work, discard });
 }
 export const toolByName = new Map();
 
@@ -240,6 +246,22 @@ define('add_image_node', 'Put an uploaded image on the board, e.g. as a referenc
     const { args } = ctx, { aspect, pixels } = ctx.prepared;
     return addNode(ctx, 'image', { asset: args.asset, label: args.label || 'Reference image', caption: uniqueImageName(ctx.graph.nodes, args.caption?.trim() || imageName({ data: { label: args.label } })), ...(aspect ? { aspect } : {}), ...(pixels ? { pixels } : {}) }, targetPage(ctx.graph, args.pageId), args.position);
   } });
+define('split_image', 'Cut an image node, such as a storyboard, into a rows × columns grid of separate images, as Split into panels does on the board. With trim (the default) the plain gutters, outer margin and caption lines between panels are dropped. Each panel becomes an image node named after the image (e.g. "Storyboard 1"), placed beside it in the sheet\'s layout and grouped into a folded slideshow in reading order; the image itself stays. Look at it with get_image first to count the rows and columns. No generator access or cost.',
+  { nodeId: itemId, rows: integer(`Rows of panels, 1–${maxSplitSide}`, { minimum: 1, maximum: maxSplitSide }), columns: integer(`Columns of panels, 1–${maxSplitSide}`, { minimum: 1, maximum: maxSplitSide }),
+    trim: boolean('Drop plain gutters, the outer margin and caption lines between panels (default true)'), position: object({ x: number('Canvas x'), y: number('Canvas y') }, ['x', 'y'], { description: 'Top-left corner of the panels. Omitted, they go to the nearest free space right of the image' }) }, ['nodeId', 'rows', 'columns'], {
+    work: (env, args, source) => source?.type === 'image' ? splitStoredImage(env, source.data.asset, args) : fail(source ? 'Split image nodes only.' : `Node not found: ${args.nodeId}`),
+    discard: (env, prepared) => discardPanels(env, prepared?.panels),
+    run: ctx => {
+      const { args, graph, prepared } = ctx, source = node(ctx, args.nodeId);
+      if (source.type !== 'image' || source.data.asset !== prepared.source) fail('The image changed while it was being split. Read the board and try again.');
+      const page = targetPage(graph, undefined, [source.id]), base = imageName(source), { positions, size } = panelLayout(prepared.panels.map(panel => panel.pixels), args.columns);
+      const corner = args.position || openSpot(pageContent(graph, page), { x: source.position.x + sizeOf(source).width + 90, y: source.position.y - captionHeight(source) }, undefined, size);
+      const nodeIds = prepared.panels.map((panel, index) => addNode(ctx, 'image', { asset: panel.asset, caption: uniqueImageName(graph.nodes, `${base} ${index + 1}`), pixels: panel.pixels, aspect: imageAspect(panel.pixels) },
+        page, { x: Math.round(corner.x + positions[index].x), y: Math.round(corner.y + positions[index].y) }).nodeId);
+      const groupId = id();
+      (graph.groups ||= []).push({ id: groupId, name: `${base} panels`.slice(0, 80).trim() || 'Panels', nodeIds, collapsed: true, slideshow: true });
+      return { groupId, pageId: page, panels: prepared.panels.map((panel, index) => ({ nodeId: nodeIds[index], asset: panel.asset, ...panel.pixels })) };
+    } });
 define('add_template_node', 'Add a prompt made from one of the board’s custom nodes, optionally with extra text.', { templateId, text: text('Extra prompt text', { maxLength: 100000 }), position: at, pageId, generator, ...generationArgs }, ['templateId'], { run: ctx => {
   const { args } = ctx, data = { text: args.text || '', template: templateSnapshot(templateOf(ctx, args.templateId)) };
   setGenerator(data, args.generator); setGeneration(data, args);

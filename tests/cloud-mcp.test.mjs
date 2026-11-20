@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import * as nodeModule from 'node:module';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { deflateSync } from 'node:zlib';
+import { pngPixels } from '../cloud/png-frame.mjs';
+import { imageSize } from '../graph.mjs';
 import { signSession } from '../cloud/auth.mjs';
 import { signInReturn } from '../src/cloud-boards.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
@@ -133,6 +136,7 @@ function setup(t, settings = {}) {
         return file ? { size: file.size, httpMetadata: file.httpMetadata, arrayBuffer: async () => bytes.buffer, get body() { return new Blob([bytes]).stream(); } } : null;
       },
       async head(key) { return files.get(key) || null; },
+      async delete(keys) { for (const key of [keys].flat()) files.delete(key); },
     },
     ASSETS: { fetch: async () => new Response('static') },
   };
@@ -655,4 +659,79 @@ runtimeTest('video references reach fal without image decoding, charge input sec
   const output = (await lead.tool('get_board', { boardId })).nodes.find(n => n.type === 'video' && n.id !== 'clip'); assert.equal(output.data.duration, 8.125); assert.equal(output.data.videoAspectRatio, 'auto');
   const bad = await lead.tool('add_video_node', { boardId, prompt: 'Edit #1', model: 'kling', videoInputs: [{ nodeId: 'clip', role: 'edit' }] });
   assert.match((await lead.tool('start_run', { boardId, nodeId: bad.nodeId })).error, /Only Seedance/); assert.equal(submits, 1);
+});
+
+// A storyboard PNG: a white sheet with a margin and gutters round rows × columns of busy panels.
+const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+const crc = bytes => { let c = 0xffffffff; for (const b of bytes) c = crcTable[(c ^ b) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+const pngChunk = (type, data) => { const head = Buffer.alloc(8); head.writeUInt32BE(data.length); head.write(type, 4); const tail = Buffer.alloc(4); tail.writeUInt32BE(crc(Buffer.concat([Buffer.from(type), data]))); return Buffer.concat([head, data, tail]); };
+function storyboard(rows, columns, { panel = [120, 80], margin = 20, gutter = 10 } = {}) {
+  const width = 2 * margin + columns * panel[0] + (columns - 1) * gutter, height = 2 * margin + rows * panel[1] + (rows - 1) * gutter, lines = [];
+  const colour = (x, y) => {
+    const column = Math.floor((x - margin) / (panel[0] + gutter)), row = Math.floor((y - margin) / (panel[1] + gutter));
+    const inside = x >= margin && y >= margin && column < columns && row < rows && x - margin - column * (panel[0] + gutter) < panel[0] && y - margin - row * (panel[1] + gutter) < panel[1];
+    return inside ? [(x * 7 + row * 50) % 200, (y * 11 + column * 60) % 200, (x + y) % 200] : [255, 255, 255];
+  };
+  for (let y = 0; y < height; y++) { const line = Buffer.alloc(1 + width * 3); for (let x = 0; x < width; x++) line.set(colour(x, y), 1 + x * 3); lines.push(line); }
+  const header = Buffer.alloc(13); header.writeUInt32BE(width); header.writeUInt32BE(height, 4); header.set([8, 2, 0, 0, 0], 8);
+  return { width, height, colour, bytes: new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk('IHDR', header), pngChunk('IDAT', deflateSync(Buffer.concat(lines))), pngChunk('IEND', Buffer.alloc(0))])) };
+}
+// The IMAGES binding, standing in for JPEG: a fake "JPEG" is a PNG behind the JPEG signature.
+const fakeImages = calls => ({ input: stream => ({ output: async ({ format }) => {
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer()); calls.push(format);
+  return { response: () => new Response(format === 'image/png' ? bytes.subarray(3) : new Uint8Array([255, 216, 255, ...bytes])) };
+} }) });
+
+runtimeTest('cloud MCP splits a storyboard into a folded slideshow of exact panels beside it', async t => {
+  const calls = [], { env, request, files, rooms, directory } = setup(t, { IMAGES: fakeImages(calls) });
+  const lead = await connect(request, 'lead@studio.example'), boardId = (await lead.tool('create_board', { name: 'Shots' })).board.id;
+  const sheet = storyboard(2, 3), uploaded = await lead.tool('upload_image', { data: Buffer.from(sheet.bytes).toString('base64') });
+  const image = await lead.tool('add_image_node', { boardId, asset: uploaded.asset, caption: 'Storyboard' });
+  const split = await lead.tool('split_image', { boardId, nodeId: image.nodeId, rows: 2, columns: 3 });
+  assert.deepEqual(split.panels.map(panel => [panel.width, panel.height]), Array(6).fill([120, 80]));
+  for (const [index, panel] of split.panels.entries()) {
+    const stored = files.get(`assets/${panel.asset}`), seen = await pngPixels(stored.bytes);
+    assert.match(panel.asset, /\.png$/); assert.equal(stored.httpMetadata.contentType, 'image/png'); assert.deepEqual(imageSize(stored.bytes), { width: 120, height: 80 });
+    // Each panel starts exactly at its panel's corner on the sheet: no margin or gutter kept.
+    assert.deepEqual([...seen.data.subarray(0, 3)], sheet.colour(20 + (index % 3) * 130, 20 + Math.floor(index / 3) * 90), String(index));
+  }
+  assert.deepEqual(calls, []);
+  const board = await lead.tool('get_board', { boardId }), group = board.groups.find(item => item.id === split.groupId), source = board.nodes.find(item => item.id === image.nodeId);
+  assert.deepEqual([group.name, group.nodeIds, group.collapsed, group.slideshow], ['Storyboard panels', split.panels.map(panel => panel.nodeId), true, true]);
+  const nodes = split.panels.map(panel => board.nodes.find(item => item.id === panel.nodeId));
+  assert.deepEqual(nodes.map(item => item.data.caption), [1, 2, 3, 4, 5, 6].map(number => `Storyboard ${number}`));
+  assert.ok(nodes.every(item => item.type === 'image' && item.data.author && item.data.pixels.width === 120 && item.data.aspect === 80 / 120 && item.position.x >= source.position.x + source.size.width));
+  // Laid out as the sheet: three to a row, the second row below the first.
+  assert.ok(nodes[0].position.y === nodes[2].position.y && nodes[0].position.x < nodes[1].position.x && nodes[1].position.x < nodes[2].position.x && nodes[3].position.y > nodes[0].position.y && nodes[3].position.x === nodes[0].position.x);
+  // Without trimming the sheet is cut evenly; names stay unique and the second set lands clear of the first.
+  const even = await lead.tool('split_image', { boardId, nodeId: image.nodeId, rows: 2, columns: 3, trim: false });
+  assert.deepEqual(even.panels.map(panel => [panel.width, panel.height]), Array(6).fill([140, 105]));
+  const names = (await lead.tool('get_board', { boardId })).nodes.map(item => item.data.caption);
+  assert.equal(new Set(names).size, names.length);
+  assert.notDeepEqual((await lead.tool('get_board', { boardId })).nodes.find(item => item.id === even.panels[0].nodeId).position, nodes[0].position);
+
+  // A JPEG goes through the IMAGES binding once as a PNG; its panels come back as JPEGs.
+  const shots = storyboard(2, 2), jpeg = await lead.tool('upload_image', { data: Buffer.from([255, 216, 255, ...shots.bytes]).toString('base64') });
+  const photo = await lead.tool('add_image_node', { boardId, asset: jpeg.asset, caption: 'Photo board' });
+  const fromJpeg = await lead.tool('split_image', { boardId, nodeId: photo.nodeId, rows: 2, columns: 2, position: { x: 0, y: 2000 } });
+  assert.deepEqual(calls, ['image/png', 'image/jpeg', 'image/jpeg', 'image/jpeg', 'image/jpeg']);
+  for (const panel of fromJpeg.panels) { const stored = files.get(`assets/${panel.asset}`); assert.match(panel.asset, /\.jpg$/); assert.equal(stored.httpMetadata.contentType, 'image/jpeg'); assert.deepEqual(imageSize(stored.bytes.subarray(3)), { width: 120, height: 80 }); }
+  assert.deepEqual((await lead.tool('get_board', { boardId })).nodes.find(item => item.id === fromJpeg.panels[0].nodeId).position, { x: 0, y: 2024 });
+
+  const prompt = await lead.tool('add_text_node', { boardId, text: 'A shot' });
+  assert.match((await lead.tool('split_image', { boardId, nodeId: prompt.nodeId, rows: 2, columns: 2 })).error, /image nodes only/);
+  assert.match((await lead.tool('split_image', { boardId, nodeId: 'missing', rows: 2, columns: 2 })).error, /Node not found/);
+  assert.match((await lead.tool('split_image', { boardId, nodeId: image.nodeId, rows: 1, columns: 1 })).error, /at least two panels/);
+  assert.match((await lead.tool('split_image', { boardId, nodeId: image.nodeId, rows: 9, columns: 2 })).error, /rows/);
+  delete env.IMAGES;
+  assert.match((await lead.tool('split_image', { boardId, nodeId: photo.nodeId, rows: 2, columns: 2 })).error, /Only PNG images/);
+  // Panels stored for a split the room then refuses are removed again.
+  const stored = files.size, room = rooms.get(boardId), place = room.mcp.bind(room);
+  room.mcp = async call => call.tool === 'split_image' ? { error: 'The image changed while it was being split. Read the board and try again.' } : place(call);
+  assert.match((await lead.tool('split_image', { boardId, nodeId: image.nodeId, rows: 2, columns: 2 })).error, /changed while/);
+  assert.equal(files.size, stored);
+  room.mcp = place;
+  const viewer = await connect(request, 'viewer@studio.example', 'Viewer');
+  directory.changeSharing(boardId, 'lead@studio.example', { member: { email: 'viewer@studio.example', role: 'view' } });
+  assert.match((await viewer.tool('split_image', { boardId, nodeId: image.nodeId, rows: 2, columns: 2 })).error, /only view/);
 });

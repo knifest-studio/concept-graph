@@ -490,7 +490,10 @@ export class BoardRoom extends YServer {
 
   // Worker RPC for an agent connected over MCP; the Worker has checked the person's role. A tool reads and changes the
   // board in one turn, so no other edit lands in between, and the board is saved at once in case nobody is connected.
-  async mcp({ tool: name, args, user, siteOrigin }) {
+  // Worker RPC: one node as the board holds it now, for tool work done in the Worker (cloud/mcp.mjs).
+  mcpNode(nodeId) { return readCloudGraph(this.document).nodes.find(item => item.id === nodeId) || null; }
+
+  async mcp({ tool: name, args, user, siteOrigin, prepared: given }) {
     const tool = toolByName.get(name);
     if (!tool || tool.account) return { error: 'Unknown tool.' };
     this.agentWorked(user, name);
@@ -505,7 +508,7 @@ export class BoardRoom extends YServer {
       if (name === 'cancel_run') return await this.mcpCancel(args.runId, user);
       if (name === 'list_versions') return { value: { versions: (await this.listVersions()).slice(0, args.limit || 50) } };
       if (name === 'restore_version') { const result = await this.restoreVersion({ id: args.versionId, user }); return result.error ? { error: result.error } : { value: result.restored }; }
-      const prepared = (await tool.prepare?.(args, this.env)) || {};
+      const prepared = given || (await tool.prepare?.(args, this.env)) || {};
       const before = readCloudGraph(this.document), revision = () => revisionOf(encodeStateVector(this.document));
       const { result, graph } = runBoardTool(tool, { graph: before, args, user, prepared, revision: revision(), templates: readBoardTemplates(this.document),
         saveTemplate: (value, existing) => saveBoardTemplate(this.document, value, existing, mcpOrigin), deleteTemplate: id => deleteBoardTemplate(this.document, id, mcpOrigin) });

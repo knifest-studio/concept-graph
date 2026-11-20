@@ -1,3 +1,9 @@
+import { captionHeight, nodeSize as graphNodeSize } from '../graph.mjs';
+import { groupBounds } from './canvas.mjs';
+
+// A card's size before the canvas measures it; an open prompt keeps the size it was last drawn at.
+export const cardSize = node => node.type === 'text' && !node.data.collapsed ? { width: node.measured?.width || 310, height: node.measured?.height || node.data.height || 150 } : graphNodeSize(node);
+
 // Free positions lie at the wanted coordinates or an obstacle's edge. Search columns nearest first.
 export function nearestFreePosition(wanted, size, boxes, limits = {}) {
   const { minX = -Infinity, maxX = Infinity, minY = -Infinity, maxY = Infinity } = limits;
@@ -72,4 +78,12 @@ export function revealViewport(box, viewport, bounds, source, cover) {
     if (at.y + at.height + down <= bottom) target.y += down; else target.x += cover.x - 12 - (at.x + at.width);
   }
   return target;
+}
+
+// Prefer a free spot in the visible canvas, then the nearest space outside it.
+export function freeSpot(graph, wanted, bounds, size = { width: 310, height: 150 }) {
+  const boxes = [...graph.nodes.map(node => { const size = cardSize(node), caption = captionHeight(node); return { x: node.position.x, y: node.position.y - caption, width: size.width, height: size.height + caption }; }), ...(graph.groups || []).map(group => groupBounds(group, graph.nodes))];
+  const obstacles = boxes.map(box => ({ x: box.x - 30, y: box.y - 30, width: box.width + 60, height: box.height + 60 }));
+  const limits = bounds && { minX: bounds.x, maxX: bounds.x + bounds.width - size.width, minY: bounds.y, maxY: bounds.y + bounds.height - size.height };
+  return (bounds && nearestFreePosition(wanted, size, obstacles, limits)) || nearestFreePosition(wanted, size, obstacles);
 }
