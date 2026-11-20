@@ -45,7 +45,9 @@ import { ModelNode as ModelCard, ModelDialog } from './ModelNode.jsx';
 import { modelFile, modelExtension, modelInputAccept, groupModelFiles, checkModelBatch, checkModelFile, modelPoster, supportedModelFormats } from './model-upload.mjs';
 import { ImageEditor } from './ImageEditor.jsx';
 import { ResizeDialog } from './ResizeDialog.jsx';
-import { hasGenerationPrompt, imageAssets, originalAsset, resizedImageData, restoreSizeData } from './image-edits.mjs';
+import { StoryboardSplitDialog } from './StoryboardSplitDialog.jsx';
+import { panelLayout } from './storyboard-split.mjs';
+import { hasGenerationPrompt, imageAspect as pixelAspect, imageAssets, originalAsset, resizedImageData, restoreSizeData } from './image-edits.mjs';
 import { defaultResizeSide, loadResizeImage, resizeAllTargets, resizeTarget, saveResizedImage, shrinkUpload, sizeText } from './image-resize.mjs';
 import { FirstPromptHint, dismissFirstPromptHint, firstPromptHintDismissed, firstPromptStep } from './FirstPromptHint.jsx';
 import { dollars, generatorKind, nanoState, promptGenerators, readLastGenerators, rememberGenerator, startingGenerator, usesSiteGenerator } from './generator.mjs';
@@ -81,7 +83,7 @@ import { boundingBox, revealViewport } from './node-placement.mjs';
 import { plural, t } from './i18n.mjs';
 import { shortWhen } from './when.mjs';
 import { rich } from './i18n-rich.jsx';
-import { arrangeLayers, nextLayer, stackOnTop } from './layers.mjs';
+import { arrangeLayers, maxLayer, nextLayer, stackOnTop } from './layers.mjs';
 import { assignPage, boardPages, defaultPageId, defaultPages, maxPages, mergePages, nextPageName, nodePage, pageContent, pageName, pageResolver, openingViewport, readPagePreference, resolvePage, storedPages, writePagePreference } from './pages.mjs';
 import { checklistSteps, gettingStartedKey, generationRequired, generationReadiness, generationIntent, intentUnchanged, inputLabel, freePromptPosition, freeSpot, focusViewport } from './onboarding.mjs';
 import { CanvasContext, useCanvas, useCanvasValue, useDetail } from './canvas-context.jsx';
@@ -1809,6 +1811,35 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     checkpoint(); putNodes(current => current.map(item => item.id === nodeId ? { ...item, data: restoreSizeData(item.data) } : item)); markDirty();
     track('resize_restored', {});
   };
+  // Split into panels works on local and team boards alike: it only adds new image nodes.
+  const splitImage = nodeId => {
+    if (readOnlyRef.current || mcpLocked.current || !loaded || switchingRef.current) return;
+    const node = nodeRef.current.find(node => node.id === nodeId && node.type === 'image');
+    if (node) setImageEdit({ node: { id: node.id, data: structuredClone(node.data) }, mode: 'split', returnFocus: document.activeElement });
+  };
+  // The panels arrive beside the storyboard laid out as on the sheet and folded into one slideshow, in reading order.
+  // One checkpoint and one write, so a single undo removes every panel and their slideshow.
+  const applySplit = (panels, { rows, columns, trim }) => {
+    if (!alive.current || readOnlyRef.current || mcpLocked.current || switchingRef.current) throw new Error(t('You can only view this board. Ask its owner for edit access.'));
+    if (cloudSession) syncCloud();
+    const source = nodeRef.current.find(node => node.id === imageEdit.node.id && node.type === 'image');
+    if (!source) throw new Error(t('This image was deleted while you were editing.'));
+    const page = nodePage(source, pagesRef.current), base = imageName(source), box = cardBox(source);
+    const { positions, size } = panelLayout(panels.map(panel => panel.pixels), columns);
+    const spot = freeSpot(creationGraph(page), { x: box.x + box.width + 90, y: box.y }, undefined, size), z = nextLayer(nodeRef.current), createdAt = new Date().toISOString();
+    const author = cloudSession?.user ? { author: boardAuthor(cloudSession.user) } : {}, named = [...nodeRef.current];
+    const nodes = panels.map((panel, index) => {
+      const node = assignPage({ id: id(), type: 'image', z: Math.min(z + index, maxLayer), position: { x: spot.x + positions[index].x, y: spot.y + positions[index].y }, selected: false,
+        data: { asset: panel.asset, caption: uniqueImageName(named, `${base} ${index + 1}`), createdAt, pixels: panel.pixels, aspect: pixelAspect(panel.pixels), ...author } }, page);
+      named.push(node); return node;
+    });
+    const group = { id: id(), name: t('{name} panels', { name: base }).slice(0, 80).trim() || t('Panels'), nodeIds: nodes.map(node => node.id), collapsed: true, slideshow: true, selected: true };
+    checkpoint(); effects.createNodes(group.nodeIds);
+    putNodes(current => [...current.map(deselected), ...nodes]); putGroups(current => [...current.map(deselected), group]); markDirty();
+    track('panels_split', { rows, columns, trimmed: trim, count: nodes.length });
+    if (cloud) track('node_created', { nodeType: 'image', via: 'split', count: nodes.length });
+    setViewId(null); requestAnimationFrame(() => revealCreated(nodes[0]));
+  };
   const uploadEdit = async blob => {
     if (!alive.current || readOnlyRef.current || switchingRef.current) throw new Error(t('You can only view this board. Ask its owner for edit access.'));
     const { asset } = await api('/api/assets', { method: 'POST', headers: { 'Content-Type': blob.type }, body: blob });
@@ -3142,7 +3173,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   // re-renders no card by itself; changing values reach cards through the canvas store below.
   const latest = useRef(null);
   const rename = value => { if (value === null || !readOnlyRef.current) setRenaming(value); };
-  latest.current = { cropImage: nodeId => editImage(nodeId, 'crop'), maskImage: nodeId => editImage(nodeId, 'mask'), resizeImage: nodeId => editImage(nodeId, 'resize'), restoreImageSize, removeMask, renameGroup: rename, renameSection: rename, editGroup, editSection, unwrapSection, wrapInSection, sectionResizeStart, sectionResizeEnd, editAnnotation, removeNode: nodeId => removeNodes([nodeId]), fixReadiness, promptFrom, describeImage: imageId => addDescribe([imageId]), upscaleImage: imageId => addUpscale([imageId]), model3dImage: imageId => addModel3d([imageId]), videoImage: imageId => addVideo([imageId]), setVideo, setVideoSpeed, setVideoRole, disconnectVideo, learnVideoMetadata, setModeler, saveModelView, turnModel, focusModelSource: id => { if (nodeRef.current.some(node => node.id === id && node.type === 'image')) { setModelView(null); focusNode(id, 'image'); } }, openModel: (id, orbit) => setModelView({ id, orbit }), setUpscale, openRunDetails, checkpoint, cancelCaption, copyImage, copyNodeId,
+  latest.current = { cropImage: nodeId => editImage(nodeId, 'crop'), maskImage: nodeId => editImage(nodeId, 'mask'), resizeImage: nodeId => editImage(nodeId, 'resize'), splitImage, restoreImageSize, removeMask, renameGroup: rename, renameSection: rename, editGroup, editSection, unwrapSection, wrapInSection, sectionResizeStart, sectionResizeEnd, editAnnotation, removeNode: nodeId => removeNodes([nodeId]), fixReadiness, promptFrom, describeImage: imageId => addDescribe([imageId]), upscaleImage: imageId => addUpscale([imageId]), model3dImage: imageId => addModel3d([imageId]), videoImage: imageId => addVideo([imageId]), setVideo, setVideoSpeed, setVideoRole, disconnectVideo, learnVideoMetadata, setModeler, saveModelView, turnModel, focusModelSource: id => { if (nodeRef.current.some(node => node.id === id && node.type === 'image')) { setModelView(null); focusNode(id, 'image'); } }, openModel: (id, orbit) => setModelView({ id, orbit }), setUpscale, openRunDetails, checkpoint, cancelCaption, copyImage, copyNodeId,
     // The card's Download saves the image as shown, at full size: a resized copy's original, never the smaller copy.
     downloadNodeImage: nodeId => { const node = nodeRef.current.find(item => item.id === nodeId && item.type === 'image'); if (node?.data.asset) downloadImage(node.data.unresized?.asset || node.data.asset, imageName(node)); }, arrange, duplicateNode, saveTemplateFromNode, switchTemplate, setGenerator, requestAccess, setGenerationSettings, clearFocus: () => setFocusId(null), followPeer, returnTo, setVariants, setPromptHeight, setArrowEnd, learnAspect: (asset, aspect) => setLearnedAspects(current => Math.abs((current.get(asset) || 0) - aspect) < .005 ? current : new Map(current).set(asset, aspect)), toggleNodeCollapsed, toggleGroup, ungroup, toggleSlideshow, showSlide,
     chatNode, focusNode, copyNodeLink,
@@ -3284,10 +3315,11 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
             {node.data.template.instructions && <p>{node.data.template.instructions}</p>}
             {node.data.template.assets?.length > 0 && <div className="run-inputs">{node.data.template.assets.map((asset, index) => <img key={`${asset}-${index}`} src={assetUrl(asset)} referrerPolicy="no-referrer" crossOrigin={hosted ? 'anonymous' : undefined} alt={t('{name} reference {number}', { name: node.data.template.name, number: index + 1 })} loading="lazy"/>)}</div>}
           </div>)}</>}
-        <div className="lightbox-actions">{cloud && !readOnly && <><button type="button" onClick={() => editImage(viewNode.id, 'crop')}>{t('Crop')}</button><button type="button" onClick={() => editImage(viewNode.id, 'mask')}>{viewNode.data.mask ? t('Edit mask') : t('Mask')}</button><button type="button" onClick={() => editImage(viewNode.id, 'resize')}>{t('Resize…')}</button></>}<button data-tooltip={t('Download original image')} onClick={() => downloadImage(originalAsset(viewNode.data))}><Icon name="download" size={17}/> {t('Download original')}</button></div>
+        <div className="lightbox-actions">{cloud && !readOnly && <><button type="button" onClick={() => editImage(viewNode.id, 'crop')}>{t('Crop')}</button><button type="button" onClick={() => editImage(viewNode.id, 'mask')}>{viewNode.data.mask ? t('Edit mask') : t('Mask')}</button><button type="button" onClick={() => editImage(viewNode.id, 'resize')}>{t('Resize…')}</button></>}{!readOnly && <button type="button" onClick={() => splitImage(viewNode.id)}>{t('Split into panels…')}</button>}<button data-tooltip={t('Download original image')} onClick={() => downloadImage(originalAsset(viewNode.data))}><Icon name="download" size={17}/> {t('Download original')}</button></div>
       </div>
     </div></div>}
-  </div>{resizeRecovery && <div className="toast resize-recovery" role="status" ref={keepToastRoom}><span>{t(resizeRecovery.message)}</span> <button type="button" aria-label={t('Resize all and generate')} disabled={uploading || starting || readOnly} onClick={resizeAllAndGenerate}>{t('Resize all and generate')}</button></div>}{uploading && !toast && !resizeRecovery && <div className="toast" role="status" ref={keepToastRoom}>{t('Uploading files…')}</div>}{imageEdit && !readOnly && (imageEdit.mode === 'resize' ? <ResizeDialog key={`${imageEdit.node.id}:resize`} {...imageEdit} assetUrl={assetUrl} upload={uploadEdit} onApply={applyImageEdit} onClose={() => setImageEdit(null)}/>
+  </div>{resizeRecovery && <div className="toast resize-recovery" role="status" ref={keepToastRoom}><span>{t(resizeRecovery.message)}</span> <button type="button" aria-label={t('Resize all and generate')} disabled={uploading || starting || readOnly} onClick={resizeAllAndGenerate}>{t('Resize all and generate')}</button></div>}{uploading && !toast && !resizeRecovery && <div className="toast" role="status" ref={keepToastRoom}>{t('Uploading files…')}</div>}{imageEdit && !readOnly && (imageEdit.mode === 'split' ? <StoryboardSplitDialog key={`${imageEdit.node.id}:split`} {...imageEdit} assetUrl={assetUrl} upload={uploadEdit} onApply={applySplit} onClose={() => setImageEdit(null)}/>
+    : imageEdit.mode === 'resize' ? <ResizeDialog key={`${imageEdit.node.id}:resize`} {...imageEdit} assetUrl={assetUrl} upload={uploadEdit} onApply={applyImageEdit} onClose={() => setImageEdit(null)}/>
     : <ImageEditor key={`${imageEdit.node.id}:${imageEdit.mode}`} {...imageEdit} assetUrl={assetUrl} upload={uploadEdit} onApply={applyImageEdit} onClose={() => setImageEdit(null)}/>)} {mcpBusy && <div className="toast" role="status" ref={keepToastRoom}>{t('Synchronizing the board with the agent…')}</div>}<ButtonHelp/></CanvasContext.Provider>;
 }
 
