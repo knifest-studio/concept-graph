@@ -187,6 +187,36 @@ runtimeTest('only the owner sees spending: each person by month and by what they
   assert.equal(body.month, '2026-10'); assert.equal(body.dailyImages, 300); assert.equal(body.people[0].name, 'Newcomer');
 });
 
+runtimeTest('spending lists the month day by day with whose key paid, derived for older rows only where the kind tells', async t => {
+  const { sql, directory } = setup(t);
+  const now = Date.parse('2026-11-23T10:00:00.000Z'), limits = { dailyImages: 300, monthlyUsd: 300 };
+  sql.exec("INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt) VALUES ('lump', 'new@studio.example', '2026-11-03', '2026-11', 1, 0.5, 0, ?)", now - 20 * 86400000);
+  sql.exec("INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt, kind) VALUES ('up', 'new@studio.example', '2026-11-19', '2026-11', 1, 0.08, 0, ?, 'upscale')", now - 4 * 86400000);
+  sql.exec("INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt, kind) VALUES ('banana', 'new@studio.example', '2026-11-19', '2026-11', 1, 0.07, 0, ?, 'nano')", now - 4 * 86400000);
+  sql.exec("INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt, kind) VALUES ('clip', 'new@studio.example', '2026-11-19', '2026-11', 1, 1.2, 0, ?, 'video')", now - 4 * 86400000);
+  sql.exec("INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt, kind) VALUES ('october', 'new@studio.example', '2026-10-30', '2026-10', 1, 1.5, 0, ?, 'gpt')", now - 24 * 86400000);
+  directory.settleNano(directory.reserveNano('admin@studio.example', { ...limits, estimateUsd: 0.1, kind: 'upscale', provider: 'fal' }, now).reservation, { images: 1, usd: 0.02 });
+  directory.settleNano(directory.reserveNano('admin@studio.example', { ...limits, estimateUsd: 0.2, kind: 'upscale', provider: 'google' }, now).reservation, { images: 1, usd: 0.13 });
+  directory.reserveNanoMany('admin@studio.example', { ...limits, estimates: [0.04, 0.04], kind: 'gpt', provider: 'openai' }, now);
+  // A refunded call made nothing and is left out; an unknown provider is stored as none.
+  directory.settleNano(directory.reserveNano('admin@studio.example', { ...limits, estimateUsd: 0.2, kind: 'describe', provider: 'someone' }, now).reservation, { images: 0, usd: 0 });
+  assert.equal(sql.exec("SELECT provider FROM nano_usage WHERE kind = 'describe'").toArray()[0].provider, null);
+
+  const seen = directory.spending('owner@studio.example', undefined, now);
+  assert.deepEqual(seen.daily.map(row => [row.day, row.email, row.kind, row.provider, Math.round(row.usd * 100) / 100, row.outputs]), [
+    ['2026-11-03', 'new@studio.example', 'earlier', 'unknown', 0.5, 1],
+    ['2026-11-19', 'new@studio.example', 'nano', 'google', 0.07, 1],
+    ['2026-11-19', 'new@studio.example', 'upscale', 'unknown', 0.08, 1],
+    ['2026-11-19', 'new@studio.example', 'video', 'fal', 1.2, 1],
+    ['2026-11-23', 'admin@studio.example', 'gpt', 'openai', 0.08, 2],
+    ['2026-11-23', 'admin@studio.example', 'upscale', 'fal', 0.02, 1],
+    ['2026-11-23', 'admin@studio.example', 'upscale', 'google', 0.13, 1],
+  ]);
+  // The days add up to the month the window shows, held calls included as the budget counts them.
+  assert.equal(Math.round(seen.daily.reduce((sum, row) => sum + row.usd, 0) * 100), Math.round(seen.team.usd * 100));
+  assert.deepEqual(directory.spending('owner@studio.example', '2026-10', now).daily.map(row => [row.day, row.provider]), [['2026-10-30', 'openai']]);
+});
+
 runtimeTest('only the site owner sees who is online and where, boards, generations and spending per person', async t => {
   const { sql, directory, request } = setup(t);
   const board = directory.createBoard('Moodboard', { email: 'new@studio.example', name: 'Newcomer' });

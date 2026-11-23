@@ -15,6 +15,11 @@ const callSource = value => ['agent', 'browser'].includes(value) ? value : null;
 // What a paid call made, as the Spending window groups it; anything else is stored as unknown.
 export const spendKinds = ['nano', 'gpt', 'describe', 'upscale', 'model3d', 'video'];
 const spendKind = kind => spendKinds.includes(kind) ? kind : null;
+// Whose key a paid call ran on, for the Spending chart's split by bill; rows from before Nov 23 2026 have none.
+export const spendProviders = ['google', 'openai', 'fal'];
+const spendProvider = provider => spendProviders.includes(provider) ? provider : null;
+// The provider of a row, or of an older row whose kind ran on one key only; older upscales and descriptions stay unknown.
+const providerOf = `COALESCE(provider, CASE kind WHEN 'nano' THEN 'google' WHEN 'gpt' THEN 'openai' WHEN 'model3d' THEN 'fal' WHEN 'video' THEN 'fal' END)`;
 // An allowed entry: one email, or a whole domain written @example.com (a bare domain is read as one).
 const accessEntry = value => {
   if (typeof value !== 'string') return null;
@@ -52,6 +57,7 @@ export class Directory extends DurableObject {
     if (!ctx.storage.sql.exec('PRAGMA table_info(nano_usage)').toArray().some(column => column.name === 'kind')) ctx.storage.sql.exec('ALTER TABLE nano_usage ADD COLUMN kind TEXT');
     // Where the call came from: 'browser' (Generate on the page) or 'agent' (an AI agent over MCP); rows from before Nov 18 2026 have none.
     if (!ctx.storage.sql.exec('PRAGMA table_info(nano_usage)').toArray().some(column => column.name === 'via')) ctx.storage.sql.exec('ALTER TABLE nano_usage ADD COLUMN via TEXT');
+    if (!ctx.storage.sql.exec('PRAGMA table_info(nano_usage)').toArray().some(column => column.name === 'provider')) ctx.storage.sql.exec('ALTER TABLE nano_usage ADD COLUMN provider TEXT');
     // Who may use the site's Gemini and OpenAI keys (emails and @domains), and the admins who decide it. The list used to be the
     // NANO_BANANA_ALLOWED variable: it is copied in once, and from then on admins keep it on the site.
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS nano_access (entry TEXT PRIMARY KEY, addedBy TEXT, addedAt TEXT NOT NULL)');
@@ -270,12 +276,12 @@ export class Directory extends DurableObject {
 
   // Checks and reserves in one step, so two Generates at once cannot both pass a nearly used limit.
   // `images` is 0 for a description: it counts against the team's month, not the person's daily images.
-  reserveNano(email, { dailyImages, monthlyUsd, estimateUsd, images = 1, kind = null, via = null }, now = Date.now()) {
+  reserveNano(email, { dailyImages, monthlyUsd, estimateUsd, images = 1, kind = null, via = null, provider = null }, now = Date.now()) {
     const { usedToday, teamSpentUsd } = this.nanoUsage(email, now);
     if (images && usedToday + images > dailyImages) return { error: `Daily limit reached (${Math.min(usedToday, dailyImages)}/${dailyImages}).`, status: 429 };
     if (teamSpentUsd + estimateUsd > monthlyUsd) return { error: 'Team budget for this month is used up.', status: 429 };
     const id = crypto.randomUUID(), day = new Date(now).toISOString().slice(0, 10);
-    this.ctx.storage.sql.exec('INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt, kind, via) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)', id, email, day, day.slice(0, 7), images ? 1 : 0, estimateUsd, now, spendKind(kind), callSource(via));
+    this.ctx.storage.sql.exec('INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt, kind, via, provider) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)', id, email, day, day.slice(0, 7), images ? 1 : 0, estimateUsd, now, spendKind(kind), callSource(via), spendProvider(provider));
     this.usageTotals = null;
     return { reservation: id };
   }
@@ -289,7 +295,7 @@ export class Directory extends DurableObject {
   // Every call of a run of variants is reserved in one step, or none is, so a run never starts with only part of what was
   // asked; `fit` says how many would have fitted. The rows arrive as one JSON value because a Durable Object query
   // takes at most 100 bound values, and the room makes one call here instead of one per variant.
-  reserveNanoMany(email, { dailyImages, monthlyUsd, estimates, images = 1, kind = null, via = null }, now = Date.now()) {
+  reserveNanoMany(email, { dailyImages, monthlyUsd, estimates, images = 1, kind = null, via = null, provider = null }, now = Date.now()) {
     const { usedToday, teamSpentUsd } = this.nanoUsage(email, now);
     let fit = 0, spent = teamSpentUsd;
     for (const estimateUsd of estimates) {
@@ -299,8 +305,8 @@ export class Directory extends DurableObject {
       spent += estimateUsd; fit++;
     }
     const day = new Date(now).toISOString().slice(0, 10), rows = estimates.map(usd => ({ id: crypto.randomUUID(), usd }));
-    this.ctx.storage.sql.exec(`INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt, kind, via)
-      SELECT json_extract(value, '$.id'), ?, ?, ?, ?, json_extract(value, '$.usd'), 1, ?, ?, ? FROM json_each(?)`, email, day, day.slice(0, 7), images ? 1 : 0, now, spendKind(kind), callSource(via), JSON.stringify(rows));
+    this.ctx.storage.sql.exec(`INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt, kind, via, provider)
+      SELECT json_extract(value, '$.id'), ?, ?, ?, ?, json_extract(value, '$.usd'), 1, ?, ?, ?, ? FROM json_each(?)`, email, day, day.slice(0, 7), images ? 1 : 0, now, spendKind(kind), callSource(via), spendProvider(provider), JSON.stringify(rows));
     this.usageTotals = null;
     return { reservations: rows.map(row => row.id) };
   }
@@ -341,7 +347,11 @@ export class Directory extends DurableObject {
       people.set(row.email, entry);
     }
     const list = [...people.values()].filter(entry => entry.made || entry.usd).map(entry => ({ ...entry, kinds: entry.kinds.sort((a, b) => b.usd - a.usd) })).sort((a, b) => b.usd - a.usd || b.made - a.made);
-    return { month: chosen, months: [...new Set([current, ...months])].sort().reverse(), today, splitSince: split ? new Date(split).toISOString().slice(0, 10) : null, people: list,
+    // The month day by day for the chart: money as the month above counts it, per person, kind and whose key it ran on.
+    const daily = this.ctx.storage.sql.exec(`SELECT day, email, COALESCE(kind, 'earlier') AS kind, ${providerOf} AS vendor, COALESCE(SUM(usd), 0) AS usd,
+      SUM(CASE WHEN open = 0 OR createdAt > ? THEN images ELSE 0 END) AS outputs FROM nano_usage WHERE month = ? GROUP BY day, email, kind, vendor ORDER BY day, email, kind, vendor`, live, chosen).toArray()
+      .filter(row => row.usd > 0 || row.outputs > 0).map(({ vendor, ...row }) => ({ ...row, provider: vendor || 'unknown' }));
+    return { month: chosen, months: [...new Set([current, ...months])].sort().reverse(), today, splitSince: split ? new Date(split).toISOString().slice(0, 10) : null, people: list, daily,
       team: { usd: list.reduce((sum, entry) => sum + entry.usd, 0), todayUsd: list.reduce((sum, entry) => sum + entry.todayUsd, 0), made: list.reduce((sum, entry) => sum + entry.made, 0) } };
   }
 

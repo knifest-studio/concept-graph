@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { keepDialogFocus } from './dialog-focus.mjs';
 import { language, plural, t } from './i18n.mjs';
+import { SpendingChart } from './SpendingChart.jsx';
+import { activeDayStats, spendingDays, spendingGroups } from './spending-stats.mjs';
 
 // Cents always show, so small amounts such as $0.04 do not read as nothing.
 const money = value => `$${(Math.round(value * 100) / 100).toFixed(2)}`;
@@ -23,10 +25,26 @@ const kindLabel = (item, splitSince) => {
   return item.kind;
 };
 const percent = share => `${share > 0 && share < 0.01 ? '<1' : Math.round(share * 100)}%`;
+// The chart's series names: what was made, or whose key paid for it (its bill is at that provider).
+const seriesLabels = {
+  nano: 'Nano Banana', gpt: 'GPT Image', describe: 'Descriptions', upscale: 'Upscales', model3d: '3D models', video: 'Videos', earlier: 'Not split by type',
+  google: 'Google (Gemini)', openai: 'OpenAI', fal: 'fal.ai', unknown: 'Provider not recorded',
+};
+const seriesNotes = {
+  earlier: 'Made before the site recorded what each generation was.',
+  unknown: 'Older upscales and descriptions, which could run on either key, and generations from before the site recorded what each one was.',
+};
+const weekdayName = day => new Date(`${day}T12:00:00Z`).toLocaleDateString(locale(), { weekday: 'short', day: 'numeric', month: 'long', timeZone: 'UTC' });
+// The viewer's own choice of split and active-day threshold, remembered in this browser only.
+const remembered = (key, fallback) => { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } };
+const remember = (key, value) => { try { localStorage.setItem(key, String(value)); } catch {} };
+const groupKey = 'concept-graph-spending-group', thresholdKey = 'concept-graph-spending-threshold';
 
 // Only the site owner sees this: each person's share of the team's spending on the shared API keys, month by month (UTC).
 export function SpendingDialog({ services, onClose }) {
   const [month, setMonth] = useState(''), [data, setData] = useState(null), [error, setError] = useState('');
+  const [group, setGroup] = useState(() => remembered(groupKey, 'kind') === 'provider' ? 'provider' : 'kind'), [person, setPerson] = useState('');
+  const [threshold, setThreshold] = useState(() => remembered(thresholdKey, '5'));
   const done = useRef(null);
   useEffect(() => { done.current?.focus(); }, []);
   useEffect(() => {
@@ -36,6 +54,10 @@ export function SpendingDialog({ services, onClose }) {
     return () => { active = false; };
   }, [month]);
   const current = data && data.month === data.today.slice(0, 7);
+  const chosen = data?.people.some(entry => entry.email === person) ? person : '', minimum = Math.max(0, Number(threshold) || 0);
+  const days = data ? spendingDays(data.daily, { month: data.month, group, email: chosen }) : [], stats = activeDayStats(days, minimum, data?.today);
+  const totals = Object.fromEntries(spendingGroups[group].map(key => [key, days.reduce((sum, day) => sum + (day.parts[key] || 0), 0)]));
+  const series = spendingGroups[group].filter(key => totals[key] > 0);
   return <div className="board-modal" data-analytics-area="dialog:Spending" role="dialog" aria-modal="true" aria-labelledby="spending-title" onKeyDown={event => { keepDialogFocus(event); event.stopPropagation(); if (event.key === 'Escape') onClose(); }}>
     <div className="share-card team-card spending-card">
       <div className="spending-head">
@@ -50,6 +72,31 @@ export function SpendingDialog({ services, onClose }) {
           <span><b>{money(data.team.usd)}</b><small>{current ? t('of {limit} this month', { limit: money(data.monthlyUsd) }) : t('of {limit} a month', { limit: money(data.monthlyUsd) })}</small></span>
           {current && <span><b>{money(data.team.todayUsd)}</b><small>{t('today')}</small></span>}
           <div className="spending-meter" role="meter" aria-label={t('Team budget used')} aria-valuemin={0} aria-valuemax={data.monthlyUsd} aria-valuenow={Math.round(data.team.usd * 100) / 100}><i style={{ width: `${Math.min(100, data.monthlyUsd ? data.team.usd / data.monthlyUsd * 100 : 0)}%` }}/></div>
+        </div>
+        <h3>{t('By day')}</h3>
+        <div className="spending-daily">
+          <div className="spending-controls">
+            <div className="spending-switch" role="group" aria-label={t('Split by')}>
+              {['kind', 'provider'].map(value => <button key={value} type="button" aria-pressed={group === value} onClick={() => { setGroup(value); remember(groupKey, value); }}>{value === 'kind' ? t('By type') : t('By provider')}</button>)}
+            </div>
+            <select aria-label={t('Whose spending')} value={chosen} onChange={event => setPerson(event.target.value)}>
+              <option value="">{t('Everyone')}</option>
+              {data.people.map(entry => <option key={entry.email} value={entry.email}>{entry.name || entry.email}</option>)}
+            </select>
+            <label className="spending-threshold" title={t('Days that spent less are left out of the average, so weekends and quiet days do not pull it down.')}>{t('Active day from')}<span>$<input type="number" min="0" step="0.5" inputMode="decimal" aria-label={t('Active day from')} value={threshold} onChange={event => { setThreshold(event.target.value); remember(thresholdKey, event.target.value); }}/></span></label>
+          </div>
+          <div className="spending-stats">
+            <span><small>{t('Average per active day')}</small><b>{stats.activeDays ? money(stats.average) : '—'}</b></span>
+            <span><small>{t('Active days')}</small><b>{plural(stats.elapsedDays, '{active} of {count} day', '{active} of {count} days', { active: stats.activeDays })}</b></span>
+            <span><small>{t('Busiest day')}</small><b>{stats.busiest ? money(stats.busiest.usd) : '—'}</b>{stats.busiest && <em>{dayName(stats.busiest.day)}</em>}</span>
+            {chosen && <span><small>{t('Their month')}</small><b>{money(stats.total)}</b></span>}
+          </div>
+          {stats.total > 0 ? <>
+            <SpendingChart days={days} series={series} label={key => t(seriesLabels[key])} money={money} dayName={weekdayName} threshold={minimum} average={stats.average} today={current ? data.today : null}/>
+            <ul className="spending-legend">
+              {series.map(key => <li key={key} title={seriesNotes[key] ? t(seriesNotes[key]) : undefined}><i style={{ background: `var(--series-${key})` }}/>{t(seriesLabels[key])}<em>{money(totals[key])}</em></li>)}
+            </ul>
+          </> : <p className="share-muted spending-empty">{t('No spending in this month.')}</p>}
         </div>
         <h3>{t('People')}</h3>
         <ul className="share-people spending-people">

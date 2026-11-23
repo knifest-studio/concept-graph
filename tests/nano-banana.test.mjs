@@ -998,6 +998,8 @@ runtimeTest('Topaz upscales through fal.ai’s queue with the site key, and the 
   assert.ok(files.has(`assets/${output.data.asset}`));
   assert.ok(graph.edges.some(edge => edge.source === 'u' && edge.target === output.id));
   assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 1, teamSpentUsd: .08 });
+  // The Spending chart knows the upscale ran on the fal.ai key, not Gemini's.
+  assert.deepEqual(directory.ctx.storage.sql.exec('SELECT kind, provider FROM nano_usage').toArray().map(row => ({ ...row })), [{ kind: 'upscale', provider: 'fal' }]);
 });
 
 runtimeTest('a fal.ai answer pointing elsewhere is refused, and Topaz without the fal.ai key is not offered', async t => {
