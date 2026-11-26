@@ -13,7 +13,7 @@ export function CopyCustomNodes({ api, boardId, onClose, onCopied }) {
     try { const result = await api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ selections: chosen }) }); if (mounted.current) { onCopied(result.templates); onClose(); } }
     catch (cause) { if (mounted.current) { setError(cause.message); setBusy(false); } }
   };
-  return <div className="board-modal" role="dialog" aria-modal="true" aria-labelledby="copy-custom-title" onKeyDown={event => { keepDialogFocus(event); if (event.key === 'Escape' && !busy) { event.stopPropagation(); onClose(); } }}>
+  return <div className="board-modal" data-analytics-area="dialog:Copy custom nodes" role="dialog" aria-modal="true" aria-labelledby="copy-custom-title" onKeyDown={event => { keepDialogFocus(event); if (event.key === 'Escape' && !busy) { event.stopPropagation(); onClose(); } }}>
     <form className="template-editor copy-custom-dialog" onSubmit={event => { event.preventDefault(); if (!busy && chosen.length && chosen.length <= 500) copy(); }}><h2 id="copy-custom-title">{t('Copy from another board…')}</h2><p className="template-hint">{t('Choose custom nodes to copy. Each copy can be edited independently on this board.')}</p>
       {boards === null && !error && <p role="status">{t('Loading custom nodes…')}</p>}
       {boards?.length === 0 && <p>{t('No custom nodes on your other boards.')}</p>}
