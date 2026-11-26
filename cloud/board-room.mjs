@@ -897,7 +897,6 @@ export class BoardRoom extends YServer {
     if (run) this.document.transact(() => runs.set(run.id, { ...run, variantsStarted: (run.variantsStarted || 0) + 1 }), origin);
   }
 
-  // The description lands as a text prompt beside the describe node, as with Codex; it holds no images to count.
   // One provider call. GPT answers refused for where the call came from are sent again (gpt-image.mjs); a failed answer
   // leaves its status, codes and this room's data centre on the error, and the run's record keeps them as `failure`.
   async providerCall(url, init, signal, gpt) {
@@ -913,6 +912,7 @@ export class BoardRoom extends YServer {
     }
   }
 
+  // The description lands as a text prompt beside the describe node, as with Codex; it holds no images to count.
   async callDescribe(job, { url, init }, fallback, result) {
     result.usd = job.estimateUsd;
     const { response, body, failure } = await this.providerCall(url, init, job.controller.signal, job.run.provider === generators.gptImage);
