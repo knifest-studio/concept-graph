@@ -8,7 +8,7 @@ export const gptImagePrices = Object.freeze({ readOn: '2026-11-13', textInput: 5
 const endpoint = 'https://api.openai.com', maxDataUrl = 20971520;
 
 export function gptImageSettings(env) {
-  return { ...nanoSettings(env), configured: typeof env.OPENAI_API_KEY === 'string' && !!env.OPENAI_API_KEY.trim(),
+  return { ...nanoSettings(env), provider: 'openai', configured: typeof env.OPENAI_API_KEY === 'string' && !!env.OPENAI_API_KEY.trim(),
     endpoint: localEndpoint(env.GPT_IMAGE_ENDPOINT) || endpoint };
 }
 export const gptImageStatus = (user, env, directory) => nanoStatus(user, env, directory, gptImageSettings(env));
@@ -73,9 +73,9 @@ export async function serverPlace(fetcher = fetch) {
 }
 
 export function gptImageError(status, code = '', message = '') {
-  if (code === 'insufficient_quota' || status === 402 || /billing|credit balance|out of credit/i.test(`${code} ${message}`)) return new NanoError('config', 'The site’s OpenAI account is out of credit or needs billing set up. Ask the site owner.');
+  if (code === 'insufficient_quota' || status === 402 || /billing|credit balance|out of credit/i.test(`${code} ${message}`)) return new NanoError('billing', 'The site’s OpenAI account is out of credit or needs billing set up. Ask the site owner.');
   if (/moderation_blocked|content_policy|safety/i.test(code) || (status === 400 && /content policy|safety|moderation/i.test(message))) return new NanoError('refused', 'GPT Image declined this prompt or its references (OpenAI’s safety filters). Change them and try again.');
-  if (status === 401) return new NanoError('config', 'OpenAI rejected the site’s API key. Ask the site owner to check it.');
+  if (status === 401) return new NanoError('key', 'OpenAI rejected the site’s API key. Ask the site owner to check it.');
   if (status === 403 && /verif/i.test(message)) return new NanoError('config', 'The site’s OpenAI organization must be verified to use GPT Image. Ask the site owner.');
   if (status === 403 && code === 'unsupported_country_region_territory') return new NanoError('region', 'OpenAI turned the request away because of the region it was sent from. Try again in a minute.');
   if (status === 403) return new NanoError('config', 'OpenAI denied access to GPT Image. Ask the site owner to check the API key and organization.');

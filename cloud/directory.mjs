@@ -4,6 +4,8 @@ import { accessModes, boardRole, canEdit, shareRoles } from './access.mjs';
 import { normalizeEmail } from './auth.mjs';
 import { nanoAllowed } from './nano-banana.mjs';
 
+// A key paused by a billing or key error is tried again after this long (cloud/nano-banana.mjs stopsKey).
+export const keyPause = 3 * 60 * 1000;
 const nanoReservationTtl = 15 * 60 * 1000, usageTotalsAge = 30 * 1000, maxInvited = 200, maxNanoEntries = 1000, maxAccessRequests = 500, maxBoardRequests = 100, maxModel3dEntries = 1000, maxVideoEntries = 1000, trashDays = 30, dayMs = 24 * 60 * 60 * 1000;
 // Someone counts as online while their visible tab polled within this time (polls come every 30–60 seconds).
 const onlineWindow = 150000, seenWrite = 5 * 60000;
@@ -69,6 +71,7 @@ export class Directory extends DurableObject {
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS site_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     // When each person's AI agent (MCP) last called a tool, so they can see it is connected and working (cloud/agents.mjs).
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS agent_activity (email TEXT PRIMARY KEY, lastSeen INTEGER NOT NULL)');
+    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS key_pauses (provider TEXT PRIMARY KEY, reason TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER NOT NULL)');
     // When each person last had the site open in a visible tab, for the admin panel. Who is online right now, and on which
     // board, is kept in memory only (`seenNow`): an open tab asks again within a minute, so it refills after a restart.
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS people_seen (email TEXT PRIMARY KEY, lastSeen INTEGER NOT NULL)');
@@ -271,13 +274,34 @@ export class Directory extends DurableObject {
         day, now - nanoReservationTtl, day.slice(0, 7)).toArray();
       totals = this.usageTotals = { at: now, day, teamSpentUsd: rows.reduce((sum, row) => sum + row.usd, 0), usedToday: new Map(rows.map(row => [row.email, row.images])) };
     }
-    return { usedToday: totals.usedToday.get(email) || 0, teamSpentUsd: totals.teamSpentUsd };
+    const paused = this.pausedKeys(now);
+    return { usedToday: totals.usedToday.get(email) || 0, teamSpentUsd: totals.teamSpentUsd, ...(Object.keys(paused).length ? { paused } : {}) };
   }
+
+  // Keys paused after a billing or key error, by provider (google, openai, fal). Stored, because an idle Directory is
+  // evicted and would forget a pause early (seen locally), and read into memory once per wake: every status poll asks.
+  // A pause renewed soon after the last one keeps its start, so `since` says how long the key has been failing.
+  pausedKeys(now = Date.now()) {
+    this.keyPauses ||= new Map(this.ctx.storage.sql.exec('SELECT provider, reason, since, until FROM key_pauses WHERE until > ?', now).toArray()
+      .map(({ provider, ...pause }) => [provider, { ...pause }]));
+    const paused = {};
+    for (const [provider, pause] of this.keyPauses) if (pause.until > now) paused[provider] = pause;
+    return paused;
+  }
+  pauseKey(provider, reason, now = Date.now()) {
+    if (!spendProviders.includes(provider) || typeof reason !== 'string' || !reason) return;
+    this.pausedKeys(now);
+    const before = this.keyPauses.get(provider), since = before && before.until + keyPause > now ? before.since : now, pause = { reason: reason.slice(0, 300), since, until: now + keyPause };
+    this.keyPauses.set(provider, pause);
+    this.ctx.storage.sql.exec('INSERT OR REPLACE INTO key_pauses (provider, reason, since, until) VALUES (?, ?, ?, ?)', provider, pause.reason, pause.since, pause.until);
+  }
+  keyPaused(provider, now = Date.now()) { return provider && this.pausedKeys(now)[provider]; }
 
   // Checks and reserves in one step, so two Generates at once cannot both pass a nearly used limit.
   // `images` is 0 for a description: it counts against the team's month, not the person's daily images.
   reserveNano(email, { dailyImages, monthlyUsd, estimateUsd, images = 1, kind = null, via = null, provider = null }, now = Date.now()) {
-    const { usedToday, teamSpentUsd } = this.nanoUsage(email, now);
+    const { usedToday, teamSpentUsd } = this.nanoUsage(email, now), paused = this.keyPaused(provider, now);
+    if (paused) return { error: paused.reason, status: 503, paused: true };
     if (images && usedToday + images > dailyImages) return { error: `Daily limit reached (${Math.min(usedToday, dailyImages)}/${dailyImages}).`, status: 429 };
     if (teamSpentUsd + estimateUsd > monthlyUsd) return { error: 'Team budget for this month is used up.', status: 429 };
     const id = crypto.randomUUID(), day = new Date(now).toISOString().slice(0, 10);
@@ -296,7 +320,8 @@ export class Directory extends DurableObject {
   // asked; `fit` says how many would have fitted. The rows arrive as one JSON value because a Durable Object query
   // takes at most 100 bound values, and the room makes one call here instead of one per variant.
   reserveNanoMany(email, { dailyImages, monthlyUsd, estimates, images = 1, kind = null, via = null, provider = null }, now = Date.now()) {
-    const { usedToday, teamSpentUsd } = this.nanoUsage(email, now);
+    const { usedToday, teamSpentUsd } = this.nanoUsage(email, now), paused = this.keyPaused(provider, now);
+    if (paused) return { error: paused.reason, status: 503, paused: true };
     let fit = 0, spent = teamSpentUsd;
     for (const estimateUsd of estimates) {
       // The same words reserveNano would answer with after reserving the calls that fit.

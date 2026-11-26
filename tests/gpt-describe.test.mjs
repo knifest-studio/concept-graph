@@ -33,7 +33,7 @@ test('GPT text parsing joins message text only and handles refusals, incomplete,
 });
 
 test('GPT HTTP errors remain actionable without exposing provider details on the board', () => {
-  for (const [status, code, kind] of [[400, 'moderation_blocked', 'refused'], [429, 'insufficient_quota', 'config'], [401, '', 'config'], [403, '', 'config'], [404, '', 'config'], [429, '', 'busy'], [503, '', 'busy'], [504, '', 'busy'], [400, '', 'bad_request'], [500, '', 'upstream'], [302, '', 'upstream']]) fails(status, { error: { code, message: 'SECRET' } }, kind);
+  for (const [status, code, kind] of [[400, 'moderation_blocked', 'refused'], [429, 'insufficient_quota', 'billing'], [401, '', 'key'], [403, '', 'config'], [404, '', 'config'], [429, '', 'busy'], [503, '', 'busy'], [504, '', 'busy'], [400, '', 'bad_request'], [500, '', 'upstream'], [302, '', 'upstream']]) fails(status, { error: { code, message: 'SECRET' } }, kind);
 });
 
 test('GPT budget reserve covers high-detail inputs and all output; reasoning is never charged twice', () => {
@@ -70,7 +70,7 @@ test('the fake Responses API exercises success, refusal, empty text and errors w
   };
   assert.match(gptDescribeResult(200, (await respond('Describe')).body).text, /grey square/);
   assert.match(gptDescribeResult(200, (await respond('[slow]')).body).text, /grey square/); assert.equal(delayed, 1);
-  for (const [marker, kind] of [['refuse', 'refused'], ['empty', 'no_text'], ['busy', 'busy'], ['key', 'config'], ['credit', 'config'], ['error', 'upstream']]) { const { status, body } = await respond(`[${marker}]`); fails(status, body, kind); }
+  for (const [marker, kind] of [['refuse', 'refused'], ['empty', 'no_text'], ['busy', 'busy'], ['key', 'key'], ['credit', 'billing'], ['error', 'upstream']]) { const { status, body } = await respond(`[${marker}]`); fails(status, body, kind); }
 });
 
 

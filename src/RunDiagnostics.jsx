@@ -51,7 +51,7 @@ export function RunDiagnostics({ run, loadRun, onClose, returnFocus }) {
   const prompt = text(run.prompt) || text(snapshot?.prompt);
   const userText = text(run.target?.data?.text) || text(snapshot?.target?.data?.text);
   const resultError = text(run.error) || text(snapshot?.error);
-  return <div className="board-modal" role="dialog" aria-modal="true" aria-labelledby="run-diagnostics-title" onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } else keepDialogFocus(event); }} onClick={onClose}>
+  return <div className="board-modal" data-analytics-area="dialog:Run details" role="dialog" aria-modal="true" aria-labelledby="run-diagnostics-title" onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } else keepDialogFocus(event); }} onClick={onClose}>
     <section className="run-diagnostics" onClick={event => event.stopPropagation()}>
       <header className="run-diagnostics-header"><div><span className="eyebrow">{t('GENERATION HISTORY')}</span><h2 id="run-diagnostics-title">{t('Run details')}</h2></div><button type="button" className="run-diagnostics-close" aria-label={t('Close run details')} autoFocus onClick={onClose}>×</button></header>
       <p className="run-diagnostics-subtitle">{text(run.label) || t('Image generation')} · {t(text(run.status))}</p>

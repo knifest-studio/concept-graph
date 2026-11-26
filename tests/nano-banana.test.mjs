@@ -8,7 +8,7 @@ import { defaultDailyImages, defaultMonthlyUsd, NanoError, nanoAllowed, nanoCost
 import { gptImageResult } from '../cloud/gpt-image.mjs';
 import { answerMemoryFactor, callMemoryBytes, expectedOutputBytes, MemoryBudget, queueWaitTimeout, roomBusy, roomMemoryBudget } from '../cloud/room-memory.mjs';
 import { setLanguage, t as translate } from '../src/i18n.mjs';
-import { clampVariants, imageSize, maxVariants, promptVariants, validateGraph, variantPresets } from '../graph.mjs';
+import { clampVariants, collectInputs, imageSize, maxVariants, promptVariants, runInputs, validateGraph, variantPresets } from '../graph.mjs';
 import { runPlaceholders } from '../src/run-placeholders.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
 import { CloudGeneration } from '../src/cloud-generation.mjs';
@@ -94,11 +94,11 @@ test('the allowed list matches whole emails and whole @domains in any case', () 
 
 test('settings come from the Worker environment with safe defaults, and the endpoint override stays on this machine', () => {
   const google = 'https://generativelanguage.googleapis.com';
-  assert.deepEqual(nanoSettings({}), { configured: false, dailyImages: 300, monthlyUsd: 300, endpoint: google });
+  assert.deepEqual(nanoSettings({}), { configured: false, provider: 'google', dailyImages: 300, monthlyUsd: 300, endpoint: google });
   assert.deepEqual(nanoSettings({ GEMINI_API_KEY: 'k', NANO_BANANA_DAILY_IMAGES: '20', NANO_BANANA_MONTHLY_USD: '12.5', NANO_BANANA_ENDPOINT: 'http://127.0.0.1:8788/' }),
-    { configured: true, dailyImages: 20, monthlyUsd: 12.5, endpoint: 'http://127.0.0.1:8788' });
+    { configured: true, provider: 'google', dailyImages: 20, monthlyUsd: 12.5, endpoint: 'http://127.0.0.1:8788' });
   assert.equal(nanoSettings({ GEMINI_API_KEY: '  ' }).configured, false);
-  assert.deepEqual(nanoSettings({ NANO_BANANA_DAILY_IMAGES: 'many', NANO_BANANA_MONTHLY_USD: '-1' }), { configured: false, dailyImages: 300, monthlyUsd: 300, endpoint: google });
+  assert.deepEqual(nanoSettings({ NANO_BANANA_DAILY_IMAGES: 'many', NANO_BANANA_MONTHLY_USD: '-1' }), { configured: false, provider: 'google', dailyImages: 300, monthlyUsd: 300, endpoint: google });
   assert.equal(nanoSettings({ NANO_BANANA_DAILY_IMAGES: 0 }).dailyImages, 0);
   for (const endpoint of ['https://attacker.example', 'http://localhost.attacker.example', 'file:///etc/passwd', 'not a url']) assert.equal(nanoSettings({ NANO_BANANA_ENDPOINT: endpoint }).endpoint, google, endpoint);
   assert.equal(nanoSettings({ NANO_BANANA_ENDPOINT: 'http://localhost:9000' }).endpoint, 'http://localhost:9000');
@@ -132,8 +132,17 @@ test('the request sends the prompt, connected context and labelled references, w
   // A lone prompt is sent as written.
   assert.equal(nanoPrompt({ nodes: [seed.nodes[0]], edges: [] }, 'p').prompt, 'A courier robot at dawn');
   assert.throws(() => nanoPrompt(seed, 'i'), /Write an image prompt first/);
-  const many = { nodes: [seed.nodes[0], ...Array.from({ length: 11 }, (_, i) => ({ id: `r${i}`, type: 'image', position: { x: 0, y: i * 400 }, data: { asset: reference } }))], edges: Array.from({ length: 11 }, (_, i) => ({ id: `e${i}`, source: `r${i}`, target: 'p' })) };
-  assert.throws(() => nanoPrompt(many, 'p'), /at most 10/);
+  // Each generator takes its own number of references: Nano Banana 14, GPT Image 16, Codex 10.
+  const many = (count, generator) => ({ nodes: [{ ...seed.nodes[0], data: { ...seed.nodes[0].data, generator } }, ...Array.from({ length: count }, (_, i) => ({ id: `r${i}`, type: 'image', position: { x: 0, y: i * 400 }, data: { asset: reference } }))], edges: Array.from({ length: count }, (_, i) => ({ id: `e${i}`, source: `r${i}`, target: 'p' })) });
+  assert.equal(nanoPrompt(many(14, 'nano-banana'), 'p').images.length, 14);
+  assert.throws(() => nanoPrompt(many(15, 'nano-banana'), 'p'), /^Error: Use at most 14 connected reference images per run with Nano Banana\.$/);
+  assert.equal(runInputs(many(16, 'gpt-image'), 'p').images.length, 16);
+  assert.throws(() => runInputs(many(17, 'gpt-image'), 'p'), /at most 16 connected reference images per run with GPT Image/);
+  assert.equal(collectInputs(many(10), 'p').images.length, 10);
+  // Generate checks the clicked generator's number before anything starts.
+  assert.equal(collectInputs(many(14, 'nano-banana'), 'p').images.length, 14);
+  assert.equal(collectInputs(many(16, 'gpt-image'), 'p', { maskInput: true }).images.length, 16);
+  for (const run of [runInputs, collectInputs]) assert.throws(() => run(many(11), 'p'), /^Error: Use at most 10 connected reference images per run\.$/);
   const { url, init } = nanoRequest(prompt, [{ mimeType: 'image/png', data: 'AQID' }], { key: 'secret', endpoint: 'https://generativelanguage.googleapis.com' });
   assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/interactions');
   assert.equal(init.method, 'POST'); assert.deepEqual(init.headers, { 'Content-Type': 'application/json', 'x-goog-api-key': 'secret', 'Api-Revision': '2026-05-20' });
@@ -177,8 +186,8 @@ test('responses give every final image with its format, and failures become clea
   fails(429, { error: { code: 'quota_exceeded', message: 'Quota' } }, 'busy', /quota is used up/);
   fails(503, { error: { code: 'service_unavailable', message: 'Overloaded' } }, 'busy', /busy/);
   fails(500, null, 'upstream', /failed \(500\)/);
-  fails(401, { error: { code: 'authentication', message: 'API key not valid' } }, 'config', /rejected the site’s Gemini API key/);
-  fails(402, { error: { code: 'payment_required', message: 'Billing' } }, 'config', /billing/);
+  fails(401, { error: { code: 'authentication', message: 'API key not valid' } }, 'key', /rejected the site’s Gemini API key/);
+  fails(402, { error: { code: 'payment_required', message: 'Billing' } }, 'billing', /billing/);
   fails(404, { error: { code: 'model_not_found', message: 'No model' } }, 'config', /not available to the site’s Gemini key/);
   fails(400, { error: { code: 'invalid_request', message: 'Image\n  too large for this model.' } }, 'bad_request', /could not use this request: Image too large for this model\./);
   fails(400, { error: { code: 400, status: 'INVALID_ARGUMENT', message: 'Bad image' } }, 'bad_request', /Bad image/);
@@ -1329,4 +1338,17 @@ runtimeTest('site runs record the images they were given: prompts with masks and
   await settle();
   // The list survives the run's later writes.
   for (const run of boardRoom.document.getMap('runs').values()) assert.deepEqual(run.inputs, recorded[run.nodeId]);
+});
+
+test('one prompt offers every model, and a model its references exceed is disabled with the reason', async () => {
+  const { withReferenceCaps } = await import('../src/generator.mjs');
+  const models = [{ generator: 'codex', name: 'Codex', disabled: false, note: '' }, { generator: 'nano-banana', name: 'Nano Banana', disabled: false, note: '' }, { generator: 'gpt-image', name: 'GPT Image', disabled: false, note: '' }];
+  const state = count => withReferenceCaps(models, count).map(model => [model.generator, model.disabled]);
+  assert.deepEqual(state(10), [['codex', false], ['nano-banana', false], ['gpt-image', false]]);
+  assert.deepEqual(state(12), [['codex', true], ['nano-banana', false], ['gpt-image', false]]);
+  assert.deepEqual(state(15), [['codex', true], ['nano-banana', true], ['gpt-image', false]]);
+  assert.deepEqual(state(17), [['codex', true], ['nano-banana', true], ['gpt-image', true]]);
+  assert.equal(withReferenceCaps(models, 12)[0].note, 'Takes at most 10 reference images; this prompt has 12');
+  // A model already disabled for another reason keeps it while it fits.
+  assert.deepEqual(withReferenceCaps([{ ...models[1], disabled: true, note: 'Daily limit reached' }], 3)[0], { ...models[1], disabled: true, note: 'Daily limit reached' });
 });

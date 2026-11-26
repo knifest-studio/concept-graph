@@ -116,7 +116,11 @@ function createSession() {
   let lastPoint = { x: 0, y: 0, pointer: 'keyboard' };
   const controls = 'button,a,[role="button"],[role="menuitem"],[role="tab"],[role="option"],select,input[type="checkbox"],input[type="radio"],summary';
   const point = event => ({ x: event.clientX / Math.max(1, innerWidth), y: event.clientY / Math.max(1, innerHeight), width: innerWidth, height: innerHeight, zoom: zoom(), pointer: event.pointerType || (event.detail === 0 ? 'keyboard' : lastPoint.pointer || 'mouse'), meta: event.metaKey, ctrl: event.ctrlKey, alt: event.altKey, shift: event.shiftKey });
+  // Typing places: three quick clicks there select a line or paragraph, not rage (Nov 26 2026: 23 of 61 rage events).
+  const textEntry = 'textarea,[contenteditable="true"],input:not([type="checkbox"],[type="radio"],[type="button"],[type="submit"],[type="reset"],[type="range"],[type="color"],[type="file"])';
   on(document, 'click', e => {
+    // Clicks the app makes itself, such as the hidden link that saves a download, are not the person's (they logged as "a").
+    if (e.isTrusted === false) return;
     const target = e.target?.closest?.('*'); if (!target) return;
     const control = target.closest(controls), node = target.closest('.react-flow__node'), pane = target.closest('.react-flow__pane');
     const name = control ? elementName(control) : node ? 'node' : pane ? 'canvas' : '';
@@ -125,7 +129,7 @@ function createSession() {
     lastAction = { via: 'toolbar', time: Date.now() };
     const data = { ...point(e), nodeType }; event('click', name, data, area);
     if (target.closest('[data-analytics-area="context-menu"]')) event('context', 'context_menu_chosen', { target: name }, area);
-    if (e.detail !== 0 && rage({ x: e.clientX, y: e.clientY, time: Date.now(), repeat: !!target.closest('[data-analytics-repeat]') })) event('rage', name, data, area);
+    if (e.detail !== 0 && !target.closest(textEntry) && rage({ x: e.clientX, y: e.clientY, time: Date.now(), repeat: !!target.closest('[data-analytics-repeat]') })) event('rage', name, data, area);
   }, { capture: true, passive: true });
   on(document, 'change', e => { const target = e.target; if (target?.matches?.('select,input[type="checkbox"],input[type="radio"]')) event('change', elementName(target), { ...lastPoint, width: innerWidth, height: innerHeight, zoom: zoom(), checked: target.checked }, elementArea(target)); }, { capture: true });
   on(document, 'keydown', e => {

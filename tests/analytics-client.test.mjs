@@ -234,9 +234,28 @@ test('repeatable controls keep click events without producing rage events', asyn
   const button = { dataset: { analyticsName: 'Zoom in' }, getAttribute: () => null,
     closest: selector => selector === '*' || selector.startsWith('button,') || selector === '[data-analytics-repeat]' ? button : null };
   for (let i = 0; i < 5; i++) env.document.dispatchEvent(Object.defineProperties(new Event('click'), {
-    target: { value: button }, clientX: { value: 20 }, clientY: { value: 20 }, detail: { value: 1 }
+    target: { value: button }, clientX: { value: 20 }, clientY: { value: 20 }, detail: { value: 1 }, isTrusted: { value: true }
   }));
   env.window.dispatchEvent(new Event('pagehide'));
   const events = await env.sent(); assert.equal(events.filter(event => event.kind === 'click').length, 5); assert.equal(events.filter(event => event.kind === 'rage').length, 0);
+  stop();
+});
+
+test('three quick clicks in a text field are not rage, and clicks the app makes itself are not logged', async t => {
+  const env = setup(t); setAnalyticsEnabled(true); const stop = startAnalytics('text-clicks@example.com');
+  const card = { classList: ['react-flow__node', 'react-flow__node-text'] };
+  const textarea = { dataset: {}, getAttribute: () => null,
+    closest: selector => selector === '*' ? textarea : selector.startsWith('textarea,') ? textarea : selector === '.react-flow__node' ? card : null };
+  const click = (target, trusted = true) => env.document.dispatchEvent(Object.defineProperties(new Event('click'), {
+    target: { value: target }, clientX: { value: 40 }, clientY: { value: 40 }, detail: { value: 1 }, isTrusted: { value: trusted } }));
+  for (let i = 0; i < 3; i++) click(textarea);
+  // The hidden link that saves a download is clicked by the app, not the person.
+  const link = { dataset: {}, getAttribute: () => null, textContent: '', tagName: 'A', closest: selector => selector === '*' || selector.startsWith('button,') ? link : null };
+  click(link, false);
+  env.window.dispatchEvent(new Event('pagehide'));
+  const events = await env.sent();
+  assert.equal(events.filter(event => event.kind === 'click').length, 3);
+  assert.equal(events.filter(event => event.kind === 'rage').length, 0);
+  assert.equal(events.filter(event => event.name === 'a').length, 0);
   stop();
 });

@@ -141,9 +141,9 @@ runtimeTest('stale and multiple masks fail before quota reservation or a paid re
 });
 
 test('settings use the company key, the existing limits and only a loopback endpoint override', () => {
-  assert.deepEqual(gptImageSettings({}), { configured: false, dailyImages: 300, monthlyUsd: 300, endpoint: 'https://api.openai.com' });
+  assert.deepEqual(gptImageSettings({}), { configured: false, provider: 'openai', dailyImages: 300, monthlyUsd: 300, endpoint: 'https://api.openai.com' });
   assert.deepEqual(gptImageSettings({ OPENAI_API_KEY: 'key', NANO_BANANA_DAILY_IMAGES: '2', NANO_BANANA_MONTHLY_USD: '1.25', GPT_IMAGE_ENDPOINT: 'http://127.0.0.1:8789/path' }),
-    { configured: true, dailyImages: 2, monthlyUsd: 1.25, endpoint: 'http://127.0.0.1:8789' });
+    { configured: true, provider: 'openai', dailyImages: 2, monthlyUsd: 1.25, endpoint: 'http://127.0.0.1:8789' });
   assert.equal(gptImageSettings({ OPENAI_API_KEY: '  ', GEMINI_API_KEY: 'key' }).configured, false);
   for (const endpoint of ['https://evil.example', 'http://localhost.evil.example', 'file:///tmp/key', 'nonsense']) assert.equal(gptImageSettings({ GPT_IMAGE_ENDPOINT: endpoint }).endpoint, 'https://api.openai.com');
   assert.equal(gptImageSettings({ GPT_IMAGE_ENDPOINT: 'http://[::1]:8789' }).endpoint, 'http://[::1]:8789');
@@ -211,7 +211,7 @@ test('result decoding rejects missing or corrupt images; costs follow text and i
 });
 
 test('OpenAI failures distinguish busy, billing, moderation, key and organization verification', () => {
-  for (const [status, code, message, kind, text] of [[429, 'rate_limit_exceeded', '', 'busy', /busy/], [429, 'insufficient_quota', '', 'config', /credit/], [400, 'billing_hard_limit_reached', '', 'config', /billing/], [400, 'moderation_blocked', '', 'refused', /safety/], [400, null, 'Content policy violation', 'refused', /declined/], [401, 'invalid_api_key', '', 'config', /API key/], [403, null, 'Your organization must be verified', 'config', /organization must be verified/], [403, '', '', 'config', /denied access/], [400, 'invalid_request', 'secret echoed', 'bad_request', /could not use/], [500, '', '', 'upstream', /failed/]]) {
+  for (const [status, code, message, kind, text] of [[429, 'rate_limit_exceeded', '', 'busy', /busy/], [429, 'insufficient_quota', '', 'billing', /credit/], [400, 'billing_hard_limit_reached', '', 'billing', /billing/], [400, 'moderation_blocked', '', 'refused', /safety/], [400, null, 'Content policy violation', 'refused', /declined/], [401, 'invalid_api_key', '', 'key', /API key/], [403, null, 'Your organization must be verified', 'config', /organization must be verified/], [403, '', '', 'config', /denied access/], [400, 'invalid_request', 'secret echoed', 'bad_request', /could not use/], [500, '', '', 'upstream', /failed/]]) {
     const error = gptImageError(status, code, message);
     assert.equal(error.kind, kind); assert.match(error.message, text); assert.doesNotMatch(error.message, /secret echoed/);
     assert.throws(() => gptImageResult(status, { error: { code, message } }), caught => caught.kind === kind);
@@ -426,6 +426,43 @@ runtimeTest('the room sends a region-refused GPT call again, and records the las
   t.mock.method(globalThis, 'fetch', async url => String(url).includes('/cdn-cgi/trace') ? new Response('colo=WAW\n') : (calls.push(url), Response.json({ error: { message: 'Your organization must be verified to use the model.' } }, { status: 403 })));
   const { run: { id: verifyId } } = await (await verify.start()).json(); await verify.settle();
   assert.equal(calls.length, 1); assert.match(verify.room.document.getMap('runs').get(verifyId).error, /must be verified/);
+});
+
+runtimeTest('the room sends GPT Image all 16 connected references, which the old cap of 10 refused', async t => {
+  const app = setup(t), calls = fake(t), before = readCloudGraph(app.room.document);
+  const ids = Array.from({ length: 16 }, (_, index) => `${String(index).padStart(8, '0')}-1234-1234-1234-123456789abc.png`);
+  for (const id of ids) app.files.set(`assets/${id}`, png(320, 240));
+  applyLocalGraph(app.room.document, { ...before, nodes: [...before.nodes.filter(node => node.id !== 'i'), ...ids.map((asset, index) => ({ id: `r${index}`, type: 'image', position: { x: -400, y: index * 300 }, data: { asset, caption: `Ref ${index + 1}` } }))],
+    edges: ids.map((_, index) => ({ id: `e${index}`, source: `r${index}`, target: 'p' })) }, before, 'test');
+  const { run: { id } } = await (await app.start()).json(); await app.settle();
+  assert.equal(app.room.document.getMap('runs').get(id).status, 'completed');
+  assert.equal(calls.length, 1); assert.equal(calls[0].body.images.length, 16);
+});
+
+runtimeTest('a billing error pauses the OpenAI key for everyone, refuses new runs without calling OpenAI, and lifts after the pause', async t => {
+  const { keyPause } = await import('../cloud/directory.mjs');
+  const app = setup(t), calls = fake(t, () => Response.json({ error: { code: 'insufficient_quota', message: 'You exceeded your current quota' } }, { status: 429 }));
+  const { run: { id } } = await (await app.start()).json(); await app.settle();
+  assert.match(app.room.document.getMap('runs').get(id).error, /out of credit/); assert.equal(calls.length, 1);
+  // Everyone's buttons learn it from the status, with the reason and when it is tried again; Nano Banana is untouched.
+  const status = await (await app.request('/api/nano')).json();
+  assert.match(status.gptImage.paused.reason, /OpenAI account is out of credit/); assert.equal(status.paused, undefined);
+  const state = nanoState(status.gptImage, generators.gptImage);
+  assert.equal(state.ready, false); assert.match(state.note, /out of credit.*Paused for everyone; it is tried again at/);
+  // The next Generate is refused at once with the same reason; nothing is sent or reserved.
+  const second = await app.start(); assert.equal(second.status, 503); assert.match((await second.json()).error, /out of credit/);
+  assert.equal(calls.length, 1); assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0, paused: app.directory.pausedKeys() });
+  // After the pause the next run tries again; a renewed pause keeps when it began.
+  const { since, until } = app.directory.pausedKeys().openai;
+  // A Directory that was evicted and woke again still knows the pause.
+  assert.deepEqual(new Directory(app.directory.ctx, app.env).pausedKeys().openai, { reason: app.directory.pausedKeys().openai.reason, since, until });
+  assert.equal(until - since, keyPause);
+  assert.deepEqual(app.directory.pausedKeys(until + 1), {});
+  assert.deepEqual(app.directory.reserveNano(user.email, { dailyImages: 9, monthlyUsd: 9, estimateUsd: 0.01, provider: 'openai' }, until + 1).reservation ? 'reserved' : 'refused', 'reserved');
+  app.directory.pauseKey('openai', 'The site’s OpenAI account is out of credit or needs billing set up. Ask the site owner.', until + 1000);
+  assert.equal(app.directory.pausedKeys(until + 1000).openai.since, since);
+  // A key error pauses too; other failures and unknown providers do not.
+  app.directory.pauseKey('nobody', 'x'); assert.equal(app.directory.pausedKeys().nobody, undefined);
 });
 
 runtimeTest('cancelling aborts without helper use or late output, retaining the paid-call estimate', async t => {

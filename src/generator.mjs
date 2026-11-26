@@ -1,4 +1,4 @@
-import { codexGenerator, describeTask, generators, isSiteGenerator, upscaleTask, model3dTask } from '../graph.mjs';
+import { codexGenerator, describeTask, generators, isSiteGenerator, referenceCapOf, upscaleTask, model3dTask } from '../graph.mjs';
 import { t } from './i18n.mjs';
 
 // Upscaling always runs on the site, whatever the node's generator says.
@@ -6,6 +6,16 @@ export const usesSiteGenerator = data => isSiteGenerator(data?.generator) || [up
 export const dollars = value => `$${value.toFixed(2).replace(/\.00$/, '')}`;
 
 // Exhausted site models stay visible, so limits never masquerade as a missing model. Codex is also the setup fallback.
+// One prompt runs on every model, and each takes its own number of references (graph.mjs referenceCapOf). A model the
+// connected images exceed is disabled on its button and says why, instead of refusing only after the click. The count
+// is the connected images plus the custom node's own; Generate still checks the exact set.
+export function withReferenceCaps(models, references) {
+  return models.map(model => {
+    const [cap] = referenceCapOf(model.generator);
+    return references > cap ? { ...model, disabled: true, note: t('Takes at most {count} reference images; this prompt has {connected}', { count: cap, connected: references }) } : model;
+  });
+}
+
 export function promptGenerators({ cloud, describe = false, codexReady, known, nano, gpt }) {
   const models = cloud && known ? [[generators.nanoBanana, describe ? 'Gemini' : 'Nano Banana', nano], [generators.gptImage, describe ? 'GPT' : 'GPT Image', gpt]]
     .filter(([, , status]) => status?.selectable).map(([generator, name, status]) => ({ generator, name, disabled: !(describe ? status.selectable : status.ready), note: status.note })) : [];
@@ -52,6 +62,9 @@ export function nanoState(status, generator = generators.nanoBanana, access = st
   if (!status.allowed) return { selectable: false, ready: false, short: t('no access'), requestable: !model3d, requested: false, note: names ? model3d ? t('3D generation isn’t available for your account yet. Ask {names}: site admins give access in Team access.', { names }) : t('Not available for your account yet. Ask {names}: site admins give access in Team access.', { names })
     : model3d ? t('3D generation isn’t available for your account. Ask a site admin for access.') : t('Not available for your account. Ask a site admin for access.'), budget: '', fal };
   const left = Math.max(0, status.dailyImages - status.usedToday), budget = t('Team: {spent} of {limit} this month', { spent: dollars(status.teamSpentUsd), limit: dollars(status.monthlyUsd) });
+  // The site's key is paused for everyone after a billing or key error (cloud/directory.mjs pauseKey).
+  if (status.paused?.until > Date.now()) return { selectable: true, ready: false, paused: true, budget, fal,
+    note: `${t(status.paused.reason)} ${t('Paused for everyone; it is tried again at {time}.', { time: new Date(status.paused.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })}` };
   if (!left) return { selectable: true, ready: false, note: t('Daily limit reached ({used}/{limit})', { used: Math.min(status.usedToday, status.dailyImages), limit: status.dailyImages }), budget, fal };
   if (status.teamSpentUsd >= status.monthlyUsd) return { selectable: true, ready: false, note: t('Team budget for this month is used up'), budget, fal };
   return { selectable: true, ready: true, note: t('{left} of {limit} left today', { left, limit: status.dailyImages }), budget, fal };

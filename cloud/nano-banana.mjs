@@ -45,6 +45,10 @@ export function staleSettingsError(acceptLanguage) {
 export class NanoError extends Error {
   constructor(kind, message) { super(message); this.kind = kind; }
 }
+// A refused key or an account without billing fails every call on that key, for everyone, until the site owner fixes
+// it. Nov 23 2026: Gemini answered "needs billing set up" for 14 minutes; 8 runs failed and one person pressed Generate
+// 7 times. Such an error pauses the key (cloud/directory.mjs providerDown) instead of every person finding out alone.
+export const stopsKey = cause => cause instanceof NanoError && ['billing', 'key'].includes(cause.kind);
 
 // Entries are emails or whole domains (`@example.com`), separated by commas, semicolons or spaces, in any case.
 export function nanoAllowed(email, list) {
@@ -68,7 +72,7 @@ export const localEndpoint = value => {
 export const defaultDailyImages = 300, defaultMonthlyUsd = 300;
 export function nanoSettings(env) {
   return {
-    configured: typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim() !== '',
+    configured: typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim() !== '', provider: 'google',
     dailyImages: Math.floor(limit(env.NANO_BANANA_DAILY_IMAGES, defaultDailyImages)), monthlyUsd: limit(env.NANO_BANANA_MONTHLY_USD, defaultMonthlyUsd),
     endpoint: (env.NANO_BANANA_ENDPOINT && localEndpoint(env.NANO_BANANA_ENDPOINT)) || googleEndpoint,
   };
@@ -164,8 +168,8 @@ export function nanoPrompt(graph, nodeId, { maskInput = false, leadEdited = fals
 export async function nanoStatus(user, env, directory, settings = nanoSettings(env)) {
   const allowed = await directory.nanoAllowed(user.email);
   if (!settings.configured || !allowed) return { configured: settings.configured, allowed };
-  const { usedToday, teamSpentUsd } = await directory.nanoUsage(user.email);
-  return { configured: true, allowed: true, dailyImages: settings.dailyImages, usedToday, monthlyUsd: settings.monthlyUsd, teamSpentUsd: Math.round(teamSpentUsd * 100) / 100 };
+  const { usedToday, teamSpentUsd, paused } = await directory.nanoUsage(user.email), pause = paused?.[settings.provider];
+  return { configured: true, allowed: true, dailyImages: settings.dailyImages, usedToday, monthlyUsd: settings.monthlyUsd, teamSpentUsd: Math.round(teamSpentUsd * 100) / 100, ...(pause ? { paused: pause } : {}) };
 }
 
 export function base64(bytes) {
@@ -195,8 +199,8 @@ export function nanoError(status, code, message) {
   if (blocked.has(code)) return new NanoError('refused', 'Nano Banana declined this prompt or its references (Google’s safety filters). Change them and try again.');
   if (code === 'quota_exceeded') return new NanoError('busy', 'The site’s Gemini quota is used up for now. Try again later, or ask the site owner to raise it.');
   if (status === 429 || [503, 504].includes(status) || ['rate_limit_exceeded', 'too_many_requests', 'resource_exhausted', 'service_unavailable', 'unavailable', 'deadline_exceeded'].includes(code)) return new NanoError('busy', busy);
-  if ([401, 403].includes(status) || ['authentication', 'unauthenticated', 'permission_denied'].includes(code)) return new NanoError('config', 'Google rejected the site’s Gemini API key. Ask the site owner to check it.');
-  if (status === 402 || code === 'payment_required') return new NanoError('config', 'The site’s Gemini account needs billing set up. Ask the site owner.');
+  if ([401, 403].includes(status) || ['authentication', 'unauthenticated', 'permission_denied'].includes(code)) return new NanoError('key', 'Google rejected the site’s Gemini API key. Ask the site owner to check it.');
+  if (status === 402 || code === 'payment_required') return new NanoError('billing', 'The site’s Gemini account needs billing set up. Ask the site owner.');
   if (status === 404 || code === 'model_not_found') return new NanoError('config', 'Nano Banana 2.1 is not available to the site’s Gemini key.');
   if (status === 400 || ['invalid_request', 'invalid_argument', 'parameter_unknown', 'failed_precondition', 'out_of_range'].includes(code)) {
     const detail = clean(message);

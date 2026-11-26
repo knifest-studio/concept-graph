@@ -228,6 +228,13 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
     window.addEventListener('focus', refresh);
     return () => { request = -1; clearTimeout(timer); clearInterval(interval); window.removeEventListener('focus', refresh); nanoSoon.current = () => {}; };
   }, [services, boardId]);
+  // A key paused after a billing or key error is tried again at its time; the buttons follow then, not at the next poll.
+  useEffect(() => {
+    const ends = [nano?.paused, nano?.gptImage?.paused, nano?.model3d?.paused, nano?.video?.paused].map(pause => pause?.until).filter(Number.isFinite);
+    if (!ends.length) return;
+    const timer = setTimeout(() => nanoSoon.current(), Math.max(0, Math.min(...ends) - Date.now()) + 500);
+    return () => clearTimeout(timer);
+  }, [nano]);
   useEffect(() => {
     const doc = new Y.Doc(), origin = {};
     const provider = new YProvider(location.host, boardId, doc, { party: 'board-room', disableBc: true, protocol: location.protocol === 'https:' ? 'wss' : 'ws' });
