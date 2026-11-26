@@ -7,7 +7,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { transformWithEsbuild } from 'vite';
 import { signSession } from '../cloud/auth.mjs';
-import { gptImageCost, gptImageError, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings } from '../cloud/gpt-image.mjs';
+import { forbiddenRetryDelays, gptImageCost, gptImageError, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, providerFailure, retriesForbidden, serverPlace } from '../cloud/gpt-image.mjs';
 import { clampVariants, generators, gptDescribeModel, gptImagePixels, imageSize, maxVariants, modelNames, validateGraph, variantPresets } from '../graph.mjs';
 import { gptDescribeCost, gptDescribeEstimate } from '../cloud/gpt-describe.mjs';
 import { NanoError, nanoPrompt } from '../cloud/nano-banana.mjs';
@@ -307,7 +307,7 @@ function setup(t, extra = {}, data, refs) {
   const storage = { kv: { get: key => values.get(key), put: (key, value) => values.set(key, value), delete: key => values.delete(key) },
     get: async key => values.get(key), put: async (key, value) => { values.set(key, value); }, getAlarm: async () => null, setAlarm: async () => {}, transactionSync: callback => callback() };
   room = new BoardRoom({ storage, id: { name: board.id }, waitUntil: promise => waits.push(promise), blockConcurrencyWhile: callback => callback(), getWebSockets: () => [] }, env);
-  room.onSave = async () => {};
+  room.onSave = async () => {}; room.retryDelays = [0, 0, 0];
   t.after(() => room.document.destroy());
   applyLocalGraph(room.document, boardGraph(data, refs), empty, 'seed'); files.set(`assets/${reference}`, png(640, 480));
   const request = async (path, { method = 'GET', email = user.email, data, headers = {} } = {}) => worker.fetch(new Request(`http://localhost:8787${path}`, { method,
@@ -382,6 +382,50 @@ runtimeTest('provider errors refund, partial variants stay, and failed calls are
   const run = app.room.document.getMap('runs').get(id);
   assert.deepEqual([run.status, run.count], ['completed', 1]); assert.match(run.error, /2 of 3 variants failed: GPT Image declined/);
   assert.equal(calls.length, 3); assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 1, teamSpentUsd: gptImageCost(usage) });
+});
+
+test('a 403 for the region a call came from is retried and recorded without message text', async () => {
+  const region = { error: { code: 'unsupported_country_region_territory', message: 'Country, region, or territory not supported', type: 'request_forbidden' } };
+  assert.equal(gptImageError(403, region.error.code, region.error.message).kind, 'region');
+  assert.match(gptImageError(403, region.error.code).message, /region it was sent from/);
+  assert.equal(retriesForbidden(403, region), true); assert.equal(retriesForbidden(403, null), true); assert.equal(retriesForbidden(403, {}), true);
+  for (const body of [{ error: { message: 'Your organization must be verified to use the model.' } }, { error: { code: 'permission_denied' } }]) assert.equal(retriesForbidden(403, body), false);
+  for (const status of [400, 401, 429, 500]) assert.equal(retriesForbidden(status, null), false);
+  assert.deepEqual(forbiddenRetryDelays, [10000, 20000, 30000]);
+  const headers = new Headers({ 'x-request-id': 'req_abc123', 'cf-ray': '8f00aa11bb22cc33-WAW' });
+  assert.deepEqual(providerFailure({ status: 403, headers }, region, { attempts: 4 }), { status: 403, code: region.error.code, type: 'request_forbidden', json: true, requestId: 'req_abc123', ray: '8f00aa11bb22cc33-WAW', attempts: 4 });
+  // Free text never passes as a code; an HTML block page is recorded as not JSON.
+  assert.deepEqual(providerFailure({ status: 403, headers: new Headers() }, { error: { code: 'a prompt with spaces', message: 'secret' } }), { status: 403, json: true });
+  assert.deepEqual(providerFailure({ status: 403, headers: new Headers() }, null), { status: 403, json: false });
+  const trace = 'fl=12\nh=www.cloudflare.com\nip=2a06:98c0::1\nts=1\nvisit_scheme=https\nuag=x\ncolo=WAW\nsliver=none\nhttp=http/1.1\nloc=PL\ntls=TLSv1.3\n';
+  assert.deepEqual(await serverPlace(async () => new Response(trace)), { colo: 'WAW', loc: 'PL' });
+  assert.deepEqual(await serverPlace(async () => { throw new TypeError('offline'); }), {});
+});
+
+runtimeTest('the room sends a region-refused GPT call again, and records the last refusal on a failed run', async t => {
+  const region = { error: { code: 'unsupported_country_region_territory', message: 'Country, region, or territory not supported', type: 'request_forbidden' } };
+  const passes = setup(t), calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (String(url).includes('/cdn-cgi/trace')) return new Response('colo=WAW\nloc=PL\n');
+    calls.push(url); return calls.length < 3 ? Response.json(region, { status: 403, headers: { 'cf-ray': '8f00aa11bb22cc33-WAW' } }) : Response.json(answer());
+  });
+  const { run: { id } } = await (await passes.start()).json(); await passes.settle();
+  const done = passes.room.document.getMap('runs').get(id);
+  assert.deepEqual([done.status, done.count, calls.length, done.failure], ['completed', 1, 3, undefined]);
+  calls.length = 0;
+  const refused = setup(t);
+  t.mock.method(globalThis, 'fetch', async url => String(url).includes('/cdn-cgi/trace') ? new Response('colo=WAW\nloc=PL\n') : (calls.push(url), Response.json(region, { status: 403 })));
+  const { run: { id: failedId } } = await (await refused.start()).json(); await refused.settle();
+  const failed = refused.room.document.getMap('runs').get(failedId);
+  assert.equal(calls.length, 4); assert.equal(failed.status, 'failed'); assert.match(failed.error, /region it was sent from/);
+  assert.deepEqual(failed.failure, { status: 403, code: region.error.code, type: 'request_forbidden', json: true, attempts: 4, colo: 'WAW', loc: 'PL' });
+  assert.deepEqual(refused.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0 });
+  // A verification 403 is not a passing refusal: one call, the usual message.
+  calls.length = 0;
+  const verify = setup(t);
+  t.mock.method(globalThis, 'fetch', async url => String(url).includes('/cdn-cgi/trace') ? new Response('colo=WAW\n') : (calls.push(url), Response.json({ error: { message: 'Your organization must be verified to use the model.' } }, { status: 403 })));
+  const { run: { id: verifyId } } = await (await verify.start()).json(); await verify.settle();
+  assert.equal(calls.length, 1); assert.match(verify.room.document.getMap('runs').get(verifyId).error, /must be verified/);
 });
 
 runtimeTest('cancelling aborts without helper use or late output, retaining the paid-call estimate', async t => {

@@ -50,6 +50,7 @@ export function runAnalytics(run, graph) {
 const failureKinds = [
   ['timeout', /took longer than|timed out|timeout|taking too long/i],
   ['refused', /declined|safety|content policy|moderation/i],
+  ['region', /region it was sent from/i],
   ['quota', /daily limit|budget|quota|rate limit|variants fit|images fit/i],
   ['access', /available for your account|ask a site admin for access|access to the teammate/i],
   ['config', /site owner|site’s|api key|set up on this site|not available to/i],
