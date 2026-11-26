@@ -1783,6 +1783,8 @@ export default {
   "Agents cannot connect at this address.": "За цією адресою агенти не можуть під’єднатися.",
   "No agent is connected yet.": "Агента ще не під’єднано.",
   "Download from the card, easier sections": "Завантаження з картки, зручніші секції",
+  "Settings carry over": "Налаштування переходять далі",
+  "A prompt you drag from a result, or start with + Prompt from this, already has the size, thinking and other settings that made that image.": "Промпт, який ви витягли з результату або створили через «+ Промпт із цього», одразу має розмір, мислення та інші налаштування, з якими зробили це зображення.",
   "Hover an image and press Download in its corner. Sections resize at any zoom, their title works zoomed out, and a new one asks for its name. The top bar shows when your AI agent works on the board, and Connect MCP lists and disconnects your agents.": "Наведіть курсор на зображення й натисніть «Завантажити» в його куті. Розмір секцій змінюється за будь-якого масштабу, їхня назва працює й здалеку, а нова секція одразу просить назву. Верхня панель показує, коли ваш ШІ-агент працює на дошці, а «Підключити MCP» показує ваших агентів і дає їх від’єднати.",
   "Team-key generations": "Генерації на командних ключах",
   "Every call on the team’s keys (Nano Banana, GPT Image, fal), including calls an AI agent started over MCP, which the events above cannot see. Personal Codex runs are not included.": "Кожен виклик на командних ключах (Nano Banana, GPT Image, fal), разом із викликами, які запустив ШІ-агент через MCP: події вище їх не бачать. Особисті запуски Codex сюди не входять.",

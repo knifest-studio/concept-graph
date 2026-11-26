@@ -14,7 +14,7 @@ import { XYDrag } from '@xyflow/system';
 import '@xyflow/react/dist/style.css';
 import './style.css';
 import { formatDuration, runElapsed } from '../timing.mjs';
-import { codexGenerator, withGenerator, onePromptImages, generationFields, generatorOf, takesGenerationSettings, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, describeTask, isDescribe, isGptImage, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, mainImageFor, uniqueModelName } from '../graph.mjs';
+import { codexGenerator, withGenerator, onePromptImages, generationFields, inheritedGeneration, generatorOf, takesGenerationSettings, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, describeTask, isDescribe, isGptImage, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, mainImageFor, uniqueModelName } from '../graph.mjs';
 import { ButtonHelp } from './ButtonHelp.jsx';
 import { nodeClipboardType, selectedGraph, readNodeClipboard, cloneSelection, copyImageToClipboard } from './clipboard.mjs';
 import { duplicateGesture, dropDrag, handBackSelection, handOverSelection, planDragDuplicate, positionChanges, retargetDrag } from './duplicate-drag.mjs';
@@ -1667,9 +1667,10 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   };
   const promptFrom = sourceId => {
     if (mcpLocked.current || !loaded || switchingRef.current) return;
-    if (!['text', 'image'].includes(nodeRef.current.find(node => node.id === sourceId)?.type)) return;
+    const source = nodeRef.current.find(node => node.id === sourceId);
+    if (!['text', 'image'].includes(source?.type)) return;
     try {
-      const node = addText(promptSpot(sourceId), '', null, {}, 'prompt-from-this');
+      const node = addText(promptSpot(sourceId), '', null, inheritedGeneration(source, runRef.current), 'prompt-from-this');
       const edge = { id: id(), source: sourceId, target: node.id }; effects.createEdges([edge.id], [edge.target]);
       putNodes(current => nameImageConnections(current, edgeRef.current, [edge]));
       putEdges(current => [...current, edge]); if (cloud) track('connections_made', { count: 1 }); markDirty();
@@ -1883,7 +1884,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     const fields = { ...node.data };
     for (const key of ['asset', 'pixels', 'aspect', 'uncropped', 'mask', 'unresized']) { if (data[key] === undefined) delete fields[key]; else fields[key] = data[key]; }
     const graph = { nodes: nodeRef.current, edges: edgeRef.current }, create = makePrompt && !hasGenerationPrompt(graph, node.id);
-    const prompt = create ? assignPage({ id: id(), type: 'text', z: nextLayer(graph.nodes), position: promptSpot(node.id), data: { text: '', createdAt: new Date().toISOString(), ...startOn({}) } }, nodePage(node, pagesRef.current)) : null;
+    const prompt = create ? assignPage({ id: id(), type: 'text', z: nextLayer(graph.nodes), position: promptSpot(node.id), data: { text: '', createdAt: new Date().toISOString(), ...startOn({}), ...inheritedGeneration(node, runRef.current) } }, nodePage(node, pagesRef.current)) : null;
     checkpoint();
     putNodes(current => [...current.map(item => item.id === node.id ? { ...item, data: fields } : prompt ? deselected(item) : item), ...(prompt ? [{ ...prompt, selected: true }] : [])]);
     track(imageEdit.mode === 'crop' ? 'crop_applied' : imageEdit.mode === 'resize' ? 'resize_applied' : 'mask_applied', { masked: !!fields.mask });
@@ -2889,7 +2890,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (!edgeDropCreatesPrompt({ ...state, fromNode }, onPane)) return;
     const position = flow.screenToFlowPosition({ x: pointer.clientX, y: pointer.clientY });
     // A video dragged into empty space starts a Video node that takes it as a reference; other outputs start a prompt.
-    const node = addText({ x: position.x, y: position.y - 40 }, '', null, fromNode.type === 'video' ? { task: videoTask, videoModel: 'minimax' } : {}, 'drag-from-output');
+    const node = addText({ x: position.x, y: position.y - 40 }, '', null, fromNode.type === 'video' ? { task: videoTask, videoModel: 'minimax' } : inheritedGeneration(fromNode, runRef.current), 'drag-from-output');
     const edge = { id: id(), source: fromNode.id, target: node.id }; effects.createEdges([edge.id], [edge.target]);
     putNodes(current => nameImageConnections(current, edgeRef.current, [edge]));
     putEdges(current => [...current, edge]); if (cloud) track('connections_made', { count: 1 }); setFocusId(node.id); markDirty();

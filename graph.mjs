@@ -82,6 +82,13 @@ export const withGenerator = (graph, nodeId, generator) => ({ ...graph, nodes: g
 // Only image prompts have settings: describe, upscale and 3D nodes keep their own controls.
 export const takesGenerationSettings = node => node?.type === 'text' && node.data?.task === undefined;
 export const requestedGeneration = data => Object.fromEntries(Object.entries(generationFields).filter(([key, values]) => values.includes(data?.[key])).map(([key]) => [key, data[key]]));
+// A prompt started from a generated image asks for what made that image, and one started from a prompt for what that
+// prompt asks for. Nov 26 2026: in a week one person set 2K and Thorough again by hand on 155 prompts dragged from results.
+export function inheritedGeneration(source, runs = []) {
+  if (source?.type === 'text') return takesGenerationSettings(source) ? requestedGeneration(source.data) : {};
+  if (source?.type !== 'image' || !source.data?.runId) return {};
+  return requestedGeneration(runs.find(run => run.id === source.data.runId)?.settings?.requested);
+}
 // A ratio as an image node's aspect (height / width).
 export const ratioAspect = ratio => { const [width, height] = String(ratio ?? '').split(':').map(Number); return width > 0 && height > 0 ? height / width : undefined; };
 // What each generator does with each setting. `shown` lists the rows its settings offer, in order; a stored value in a

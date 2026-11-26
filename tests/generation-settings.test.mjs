@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aspectRatios, codexGenerator, collectInputs, generationCapabilities, generationFields, generationReasons, gptImagePixels, gptSizeLimits, imageSizes, nanoOnlyRatios, ratioAspect, resolveGeneration, runSettings, textNodeSize, validateGraph } from '../graph.mjs';
+import { aspectRatios, codexGenerator, collectInputs, generationCapabilities, generationFields, generationReasons, gptImagePixels, gptSizeLimits, imageSizes, inheritedGeneration, nanoOnlyRatios, ratioAspect, resolveGeneration, runSettings, textNodeSize, validateGraph } from '../graph.mjs';
 import { nanoCost, nanoEstimate, nanoRequest } from '../cloud/nano-banana.mjs';
 import { gptImageEstimate, gptImageRequest } from '../cloud/gpt-image.mjs';
 import { checkArgs, runBoardTool, toolByName } from '../cloud/mcp-tools.mjs';
@@ -234,4 +234,24 @@ test('the popover opens under its card, else above, else beside, keeps its side 
     assert.ok(place.left >= popoverMargin || viewport.width < 310 + 2 * popoverMargin); assert.ok(place.top >= popoverMargin);
     if (!['chip-below', 'chip-above'].includes(place.side) || place.maxHeight === undefined || place.maxHeight > 0) assert.ok(place.top + shown <= viewport.height - popoverMargin + 1e-9, JSON.stringify({ viewport, box, height, place }));
   }
+});
+
+test('a prompt started from a result asks for the settings that made it, and one from a prompt for that prompt’s', () => {
+  const runs = [
+    { id: 'r1', settings: { requested: { imageSize: '2K', nanoThinking: 'high' }, applied: { imageSize: '2K' } } },
+    { id: 'r2', settings: { requested: { aspectRatio: '3:4', gptQuality: 'high', background: 'transparent', stray: 'x', imageSize: '9K' } } },
+    { id: 'r3' },
+  ];
+  const image = runId => ({ id: `${runId}-output-0`, type: 'image', data: { asset: 'a.png', ...(runId ? { runId } : {}) } });
+  // What was asked for, not what one generator applied, so switching generator keeps the intent.
+  assert.deepEqual(inheritedGeneration(image('r1'), runs), { imageSize: '2K', nanoThinking: 'high' });
+  // Only known fields with valid values travel.
+  assert.deepEqual(inheritedGeneration(image('r2'), runs), { aspectRatio: '3:4', gptQuality: 'high', background: 'transparent' });
+  // A run without settings, an unknown run, an uploaded image and other nodes start from the defaults.
+  for (const source of [image('r3'), image('gone'), image(), { type: 'video', data: { runId: 'r1' } }, null, undefined]) assert.deepEqual(inheritedGeneration(source, runs), {});
+  assert.deepEqual(inheritedGeneration(image('r1')), {});
+  const prompt = data => ({ id: 'p', type: 'text', data: { text: 'x', ...data } });
+  assert.deepEqual(inheritedGeneration(prompt({ imageSize: '4K', aspectRatio: '16:9', generator: 'gpt-image' })), { aspectRatio: '16:9', imageSize: '4K' });
+  // Describe, upscale and video prompts take no image settings.
+  assert.deepEqual(inheritedGeneration(prompt({ task: 'describe', imageSize: '2K' })), {});
 });
