@@ -77,6 +77,12 @@ export const generationFields = Object.freeze({ aspectRatio: aspectRatios, image
 const generationErrors = { aspectRatio: 'Invalid aspect ratio.', imageSize: 'Invalid output size.', nanoThinking: 'Invalid thinking level.', gptQuality: 'Invalid image quality.', background: 'Invalid image background.' };
 export const codexGenerator = 'codex';
 export const generatorOf = node => isSiteGenerator(node?.data?.generator) ? node.data.generator : codexGenerator;
+// Reference images one run may send. Nano Banana takes up to 14 (https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-pro-image,
+// read 2026-11-26), GPT Image up to 16 (cloud/gpt-image.mjs), Codex 10. Their total size is limited apart (cloud/reference-prep.mjs).
+// Nov 26 2026: 59 runs in a week used 8–10 references, and Generate stopped at 10 several times.
+const referenceCaps = { [generators.nanoBanana]: [14, 'Use at most 14 connected reference images per run with Nano Banana.'],
+  [generators.gptImage]: [16, 'Use at most 16 connected reference images per run with GPT Image.'], [codexGenerator]: [10, 'Use at most 10 connected reference images per run.'] };
+export const referenceCap = node => referenceCaps[generatorOf(node)];
 // A click owns its provider even if another click or teammate changes the prompt's default before it starts.
 export const withGenerator = (graph, nodeId, generator) => ({ ...graph, nodes: graph.nodes.map(node => node.id !== nodeId ? node : { ...node, data: { ...node.data, generator: isSiteGenerator(generator) ? generator : undefined } }) });
 // Only image prompts have settings: describe, upscale and 3D nodes keep their own controls.
@@ -483,7 +489,8 @@ export function runInputs(graph, nodeId) {
     if (pictures.length > limit) throw new Error(`Connect at most ${limit} images to one ${model3d ? '3D' : 'upscale'} node.`);
     return { target, ordered, images: pictures, context: [] };
   }
-  if (generationReferences(images, target.data.generator === generators.gptImage).length > 10) throw new Error('Use at most 10 connected reference images per run.');
+  const [cap, tooMany] = referenceCap(target);
+  if (generationReferences(images, target.data.generator === generators.gptImage).length > cap) throw new Error(tooMany);
   const mainImage = isGptImage(target) && target.data.mainImage !== undefined && images.find(image => image.nodeId === target.data.mainImage);
   if (mainImage) {
     const masked = images.find(image => image.mask);
@@ -540,7 +547,7 @@ export function collectInputs(graph, nodeId, { maskInput = false } = {}) {
   if (isUpscale(target) || isModel3d(target) || isVideo(target)) return { prompt: '', images: images.map(image => image.asset), snapshot: structuredClone(ordered), target: structuredClone(target), task: target.data.task };
   if (isDescribe(target)) return { prompt: describePrompt(target, images, context), images: images.map(image => image.asset), snapshot: structuredClone(ordered), target: structuredClone(target), task: describeTask };
   const attachments = generationReferences(images, maskInput), variants = promptVariants(target);
-  if (attachments.length > 10) throw new Error('Use at most 10 connected reference images per run.');
+  if (attachments.length > referenceCap(target)[0]) throw new Error(referenceCap(target)[1]);
   const prompt = [
     'Generate images for the final request. Earlier text is context, not additional jobs. The final request takes priority over older instructions.',
     ...context.map((node, i) => `Earlier context ${i + 1}:\n${promptText(node)}`),

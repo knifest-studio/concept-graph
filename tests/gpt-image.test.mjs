@@ -428,6 +428,17 @@ runtimeTest('the room sends a region-refused GPT call again, and records the las
   assert.equal(calls.length, 1); assert.match(verify.room.document.getMap('runs').get(verifyId).error, /must be verified/);
 });
 
+runtimeTest('the room sends GPT Image all 16 connected references, which the old cap of 10 refused', async t => {
+  const app = setup(t), calls = fake(t), before = readCloudGraph(app.room.document);
+  const ids = Array.from({ length: 16 }, (_, index) => `${String(index).padStart(8, '0')}-1234-1234-1234-123456789abc.png`);
+  for (const id of ids) app.files.set(`assets/${id}`, png(320, 240));
+  applyLocalGraph(app.room.document, { ...before, nodes: [...before.nodes.filter(node => node.id !== 'i'), ...ids.map((asset, index) => ({ id: `r${index}`, type: 'image', position: { x: -400, y: index * 300 }, data: { asset, caption: `Ref ${index + 1}` } }))],
+    edges: ids.map((_, index) => ({ id: `e${index}`, source: `r${index}`, target: 'p' })) }, before, 'test');
+  const { run: { id } } = await (await app.start()).json(); await app.settle();
+  assert.equal(app.room.document.getMap('runs').get(id).status, 'completed');
+  assert.equal(calls.length, 1); assert.equal(calls[0].body.images.length, 16);
+});
+
 runtimeTest('cancelling aborts without helper use or late output, retaining the paid-call estimate', async t => {
   const app = setup(t), held = gate(); t.after(held.open);
   const calls = fake(t, async () => { await held.promise; return Response.json(answer({ usage: undefined })); });

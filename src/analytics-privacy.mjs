@@ -23,10 +23,14 @@ export function publicText(element) {
 const userSlot = /\{(?:name|label|email|owner|names|domain|prompt|text|message|error|file|filename|path|caption|page)\}/;
 const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const phrases = Object.entries(uk).flatMap(([english, translation]) => [english, ...[translation].flat()]);
+const catalog = new Set(phrases.filter(value => typeof value === 'string' && !/\{\w+\}/.test(value)));
 // Controls are counted under the interface's English words, so one button is one row whichever language people use.
 const englishOf = new Map(Object.entries(uk).flatMap(([english, translation]) => [translation].flat().filter(value => typeof value === 'string').map(value => [value, english])));
 export const sourceLabel = value => englishOf.get(value) ?? value;
-const patternFor = value => new RegExp('^' + value.split(/(\{\w+\})/).map(part => /^\{\w+\}$/.test(part) ? '[\\s\\S]+?' : escape(part)).join('') + '$');
+// A count, size or status slot takes only a number, so a fixed message that merely contains a template's words
+// ("Use at most 14 connected reference images…" against "{name} reference {number}") is not read as that template.
+const numberSlot = /^\{(?:count|number|total|done|failed|used|left|percent|minutes|hours|seconds|width|height|max|status|size|limit)\}$/;
+const patternFor = value => new RegExp('^' + value.split(/(\{\w+\})/).map(part => numberSlot.test(part) ? '\\d[\\d.,]*' : /^\{\w+\}$/.test(part) ? '[\\s\\S]+?' : escape(part)).join('') + '$');
 const fixedPart = value => value.replace(/\{\w+\}$/, '').replace(/\{\w+\}/g, '…').trim();
 const templates = phrases.filter(value => userSlot.test(value)).map(value => ({
   pattern: patternFor(value),
@@ -38,7 +42,8 @@ const fixedLabels = new Set(templates.map(template => quotes(template.fixed)));
 export function stripUserContent(value) {
   if (typeof value !== 'string') return '';
   const normalized = value.replace(/[\u0000-\u001f]/g, ' ').trim();
-  if (fixedLabels.has(normalized)) return normalized;
+  // A whole catalog phrase is interface text, even when a template with a name slot would also match it.
+  if (fixedLabels.has(normalized) || catalog.has(normalized)) return normalized;
   const template = templates.find(template => template.pattern.test(normalized));
   return quotes(template ? template.fixed : normalized)
     .replace(/[\p{L}\p{N}.!#$%&'*+/=?^`{|}~-]+@[\p{L}\p{N}.-]+/gu, '…')

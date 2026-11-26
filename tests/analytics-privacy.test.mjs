@@ -175,3 +175,12 @@ test('a private control is named by its own text only when that text is a fixed 
   assert.equal(controlName({ private: true, text: 'Anna Smith', tag: 'button', type: 'button' }), 'button[type=button]');
   assert.equal(controlName({ private: true, text: 'anna@example.test', tag: 'button', type: 'button' }), 'button[type=button]');
 });
+
+test('a fixed message is kept whole even when a template with a name and a number shares its words', () => {
+  for (const message of ['Use at most 10 connected reference images per run.', 'Use at most 14 connected reference images per run with Nano Banana.', 'Use at most 16 connected reference images per run with GPT Image.'])
+    assert.equal(errorMessage(message), message);
+  // The template still hides a name where its number slot holds a number.
+  assert.equal(stripUserContent('Secret hero reference 2'), '… reference');
+  // Unknown text that only looks like it is hidden whole.
+  assert.equal(errorMessage('Secret hero reference two'), 'Error (details hidden)');
+});

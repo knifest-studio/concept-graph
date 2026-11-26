@@ -8,7 +8,7 @@ import { defaultDailyImages, defaultMonthlyUsd, NanoError, nanoAllowed, nanoCost
 import { gptImageResult } from '../cloud/gpt-image.mjs';
 import { answerMemoryFactor, callMemoryBytes, expectedOutputBytes, MemoryBudget, queueWaitTimeout, roomBusy, roomMemoryBudget } from '../cloud/room-memory.mjs';
 import { setLanguage, t as translate } from '../src/i18n.mjs';
-import { clampVariants, imageSize, maxVariants, promptVariants, validateGraph, variantPresets } from '../graph.mjs';
+import { clampVariants, collectInputs, imageSize, maxVariants, promptVariants, runInputs, validateGraph, variantPresets } from '../graph.mjs';
 import { runPlaceholders } from '../src/run-placeholders.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
 import { CloudGeneration } from '../src/cloud-generation.mjs';
@@ -132,8 +132,17 @@ test('the request sends the prompt, connected context and labelled references, w
   // A lone prompt is sent as written.
   assert.equal(nanoPrompt({ nodes: [seed.nodes[0]], edges: [] }, 'p').prompt, 'A courier robot at dawn');
   assert.throws(() => nanoPrompt(seed, 'i'), /Write an image prompt first/);
-  const many = { nodes: [seed.nodes[0], ...Array.from({ length: 11 }, (_, i) => ({ id: `r${i}`, type: 'image', position: { x: 0, y: i * 400 }, data: { asset: reference } }))], edges: Array.from({ length: 11 }, (_, i) => ({ id: `e${i}`, source: `r${i}`, target: 'p' })) };
-  assert.throws(() => nanoPrompt(many, 'p'), /at most 10/);
+  // Each generator takes its own number of references: Nano Banana 14, GPT Image 16, Codex 10.
+  const many = (count, generator) => ({ nodes: [{ ...seed.nodes[0], data: { ...seed.nodes[0].data, generator } }, ...Array.from({ length: count }, (_, i) => ({ id: `r${i}`, type: 'image', position: { x: 0, y: i * 400 }, data: { asset: reference } }))], edges: Array.from({ length: count }, (_, i) => ({ id: `e${i}`, source: `r${i}`, target: 'p' })) });
+  assert.equal(nanoPrompt(many(14, 'nano-banana'), 'p').images.length, 14);
+  assert.throws(() => nanoPrompt(many(15, 'nano-banana'), 'p'), /^Error: Use at most 14 connected reference images per run with Nano Banana\.$/);
+  assert.equal(runInputs(many(16, 'gpt-image'), 'p').images.length, 16);
+  assert.throws(() => runInputs(many(17, 'gpt-image'), 'p'), /at most 16 connected reference images per run with GPT Image/);
+  assert.equal(collectInputs(many(10), 'p').images.length, 10);
+  // Generate checks the clicked generator's number before anything starts.
+  assert.equal(collectInputs(many(14, 'nano-banana'), 'p').images.length, 14);
+  assert.equal(collectInputs(many(16, 'gpt-image'), 'p', { maskInput: true }).images.length, 16);
+  for (const run of [runInputs, collectInputs]) assert.throws(() => run(many(11), 'p'), /^Error: Use at most 10 connected reference images per run\.$/);
   const { url, init } = nanoRequest(prompt, [{ mimeType: 'image/png', data: 'AQID' }], { key: 'secret', endpoint: 'https://generativelanguage.googleapis.com' });
   assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/interactions');
   assert.equal(init.method, 'POST'); assert.deepEqual(init.headers, { 'Content-Type': 'application/json', 'x-goog-api-key': 'secret', 'Api-Revision': '2026-05-20' });
