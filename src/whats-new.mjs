@@ -1,11 +1,11 @@
 // The six newest updates, newest first. Keep IDs stable: seeing this list acknowledges only these entries.
 export const whatsNewEntries = [
+  { id: 'download-many', title: 'Download many at once', benefit: 'Download all on a run of variants, or right-click a selection, a group or a section, saves every image in one ZIP under its own name.' },
   { id: 'inherited-settings', title: 'Settings carry over', benefit: 'A prompt you drag from a result, or start with + Prompt from this, already has the size, thinking and other settings that made that image.' },
   { id: 'download-sections-agents', title: 'Download from the card, easier sections', benefit: 'Hover an image and press Download in its corner. Sections resize at any zoom, their title works zoomed out, and a new one asks for its name. The top bar shows when your AI agent works on the board, and Connect MCP lists and disconnects your agents.' },
   { id: 'video-node', title: 'One Video node, four models', benefit: 'Choose MiniMax, Omni, Kling or Seedance. Connect images and MP4 videos with stored roles; Seedance can edit or extend a video. See limits and an approximate cost, including input video, before generating.' },
   { id: 'cloud-update-notice', title: 'Know when the app updates', benefit: 'A small notice lets you reload for the latest version when you are ready.' },
   { id: 'resize-all-references', title: 'Resize all and generate', benefit: 'If references are too large to reduce automatically, resize them together and continue generating with one click. You can undo the resize.' },
-  { id: 'quieter-generation-chip', title: 'Ready with the team key', benefit: 'The top bar shows Ready to generate when your chosen generator can use the team key. Click it any time to connect Codex or an AI agent.' },
 ];
 export const whatsNewSeenKey = 'concept-graph-whats-new-seen';
 export function readWhatsNewSeen(storage) {

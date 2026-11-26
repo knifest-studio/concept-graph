@@ -30,7 +30,7 @@ Cloud tabs offer **Reload** or **Later** when a new app version is available. Th
 
 - Connect text and image nodes to build context for a generation or edit.
 - Paste text or images directly onto the canvas; duplicate nodes, copy images, and copy node IDs for agents.
-- Hover an image card and press **Download** in its top-right corner to save the image at full size under its name.
+- Hover an image card and press **Download** in its top-right corner to save the image at full size under its name. A folded run of variants also shows **Download all** with the count, and the right-click menu of an image, group or section downloads it, or the whole selection, as one ZIP of named originals.
 - A new section opens its name for typing. Select a section by its title (zoomed out too) to move it or resize it from its corners at any zoom.
 - On cloud team boards, the top bar shows a robot badge on the avatar of anyone whose AI agent (MCP) is working on the board, yours included. **Connect an AI agent (MCP)…** lists your connected agents, when one last worked, and lets you disconnect them. Agents send and save images, GLB models and MP4 videos through short-lived links with their own shell (`curl`), so files do not pass through their context as base64.
 - Hold Alt (Option on a Mac) while dragging a card, a selection, a group or a section to drag out a copy and leave the original in place; Escape during the drag cancels the copy.
