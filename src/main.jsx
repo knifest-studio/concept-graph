@@ -14,7 +14,7 @@ import { XYDrag } from '@xyflow/system';
 import '@xyflow/react/dist/style.css';
 import './style.css';
 import { formatDuration, runElapsed } from '../timing.mjs';
-import { codexGenerator, withGenerator, onePromptImages, generationFields, generatorOf, takesGenerationSettings, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, describeTask, isDescribe, isGptImage, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, mainImageFor, uniqueModelName } from '../graph.mjs';
+import { codexGenerator, withGenerator, onePromptImages, generationFields, inheritedGeneration, generatorOf, takesGenerationSettings, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, describeTask, isDescribe, isGptImage, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, mainImageFor, uniqueModelName } from '../graph.mjs';
 import { ButtonHelp } from './ButtonHelp.jsx';
 import { nodeClipboardType, selectedGraph, readNodeClipboard, cloneSelection, copyImageToClipboard } from './clipboard.mjs';
 import { duplicateGesture, dropDrag, handBackSelection, handOverSelection, planDragDuplicate, positionChanges, retargetDrag } from './duplicate-drag.mjs';
@@ -23,6 +23,7 @@ import { connectionColor, edgeDropCreatesPrompt, promptOverflows, arrowTargetAt,
 import { cloudHelperDownload, fetchHelperArchive, helperOutdated } from './helper-download.mjs';
 import { detectPlatform, loopbackBlocked } from './platform-detection.mjs';
 import { useCanvasImage, useImageButtonZoom } from './canvas-image-hooks.jsx';
+import { archiveEntries, downloadAsset, downloadTargets, fileBase, zipImages } from './image-download.mjs';
 import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { agoForms, boardFromPath, nodeFromHash, nodePath, relativeTime } from './cloud-boards.mjs';
 import { agentShownMs } from './BoardPresence.jsx';
@@ -536,6 +537,8 @@ function SlideshowStage({ id, slide, count }) {
     <div className="image-shade"/>
     <button className="image-expand nodrag" data-tooltip={t('View fullscreen')} aria-label={t('Open image fullscreen')} {...press(() => canvas.view(slide.id))}><Icon name="expand" size={24}/></button>
     {image.src && <button type="button" className="image-download nodrag" aria-label={t('Download image')} data-tooltip={t('Download image')} {...press(() => canvas.downloadNodeImage(slide.id))}><Icon name="download" size={15}/></button>}
+    {/* People flipped through a run's slideshow to download its images one at a time; this takes them all as one zip. */}
+    {image.src && count > 1 && <button type="button" className="image-download all nodrag" data-analytics-name="Download all images" aria-label={plural(count, 'Download all {count} image', 'Download all {count} images')} data-tooltip={plural(count, 'Download all {count} image', 'Download all {count} images')} {...press(() => canvas.downloadImages(id))}><Icon name="download" size={14}/><span aria-hidden="true">{count}</span></button>}
     {count > 1 && <><button type="button" className="slideshow-step previous nodrag" data-analytics-repeat aria-label={t('Previous image')} data-tooltip={t('Previous image')} {...press(() => canvas.showSlide(id, -1))}><Icon name="chevron" size={18}/></button>
       <button type="button" className="slideshow-step next nodrag" data-analytics-repeat aria-label={t('Next image')} data-tooltip={t('Next image')} {...press(() => canvas.showSlide(id, 1))}><Icon name="chevron" size={18}/></button></>}
     <button type="button" className="image-prompt-from nodrag" data-tooltip={t('New prompt that uses this image as a reference')} {...press(() => canvas.promptFrom(slide.id))}>{t('+ Prompt from this')}</button>
@@ -1667,9 +1670,10 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   };
   const promptFrom = sourceId => {
     if (mcpLocked.current || !loaded || switchingRef.current) return;
-    if (!['text', 'image'].includes(nodeRef.current.find(node => node.id === sourceId)?.type)) return;
+    const source = nodeRef.current.find(node => node.id === sourceId);
+    if (!['text', 'image'].includes(source?.type)) return;
     try {
-      const node = addText(promptSpot(sourceId), '', null, {}, 'prompt-from-this');
+      const node = addText(promptSpot(sourceId), '', null, inheritedGeneration(source, runRef.current), 'prompt-from-this');
       const edge = { id: id(), source: sourceId, target: node.id }; effects.createEdges([edge.id], [edge.target]);
       putNodes(current => nameImageConnections(current, edgeRef.current, [edge]));
       putEdges(current => [...current, edge]); if (cloud) track('connections_made', { count: 1 }); markDirty();
@@ -1883,7 +1887,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     const fields = { ...node.data };
     for (const key of ['asset', 'pixels', 'aspect', 'uncropped', 'mask', 'unresized']) { if (data[key] === undefined) delete fields[key]; else fields[key] = data[key]; }
     const graph = { nodes: nodeRef.current, edges: edgeRef.current }, create = makePrompt && !hasGenerationPrompt(graph, node.id);
-    const prompt = create ? assignPage({ id: id(), type: 'text', z: nextLayer(graph.nodes), position: promptSpot(node.id), data: { text: '', createdAt: new Date().toISOString(), ...startOn({}) } }, nodePage(node, pagesRef.current)) : null;
+    const prompt = create ? assignPage({ id: id(), type: 'text', z: nextLayer(graph.nodes), position: promptSpot(node.id), data: { text: '', createdAt: new Date().toISOString(), ...startOn({}), ...inheritedGeneration(node, runRef.current) } }, nodePage(node, pagesRef.current)) : null;
     checkpoint();
     putNodes(current => [...current.map(item => item.id === node.id ? { ...item, data: fields } : prompt ? deselected(item) : item), ...(prompt ? [{ ...prompt, selected: true }] : [])]);
     track(imageEdit.mode === 'crop' ? 'crop_applied' : imageEdit.mode === 'resize' ? 'resize_applied' : 'mask_applied', { masked: !!fields.mask });
@@ -2889,23 +2893,44 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (!edgeDropCreatesPrompt({ ...state, fromNode }, onPane)) return;
     const position = flow.screenToFlowPosition({ x: pointer.clientX, y: pointer.clientY });
     // A video dragged into empty space starts a Video node that takes it as a reference; other outputs start a prompt.
-    const node = addText({ x: position.x, y: position.y - 40 }, '', null, fromNode.type === 'video' ? { task: videoTask, videoModel: 'minimax' } : {}, 'drag-from-output');
+    const node = addText({ x: position.x, y: position.y - 40 }, '', null, fromNode.type === 'video' ? { task: videoTask, videoModel: 'minimax' } : inheritedGeneration(fromNode, runRef.current), 'drag-from-output');
     const edge = { id: id(), source: fromNode.id, target: node.id }; effects.createEdges([edge.id], [edge.target]);
     putNodes(current => nameImageConnections(current, edgeRef.current, [edge]));
     putEdges(current => [...current, edge]); if (cloud) track('connections_made', { count: 1 }); setFocusId(node.id); markDirty();
     if (fromNode.type === 'image') guide.report({ type: 'variation' });
   };
+  const saveFile = (blob, fileName) => {
+    const url = URL.createObjectURL(blob), link = document.createElement('a');
+    link.href = url; link.download = fileName;
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  };
   const downloadImage = async (asset, name = '') => {
     try {
       const response = await request(`/assets/${asset}`);
       if (!response.ok) throw new Error(t('Could not download image.'));
-      const url = URL.createObjectURL(await response.blob()), link = document.createElement('a');
       // Saved under the image's name when it has one, so a folder of downloads still says what each image is.
-      const base = String(name).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100);
-      link.href = url; link.download = base ? `${base}.${asset.split('.').pop()}` : asset;
-      document.body.appendChild(link); link.click(); link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      const base = fileBase(name);
+      saveFile(await response.blob(), base ? `${base}.${asset.split('.').pop()}` : asset);
     } catch (error) { notify(error.message); }
+  };
+  const imagesToDownload = id => downloadTargets(pageGraph(), id, measureView(viewCache.current));
+  // Two or more images go as one zip, named after the group or section they came from, or else after the board.
+  const downloadImages = async id => {
+    const images = imagesToDownload(id);
+    if (images.length < 2) { if (images[0]) downloadImage(downloadAsset(images[0]), imageName(images[0])); return; }
+    const page = pageGraph(), frames = [...(page.groups || []), ...(page.sections || [])], chosen = frames.find(item => item.id === id);
+    const alone = chosen && (!chosen.selected || [...page.nodes, ...frames].filter(item => item.selected).length === 1);
+    const archive = fileBase(alone ? chosen.name : currentBoard?.name) || 'Concept Graph';
+    inform(plural(images.length, 'Preparing {count} image…', 'Preparing {count} images…'));
+    try {
+      const blob = await zipImages(archiveEntries(images), async ({ asset }) => {
+        const response = await request(`/assets/${asset}`);
+        if (!response.ok) throw new Error(t('Could not download the images. Try again.'));
+        return new Uint8Array(await response.arrayBuffer());
+      });
+      saveFile(blob, `${archive}.zip`); inform('');
+    } catch (error) { notify(error.message || t('Could not download the images. Try again.')); }
   };
   const exportBoard = async () => {
     if (switchingRef.current || uploads.current || starting || !loaded) return;
@@ -3175,7 +3200,8 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const rename = value => { if (value === null || !readOnlyRef.current) setRenaming(value); };
   latest.current = { cropImage: nodeId => editImage(nodeId, 'crop'), maskImage: nodeId => editImage(nodeId, 'mask'), resizeImage: nodeId => editImage(nodeId, 'resize'), splitImage, restoreImageSize, removeMask, renameGroup: rename, renameSection: rename, editGroup, editSection, unwrapSection, wrapInSection, sectionResizeStart, sectionResizeEnd, editAnnotation, removeNode: nodeId => removeNodes([nodeId]), fixReadiness, promptFrom, describeImage: imageId => addDescribe([imageId]), upscaleImage: imageId => addUpscale([imageId]), model3dImage: imageId => addModel3d([imageId]), videoImage: imageId => addVideo([imageId]), setVideo, setVideoSpeed, setVideoRole, disconnectVideo, learnVideoMetadata, setModeler, saveModelView, turnModel, focusModelSource: id => { if (nodeRef.current.some(node => node.id === id && node.type === 'image')) { setModelView(null); focusNode(id, 'image'); } }, openModel: (id, orbit) => setModelView({ id, orbit }), setUpscale, openRunDetails, checkpoint, cancelCaption, copyImage, copyNodeId,
     // The card's Download saves the image as shown, at full size: a resized copy's original, never the smaller copy.
-    downloadNodeImage: nodeId => { const node = nodeRef.current.find(item => item.id === nodeId && item.type === 'image'); if (node?.data.asset) downloadImage(node.data.unresized?.asset || node.data.asset, imageName(node)); }, arrange, duplicateNode, saveTemplateFromNode, switchTemplate, setGenerator, requestAccess, setGenerationSettings, clearFocus: () => setFocusId(null), followPeer, returnTo, setVariants, setPromptHeight, setArrowEnd, learnAspect: (asset, aspect) => setLearnedAspects(current => Math.abs((current.get(asset) || 0) - aspect) < .005 ? current : new Map(current).set(asset, aspect)), toggleNodeCollapsed, toggleGroup, ungroup, toggleSlideshow, showSlide,
+    downloadNodeImage: nodeId => { const node = nodeRef.current.find(item => item.id === nodeId && item.type === 'image'); if (node?.data.asset) downloadImage(downloadAsset(node), imageName(node)); },
+    downloadImages, downloadCount: id => imagesToDownload(id).length, arrange, duplicateNode, saveTemplateFromNode, switchTemplate, setGenerator, requestAccess, setGenerationSettings, clearFocus: () => setFocusId(null), followPeer, returnTo, setVariants, setPromptHeight, setArrowEnd, learnAspect: (asset, aspect) => setLearnedAspects(current => Math.abs((current.get(asset) || 0) - aspect) < .005 ? current : new Map(current).set(asset, aspect)), toggleNodeCollapsed, toggleGroup, ungroup, toggleSlideshow, showSlide,
     chatNode, focusNode, copyNodeLink,
     editText: (nodeId, text) => { if (mcpLocked.current) return; putNodesSoon(current => current.map(node => node.id === nodeId ? { ...node, data: { ...node.data, text } } : node)); markDirty(); },
     editCaption: (nodeId, caption) => { if (mcpLocked.current) return; putNodesSoon(current => current.map(node => node.id === nodeId ? { ...node, data: { ...node.data, caption } } : node)); markDirty(); },

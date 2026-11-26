@@ -78,7 +78,10 @@ test('prompts the editor adds start on the team key for someone with access and 
   assert.deepEqual(startOn({ readiness: 'ready', last: { image: generators.nanoBanana } })({}), { generator: generators.nanoBanana });
   // Every place that makes a prompt or describe node goes through it.
   assert.match(editor, /data: \{ text, createdAt: new Date\(\)\.toISOString\(\), \.\.\.startOn\(extra\),/);
-  assert.match(editor, /data: \{ text: '', createdAt: new Date\(\)\.toISOString\(\), \.\.\.startOn\(\{\}\) \} \}, nodePage/);
+  assert.match(editor, /data: \{ text: '', createdAt: new Date\(\)\.toISOString\(\), \.\.\.startOn\(\{\}\), \.\.\.inheritedGeneration\(node, runRef\.current\) \} \}, nodePage/);
+  // Prompts started from a result or a prompt ask for the settings that made it.
+  assert.match(editor, /: inheritedGeneration\(fromNode, runRef\.current\), 'drag-from-output'\)/);
+  assert.match(editor, /addText\(promptSpot\(sourceId\), '', null, inheritedGeneration\(source, runRef\.current\), 'prompt-from-this'\)/);
 });
 
 test('Generate on a Codex prompt without the helper offers the team key beside the pairing steps', async () => {

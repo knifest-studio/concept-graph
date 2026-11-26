@@ -48,11 +48,36 @@ export function gptImageRequest(prompt, references, { key, endpoint: base = endp
   } };
 }
 
+// OpenAI refuses requests by where they come from: 403, code unsupported_country_region_territory, "Country, region, or
+// territory not supported" (https://discuss.google.dev/t/openai-api-403-error-from-gcp-asia-northeast3-region-ip-geolocation-issue/190826,
+// read 2026-11-26). Cloud egress meets it now and then; Nov 19–25 2026 one board had 23 GPT runs refused in about 0.1 s
+// that passed when run again minutes later. Such a 403, or one without an OpenAI error (an edge block page), is not
+// billed, so the call is sent again after these pauses. Other 403s (organization verification, say) fail at once.
+export const forbiddenRetryDelays = Object.freeze([10000, 20000, 30000]);
+export const retriesForbidden = (status, body) => status === 403 && !/verif/i.test(String(body?.error?.message || ''))
+  && (!body?.error?.code || body.error.code === 'unsupported_country_region_territory');
+// What a failed answer says about itself, for the run's record: no prompt, message or key, only fixed fields.
+const fact = value => typeof value === 'string' && /^[\w.:-]{1,100}$/.test(value) ? value : undefined;
+export function providerFailure(response, body, extra = {}) {
+  const error = body?.error && typeof body.error === 'object' ? body.error : {};
+  const fields = { status: response.status, code: fact(error.code), type: fact(error.type), json: !!body, requestId: fact(response.headers?.get('x-request-id')), ray: fact(response.headers?.get('cf-ray')), ...extra };
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+}
+// The Cloudflare data centre this code runs in and the country its traffic is placed in, from Cloudflare's own trace page.
+export async function serverPlace(fetcher = fetch) {
+  try {
+    const text = await (await fetcher('https://www.cloudflare.com/cdn-cgi/trace', { signal: AbortSignal.timeout(3000) })).text();
+    const field = name => text.match(new RegExp(`^${name}=([A-Z]{2,3})$`, 'm'))?.[1];
+    return Object.fromEntries([['colo', field('colo')], ['loc', field('loc')]].filter(([, value]) => value));
+  } catch { return {}; }
+}
+
 export function gptImageError(status, code = '', message = '') {
   if (code === 'insufficient_quota' || status === 402 || /billing|credit balance|out of credit/i.test(`${code} ${message}`)) return new NanoError('config', 'The site’s OpenAI account is out of credit or needs billing set up. Ask the site owner.');
   if (/moderation_blocked|content_policy|safety/i.test(code) || (status === 400 && /content policy|safety|moderation/i.test(message))) return new NanoError('refused', 'GPT Image declined this prompt or its references (OpenAI’s safety filters). Change them and try again.');
   if (status === 401) return new NanoError('config', 'OpenAI rejected the site’s API key. Ask the site owner to check it.');
   if (status === 403 && /verif/i.test(message)) return new NanoError('config', 'The site’s OpenAI organization must be verified to use GPT Image. Ask the site owner.');
+  if (status === 403 && code === 'unsupported_country_region_territory') return new NanoError('region', 'OpenAI turned the request away because of the region it was sent from. Try again in a minute.');
   if (status === 403) return new NanoError('config', 'OpenAI denied access to GPT Image. Ask the site owner to check the API key and organization.');
   if (status === 429 || [503, 504].includes(status) || code === 'rate_limit_exceeded') return new NanoError('busy', 'GPT Image is busy right now. Try again in a minute.');
   if (status === 404 || code === 'model_not_found') return new NanoError('config', 'GPT Image is not available to the site’s OpenAI key.');

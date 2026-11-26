@@ -7,7 +7,7 @@ import { boardStats } from './board-stats.mjs';
 import { assetPattern, imageFormat, imageTypes } from './assets.mjs';
 import { base64, describeCost, describeEstimate, describeModel, describeResult, NanoError, nanoCost, nanoEstimate, nanoModel, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, readImageResponse, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from './nano-banana.mjs';
 import { gptDescribeCost, gptDescribeEstimate, gptDescribeModel, gptDescribeRequest, gptDescribeResult } from './gpt-describe.mjs';
-import { gptImageCost, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings } from './gpt-image.mjs';
+import { forbiddenRetryDelays, gptImageCost, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, providerFailure, retriesForbidden, serverPlace } from './gpt-image.mjs';
 import { foldRunGroup, generators, imageSize, isDescribe, isSiteGenerator, isUpscale, isModel3d, model3dModels, promptVariants, resolveGeneration, runInputRecord, runSettings, upscalerOf, upscalers, withGenerator } from '../graph.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
 import { boardAuthor } from '../src/annotations.mjs';
@@ -26,6 +26,14 @@ import { backupKey, expiredVersions, keyOf, listAll, pack, removedMany, restoreD
 import { base64Bytes, callMemoryBytes, expectedOutputBytes, videoMemoryBytes, MemoryBudget, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomBusy, upscaleOutputBytes } from './room-memory.mjs';
 
 const chunkSize = 512 * 1024, maxAgentDeletes = 200;
+// A provider's own account of a failed call (gpt-image.mjs providerFailure) travels on its NanoError to the run record.
+const withFailure = (read, failure) => { try { return read(); } catch (cause) { if (failure && cause instanceof NanoError) cause.failure = failure; throw cause; } };
+const failureOf = cause => cause?.failure ? { failure: cause.failure } : {};
+const abortableDelay = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal.aborted) return reject(signal.reason);
+  const stop = () => { clearTimeout(timer); reject(signal.reason); }, timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolve(); }, ms);
+  signal.addEventListener('abort', stop, { once: true });
+});
 // How long tabs show that someone's agent works on the board after its last tool call (src/BoardPresence.jsx agrees).
 export const agentShownMs = 3 * 60 * 1000;
 // One call every 4 seconds per tab, and one to everyone every 15 seconds; answers are accepted for two minutes.
@@ -56,6 +64,8 @@ export class BoardRoom extends YServer {
   static callbackOptions = { debounceWait: 1000, debounceMaxWait: 5000 };
   nanoJobs = new Map(); nanoStarting = new Set(); agentAsks = new Map(); calls = new Map(); callTimes = new Map();
   memory = new MemoryBudget();
+  // Pauses before a GPT call refused for its region is sent again; tests shorten them.
+  retryDelays = forbiddenRetryDelays;
   // Who changed the board since the last save and since the last version, by display name.
   editedBy = { save: new Set(), version: new Set() };
 
@@ -887,14 +897,28 @@ export class BoardRoom extends YServer {
     if (run) this.document.transact(() => runs.set(run.id, { ...run, variantsStarted: (run.variantsStarted || 0) + 1 }), origin);
   }
 
+  // One provider call. GPT answers refused for where the call came from are sent again (gpt-image.mjs); a failed answer
+  // leaves its status, codes and this room's data centre on the error, and the run's record keeps them as `failure`.
+  async providerCall(url, init, signal, gpt) {
+    for (let attempt = 1; ; attempt++) {
+      const response = await fetch(url, { ...init, signal });
+      const body = await readImageResponse(response);
+      signal.throwIfAborted();
+      if (response.ok) return { response, body };
+      const pause = gpt && retriesForbidden(response.status, body) ? this.retryDelays[attempt - 1] : undefined;
+      if (pause !== undefined) { await abortableDelay(pause, signal); continue; }
+      const failure = providerFailure(response, body, { attempts: attempt, ...(response.status === 403 ? await serverPlace() : {}) });
+      return { response, body, failure };
+    }
+  }
+
   // The description lands as a text prompt beside the describe node, as with Codex; it holds no images to count.
   async callDescribe(job, { url, init }, fallback, result) {
     result.usd = job.estimateUsd;
-    const response = await fetch(url, { ...init, signal: job.controller.signal });
-    const body = await readImageResponse(response);
+    const { response, body, failure } = await this.providerCall(url, init, job.controller.signal, job.run.provider === generators.gptImage);
     const gpt = job.run.provider === generators.gptImage;
     result.usd = response.ok ? (gpt ? gptDescribeCost : describeCost)(body?.usage, fallback) : 0;
-    const { text } = (gpt ? gptDescribeResult : describeResult)(response.status, body);
+    const { text } = withFailure(() => (gpt ? gptDescribeResult : describeResult)(response.status, body), failure);
     if (job.cancelled || terminalRun(this.document.getMap('runs').get(job.run.id)?.status)) return;
     this.document.transact(() => {
       const before = readCloudGraph(this.document);
@@ -944,11 +968,9 @@ export class BoardRoom extends YServer {
     try {
       // The provider may bill even without an answer, so the estimate stands until the answer says otherwise.
       result.usd = job.estimateUsd;
-      const response = await fetch(url, { ...init, signal: controller.signal });
-      let body = await readImageResponse(response);
-      controller.signal.throwIfAborted();
+      let { response, body, failure } = await this.providerCall(url, init, controller.signal, gpt);
       result.usd = response.ok ? cost(body?.usage, { ...fallback, images: gpt ? 1 : 0 }) : 0;
-      const { images, usage } = parse(response.status, body);
+      const { images, usage } = withFailure(() => parse(response.status, body), failure);
       // The answer's base64 text is as large as the image again; only the decoded bytes are kept while they are stored.
       body = null;
       result.usd = cost(usage, { ...fallback, images: images.length });
@@ -1064,11 +1086,11 @@ export class BoardRoom extends YServer {
       // Some variants (or images) arrived: the run succeeds, and History says what the others ran into.
       if (failures.length) {
         const reason = job.timedOut ? late : failures[0] instanceof NanoError ? failures[0].message : `${name} failed.`;
-        outcome = { status: 'completed', error: `${failures.length} of ${calls.length} ${request.upscale || request.model3d ? 'images' : 'variants'} failed: ${reason}` };
+        outcome = { status: 'completed', error: `${failures.length} of ${calls.length} ${request.upscale || request.model3d ? 'images' : 'variants'} failed: ${reason}`, ...failureOf(failures[0]) };
       }
     } catch (cause) {
       outcome = { status: 'failed', error: job.queueTimedOut ? roomBusy : job.timedOut ? late : cause instanceof NanoError ? cause.message
-        : cause?.name === 'TypeError' ? `Could not reach ${request.upscale ? 'the upscaler' : name}. Try again.` : `${name} failed. Try again.` };
+        : cause?.name === 'TypeError' ? `Could not reach ${request.upscale ? 'the upscaler' : name}. Try again.` : `${name} failed. Try again.`, ...failureOf(cause) };
       if (!(cause instanceof NanoError) && !job.cancelled && !controller.signal.aborted) console.error(`${name} failed:`, cause);
     } finally {
       clearTimeout(timer);

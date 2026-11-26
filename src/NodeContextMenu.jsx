@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { contextMenuShortcut } from './node-context-menu.mjs';
 import { layerShortcut, matchShortcut, shortcutHint } from './shortcuts.mjs';
 import { sectionPalette } from './sections.mjs';
-import { t } from './i18n.mjs';
+import { plural, t } from './i18n.mjs';
 import './node-context-menu.css';
 
 const layers = [['front', 'Bring to front', 'layer.front'], ['forward', 'Bring forward', 'layer.forward'], ['backward', 'Send backward', 'layer.backward'], ['back', 'Send to back', 'layer.back']];
@@ -40,6 +40,8 @@ export function NodeContextMenu({ children, id, type, actions, slideshow, masked
 
   // A viewer's menu only copies. Read when the menu is open, so closed menus on every card cost nothing.
   const readOnly = !!position && !!actions.store?.get().readOnly;
+  // How many images Download takes from here: this item's, or the selection's when it is part of it. Viewers may download.
+  const downloads = position && ['image', 'group', 'section'].includes(type) ? actions.downloadCount?.(id) || 0 : 0;
   const open = event => {
     if (event.target.closest('input, textarea, [contenteditable="true"]')) return;
     event.preventDefault();
@@ -72,6 +74,7 @@ export function NodeContextMenu({ children, id, type, actions, slideshow, masked
     {typeof children === 'function' ? children(open) : cloneElement(children, { onContextMenu: open })}
     {position && createPortal(<div ref={menu} className="node-context-menu" data-analytics-area="context-menu" role="menu" aria-label={Object.hasOwn(menuNames, type) ? t(menuNames[type]) : t('{name} options', { name: type })} onContextMenu={event => event.preventDefault()} onKeyDown={onKeyDown}>
       {type === 'image' && <button type="button" role="menuitem" onClick={() => choose(actions.copyImage)}><span>{t('Copy image')}</span><Key id="edit.copy"/></button>}
+      {downloads > 0 && <button type="button" role="menuitem" data-analytics-name={downloads > 1 ? 'Download images' : 'Download image'} onClick={() => choose(actions.downloadImages)}>{downloads > 1 ? plural(downloads, 'Download {count} image', 'Download {count} images') : t('Download image')}</button>}
       {!readOnly && <>{type === 'image' && <button type="button" role="menuitem" onClick={() => choose(actions.describeImage)}>{t('Describe image')}</button>}
       {type === 'image' && actions.video && <button type="button" role="menuitem" onClick={() => choose(actions.videoImage)}>{t('Make a video')}</button>}
       {type === 'image' && actions.model3d && <button type="button" role="menuitem" onClick={() => choose(actions.model3dImage)}>{t('3D model')}</button>}
