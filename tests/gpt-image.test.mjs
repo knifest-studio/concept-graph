@@ -454,6 +454,8 @@ runtimeTest('a billing error pauses the OpenAI key for everyone, refuses new run
   assert.equal(calls.length, 1); assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0, paused: app.directory.pausedKeys() });
   // After the pause the next run tries again; a renewed pause keeps when it began.
   const { since, until } = app.directory.pausedKeys().openai;
+  // A Directory that was evicted and woke again still knows the pause.
+  assert.deepEqual(new Directory(app.directory.ctx, app.env).pausedKeys().openai, { reason: app.directory.pausedKeys().openai.reason, since, until });
   assert.equal(until - since, keyPause);
   assert.deepEqual(app.directory.pausedKeys(until + 1), {});
   assert.deepEqual(app.directory.reserveNano(user.email, { dailyImages: 9, monthlyUsd: 9, estimateUsd: 0.01, provider: 'openai' }, until + 1).reservation ? 'reserved' : 'refused', 'reserved');

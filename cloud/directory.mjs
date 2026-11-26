@@ -71,6 +71,7 @@ export class Directory extends DurableObject {
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS site_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     // When each person's AI agent (MCP) last called a tool, so they can see it is connected and working (cloud/agents.mjs).
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS agent_activity (email TEXT PRIMARY KEY, lastSeen INTEGER NOT NULL)');
+    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS key_pauses (provider TEXT PRIMARY KEY, reason TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER NOT NULL)');
     // When each person last had the site open in a visible tab, for the admin panel. Who is online right now, and on which
     // board, is kept in memory only (`seenNow`): an open tab asks again within a minute, so it refills after a restart.
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS people_seen (email TEXT PRIMARY KEY, lastSeen INTEGER NOT NULL)');
@@ -277,18 +278,22 @@ export class Directory extends DurableObject {
     return { usedToday: totals.usedToday.get(email) || 0, teamSpentUsd: totals.teamSpentUsd, ...(Object.keys(paused).length ? { paused } : {}) };
   }
 
-  // Keys paused after a billing or key error, by provider (google, openai, fal). Kept in memory only: after a restart the
-  // next call simply finds out again. A pause renewed within the pause keeps its start, so `since` says how long it lasts.
+  // Keys paused after a billing or key error, by provider (google, openai, fal). Stored, because an idle Directory is
+  // evicted and would forget a pause early (seen locally), and read into memory once per wake: every status poll asks.
+  // A pause renewed soon after the last one keeps its start, so `since` says how long the key has been failing.
   pausedKeys(now = Date.now()) {
+    this.keyPauses ||= new Map(this.ctx.storage.sql.exec('SELECT provider, reason, since, until FROM key_pauses WHERE until > ?', now).toArray()
+      .map(({ provider, ...pause }) => [provider, { ...pause }]));
     const paused = {};
-    for (const [provider, pause] of this.keyPauses || []) if (pause.until > now) paused[provider] = pause;
+    for (const [provider, pause] of this.keyPauses) if (pause.until > now) paused[provider] = pause;
     return paused;
   }
   pauseKey(provider, reason, now = Date.now()) {
     if (!spendProviders.includes(provider) || typeof reason !== 'string' || !reason) return;
-    this.keyPauses ||= new Map();
-    const before = this.keyPauses.get(provider), since = before && before.until + keyPause > now ? before.since : now;
-    this.keyPauses.set(provider, { reason: reason.slice(0, 300), since, until: now + keyPause });
+    this.pausedKeys(now);
+    const before = this.keyPauses.get(provider), since = before && before.until + keyPause > now ? before.since : now, pause = { reason: reason.slice(0, 300), since, until: now + keyPause };
+    this.keyPauses.set(provider, pause);
+    this.ctx.storage.sql.exec('INSERT OR REPLACE INTO key_pauses (provider, reason, since, until) VALUES (?, ?, ?, ?)', provider, pause.reason, pause.since, pause.until);
   }
   keyPaused(provider, now = Date.now()) { return provider && this.pausedKeys(now)[provider]; }
 
