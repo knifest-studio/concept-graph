@@ -82,7 +82,8 @@ export const generatorOf = node => isSiteGenerator(node?.data?.generator) ? node
 // Nov 26 2026: 59 runs in a week used 8–10 references, and Generate stopped at 10 several times.
 const referenceCaps = { [generators.nanoBanana]: [14, 'Use at most 14 connected reference images per run with Nano Banana.'],
   [generators.gptImage]: [16, 'Use at most 16 connected reference images per run with GPT Image.'], [codexGenerator]: [10, 'Use at most 10 connected reference images per run.'] };
-export const referenceCap = node => referenceCaps[generatorOf(node)];
+export const referenceCapOf = generator => referenceCaps[isSiteGenerator(generator) ? generator : codexGenerator];
+export const referenceCap = node => referenceCapOf(node?.data?.generator);
 // A click owns its provider even if another click or teammate changes the prompt's default before it starts.
 export const withGenerator = (graph, nodeId, generator) => ({ ...graph, nodes: graph.nodes.map(node => node.id !== nodeId ? node : { ...node, data: { ...node.data, generator: isSiteGenerator(generator) ? generator : undefined } }) });
 // Only image prompts have settings: describe, upscale and 3D nodes keep their own controls.

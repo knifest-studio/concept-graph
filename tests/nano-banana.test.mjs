@@ -1339,3 +1339,16 @@ runtimeTest('site runs record the images they were given: prompts with masks and
   // The list survives the run's later writes.
   for (const run of boardRoom.document.getMap('runs').values()) assert.deepEqual(run.inputs, recorded[run.nodeId]);
 });
+
+test('one prompt offers every model, and a model its references exceed is disabled with the reason', async () => {
+  const { withReferenceCaps } = await import('../src/generator.mjs');
+  const models = [{ generator: 'codex', name: 'Codex', disabled: false, note: '' }, { generator: 'nano-banana', name: 'Nano Banana', disabled: false, note: '' }, { generator: 'gpt-image', name: 'GPT Image', disabled: false, note: '' }];
+  const state = count => withReferenceCaps(models, count).map(model => [model.generator, model.disabled]);
+  assert.deepEqual(state(10), [['codex', false], ['nano-banana', false], ['gpt-image', false]]);
+  assert.deepEqual(state(12), [['codex', true], ['nano-banana', false], ['gpt-image', false]]);
+  assert.deepEqual(state(15), [['codex', true], ['nano-banana', true], ['gpt-image', false]]);
+  assert.deepEqual(state(17), [['codex', true], ['nano-banana', true], ['gpt-image', true]]);
+  assert.equal(withReferenceCaps(models, 12)[0].note, 'Takes at most 10 reference images; this prompt has 12');
+  // A model already disabled for another reason keeps it while it fits.
+  assert.deepEqual(withReferenceCaps([{ ...models[1], disabled: true, note: 'Daily limit reached' }], 3)[0], { ...models[1], disabled: true, note: 'Daily limit reached' });
+});

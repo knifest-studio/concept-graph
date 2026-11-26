@@ -1262,6 +1262,7 @@ export default {
   'Connect inputs to a text prompt. Run creates image connections automatically.': 'Під’єднуйте входи до текстового промпту. Генерація створює з’єднання із зображеннями автоматично.',
   'That connection would create a loop. Branch into a new prompt instead.': 'Це з’єднання утворить цикл. Натомість створіть гілку з новим промптом.',
   'Could not download image.': 'Не вдалося завантажити зображення.',
+  'Takes at most {count} reference images; this prompt has {connected}': 'Приймає не більше {count} референсних зображень, а тут {connected}',
   'Use at most 10 connected reference images per run.': 'Під’єднайте не більше 10 референсних зображень на один запуск.',
   'Use at most 14 connected reference images per run with Nano Banana.': 'Під’єднайте не більше 14 референсних зображень на один запуск Nano Banana.',
   'Use at most 16 connected reference images per run with GPT Image.': 'Під’єднайте не більше 16 референсних зображень на один запуск GPT Image.',

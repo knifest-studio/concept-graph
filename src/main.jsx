@@ -51,7 +51,7 @@ import { panelLayout } from './storyboard-split.mjs';
 import { hasGenerationPrompt, imageAspect as pixelAspect, imageAssets, originalAsset, resizedImageData, restoreSizeData } from './image-edits.mjs';
 import { defaultResizeSide, loadResizeImage, resizeAllTargets, resizeTarget, saveResizedImage, shrinkUpload, sizeText } from './image-resize.mjs';
 import { FirstPromptHint, dismissFirstPromptHint, firstPromptHintDismissed, firstPromptStep } from './FirstPromptHint.jsx';
-import { dollars, generatorKind, nanoState, promptGenerators, readLastGenerators, rememberGenerator, startingGenerator, usesSiteGenerator } from './generator.mjs';
+import { dollars, generatorKind, nanoState, promptGenerators, readLastGenerators, rememberGenerator, startingGenerator, usesSiteGenerator, withReferenceCaps } from './generator.mjs';
 import { imageInfo } from './image-info.mjs';
 import { RunDiagnostics } from './RunDiagnostics.jsx';
 import { GenerationTray, trayCollapsedFor } from './GenerationTray.jsx';
@@ -215,7 +215,7 @@ function ExpandedTextNode({ id, data, selected }) {
   const nano = { selectable: view.nanoSelectable, ready: view.nanoReady, note: view.nanoNote, requestable: view.nanoRequestable, budget: view.nanoBudget }, gpt = { selectable: view.gptSelectable, ready: view.gptReady, note: view.gptNote, budget: view.gptBudget };
   const offered = promptGenerators({ cloud, describe, codexReady: view.codexReady, known: view.known, nano, gpt });
   // Keep a running model visible if access or the helper changes while another model is generating.
-  const models = [...offered.models];
+  const models = withReferenceCaps(offered.models, view.images + (data.template?.assets?.length || 0));
   for (const [generator, run] of view.modelRuns || []) if (busy(run) && !models.some(model => model.generator === generator)) models.push({ generator, name: generator === codexGenerator ? 'Codex' : generator === generators.gptImage ? describe ? 'GPT' : 'GPT Image' : describe ? 'Gemini' : 'Nano Banana', disabled: true });
   const modelViews = Object.fromEntries(models.map(({ generator }) => [generator, runView({ modelRuns: new Map([[id, view.modelRuns]]), starting: view.startingKeys, now: view.now }, id, generator)]));
   const failure = [...(view.modelRuns?.values() || [])].filter(failedRun).sort((a, b) => String(b.finishedAt || b.startedAt || b.createdAt || '').localeCompare(String(a.finishedAt || a.startedAt || a.createdAt || '')))[0];
