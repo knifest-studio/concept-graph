@@ -5,7 +5,7 @@ import { YServer } from 'y-partyserver';
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, getState } from 'yjs';
 import { boardStats } from './board-stats.mjs';
 import { assetPattern, imageFormat, imageTypes } from './assets.mjs';
-import { base64, describeCost, describeEstimate, describeModel, describeResult, NanoError, nanoCost, nanoEstimate, nanoModel, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, readImageResponse, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from './nano-banana.mjs';
+import { base64, stopsKey, describeCost, describeEstimate, describeModel, describeResult, NanoError, nanoCost, nanoEstimate, nanoModel, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, readImageResponse, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from './nano-banana.mjs';
 import { gptDescribeCost, gptDescribeEstimate, gptDescribeModel, gptDescribeRequest, gptDescribeResult } from './gpt-describe.mjs';
 import { forbiddenRetryDelays, gptImageCost, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, providerFailure, retriesForbidden, serverPlace } from './gpt-image.mjs';
 import { foldRunGroup, generators, imageSize, isDescribe, isSiteGenerator, isUpscale, isModel3d, model3dModels, promptVariants, resolveGeneration, runInputRecord, runSettings, upscalerOf, upscalers, withGenerator } from '../graph.mjs';
@@ -479,7 +479,7 @@ export class BoardRoom extends YServer {
         return { error: 'This prompt was deleted.', status: 404 };
       }
       this.document.transact(() => this.document.getMap('runs').set(run.id, run), origin);
-      const job = { run, email: requester.email, reservations, estimates, estimateUsd: estimates[0], request, measure, lanes, siteOrigin, controller: new AbortController(), next: 0 };
+      const job = { run, email: requester.email, payer, reservations, estimates, estimateUsd: estimates[0], request, measure, lanes, siteOrigin, controller: new AbortController(), next: 0 };
       this.nanoJobs.set(run.id, job);
       if (variants) this.trackVariants(run.id, { reservations, started: 0 });
       this.ctx.waitUntil(this.runNano(job));
@@ -897,6 +897,13 @@ export class BoardRoom extends YServer {
     if (run) this.document.transact(() => runs.set(run.id, { ...run, variantsStarted: (run.variantsStarted || 0) + 1 }), origin);
   }
 
+  // A billing or key error pauses that key for everyone for a while (cloud/directory.mjs pauseKey), so the next
+  // Generates are refused at once with the same reason instead of each calling the provider to find out.
+  pauseKeyAfter(job, causes) {
+    const cause = causes.find(stopsKey);
+    if (cause && job.payer) this.ctx.waitUntil(Promise.resolve().then(() => this.directory().pauseKey(job.payer, cause.message)).catch(error => console.error('Could not pause the key:', error)));
+  }
+
   // One provider call. GPT answers refused for where the call came from are sent again (gpt-image.mjs); a failed answer
   // leaves its status, codes and this room's data centre on the error, and the run's record keeps them as `failure`.
   async providerCall(url, init, signal, gpt) {
@@ -1024,6 +1031,7 @@ export class BoardRoom extends YServer {
     } catch (cause) {
       outcome = { status: 'failed', error: job.queueTimedOut ? roomBusy : job.timedOut ? 'Video generation took longer than 14 minutes. Try again.' : cause instanceof NanoError ? cause.message : 'Video generation failed. Try again.' };
       if (!(cause instanceof NanoError) && !signal.aborted) console.error('Video generation failed:', cause);
+      this.pauseKeyAfter(job, [cause]);
     } finally {
       clearTimeout(timer); lease?.release(); this.nanoJobs.delete(run.id);
       this.writeRun(run.id, { ...(job.cancelled ? { status: 'cancelled' } : outcome), count: placed, usd });
@@ -1082,6 +1090,7 @@ export class BoardRoom extends YServer {
         calls.push(...await this.runLanes(job, results, results.map(() => weight), (index, result) => request.describe ? this.callDescribe(job, call, fallback, result) : this.callNano(job, call, fallback, result)));
       }
       const failures = calls.filter(call => call.status === 'rejected').map(call => call.reason);
+      this.pauseKeyAfter(job, failures);
       if (failures.length === calls.length) throw failures[0];
       // Some variants (or images) arrived: the run succeeds, and History says what the others ran into.
       if (failures.length) {
@@ -1092,6 +1101,7 @@ export class BoardRoom extends YServer {
       outcome = { status: 'failed', error: job.queueTimedOut ? roomBusy : job.timedOut ? late : cause instanceof NanoError ? cause.message
         : cause?.name === 'TypeError' ? `Could not reach ${request.upscale ? 'the upscaler' : name}. Try again.` : `${name} failed. Try again.`, ...failureOf(cause) };
       if (!(cause instanceof NanoError) && !job.cancelled && !controller.signal.aborted) console.error(`${name} failed:`, cause);
+      this.pauseKeyAfter(job, [cause]);
     } finally {
       clearTimeout(timer);
       primary?.release();

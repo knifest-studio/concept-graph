@@ -8,8 +8,8 @@ import { upscaleSettings } from './upscale.mjs';
 export async function videoStatus(user, env, directory) {
   const configured = upscaleSettings(env).fal, allowed = await directory.videoAllowed(user.email);
   if (!configured || !allowed) return { configured, allowed };
-  const { dailyImages, monthlyUsd } = nanoSettings(env), { usedToday, teamSpentUsd } = await directory.nanoUsage(user.email);
-  return { configured, allowed, dailyImages, usedToday, monthlyUsd, teamSpentUsd: Math.round(teamSpentUsd * 100) / 100 };
+  const { dailyImages, monthlyUsd } = nanoSettings(env), { usedToday, teamSpentUsd, paused } = await directory.nanoUsage(user.email);
+  return { configured, allowed, dailyImages, usedToday, monthlyUsd, teamSpentUsd: Math.round(teamSpentUsd * 100) / 100, ...(paused?.fal ? { paused: paused.fal } : {}) };
 }
 export function videoRequest(graph, nodeId) {
   const { target, images, context } = runInputs(graph, nodeId), generation = resolveVideo(target, images);

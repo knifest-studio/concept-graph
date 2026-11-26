@@ -4,6 +4,8 @@ import { accessModes, boardRole, canEdit, shareRoles } from './access.mjs';
 import { normalizeEmail } from './auth.mjs';
 import { nanoAllowed } from './nano-banana.mjs';
 
+// A key paused by a billing or key error is tried again after this long (cloud/nano-banana.mjs stopsKey).
+export const keyPause = 3 * 60 * 1000;
 const nanoReservationTtl = 15 * 60 * 1000, usageTotalsAge = 30 * 1000, maxInvited = 200, maxNanoEntries = 1000, maxAccessRequests = 500, maxBoardRequests = 100, maxModel3dEntries = 1000, maxVideoEntries = 1000, trashDays = 30, dayMs = 24 * 60 * 60 * 1000;
 // Someone counts as online while their visible tab polled within this time (polls come every 30–60 seconds).
 const onlineWindow = 150000, seenWrite = 5 * 60000;
@@ -271,13 +273,30 @@ export class Directory extends DurableObject {
         day, now - nanoReservationTtl, day.slice(0, 7)).toArray();
       totals = this.usageTotals = { at: now, day, teamSpentUsd: rows.reduce((sum, row) => sum + row.usd, 0), usedToday: new Map(rows.map(row => [row.email, row.images])) };
     }
-    return { usedToday: totals.usedToday.get(email) || 0, teamSpentUsd: totals.teamSpentUsd };
+    const paused = this.pausedKeys(now);
+    return { usedToday: totals.usedToday.get(email) || 0, teamSpentUsd: totals.teamSpentUsd, ...(Object.keys(paused).length ? { paused } : {}) };
   }
+
+  // Keys paused after a billing or key error, by provider (google, openai, fal). Kept in memory only: after a restart the
+  // next call simply finds out again. A pause renewed within the pause keeps its start, so `since` says how long it lasts.
+  pausedKeys(now = Date.now()) {
+    const paused = {};
+    for (const [provider, pause] of this.keyPauses || []) if (pause.until > now) paused[provider] = pause;
+    return paused;
+  }
+  pauseKey(provider, reason, now = Date.now()) {
+    if (!spendProviders.includes(provider) || typeof reason !== 'string' || !reason) return;
+    this.keyPauses ||= new Map();
+    const before = this.keyPauses.get(provider), since = before && before.until + keyPause > now ? before.since : now;
+    this.keyPauses.set(provider, { reason: reason.slice(0, 300), since, until: now + keyPause });
+  }
+  keyPaused(provider, now = Date.now()) { return provider && this.pausedKeys(now)[provider]; }
 
   // Checks and reserves in one step, so two Generates at once cannot both pass a nearly used limit.
   // `images` is 0 for a description: it counts against the team's month, not the person's daily images.
   reserveNano(email, { dailyImages, monthlyUsd, estimateUsd, images = 1, kind = null, via = null, provider = null }, now = Date.now()) {
-    const { usedToday, teamSpentUsd } = this.nanoUsage(email, now);
+    const { usedToday, teamSpentUsd } = this.nanoUsage(email, now), paused = this.keyPaused(provider, now);
+    if (paused) return { error: paused.reason, status: 503, paused: true };
     if (images && usedToday + images > dailyImages) return { error: `Daily limit reached (${Math.min(usedToday, dailyImages)}/${dailyImages}).`, status: 429 };
     if (teamSpentUsd + estimateUsd > monthlyUsd) return { error: 'Team budget for this month is used up.', status: 429 };
     const id = crypto.randomUUID(), day = new Date(now).toISOString().slice(0, 10);
@@ -296,7 +315,8 @@ export class Directory extends DurableObject {
   // asked; `fit` says how many would have fitted. The rows arrive as one JSON value because a Durable Object query
   // takes at most 100 bound values, and the room makes one call here instead of one per variant.
   reserveNanoMany(email, { dailyImages, monthlyUsd, estimates, images = 1, kind = null, via = null, provider = null }, now = Date.now()) {
-    const { usedToday, teamSpentUsd } = this.nanoUsage(email, now);
+    const { usedToday, teamSpentUsd } = this.nanoUsage(email, now), paused = this.keyPaused(provider, now);
+    if (paused) return { error: paused.reason, status: 503, paused: true };
     let fit = 0, spent = teamSpentUsd;
     for (const estimateUsd of estimates) {
       // The same words reserveNano would answer with after reserving the calls that fit.

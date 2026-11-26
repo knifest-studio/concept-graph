@@ -94,11 +94,11 @@ test('the allowed list matches whole emails and whole @domains in any case', () 
 
 test('settings come from the Worker environment with safe defaults, and the endpoint override stays on this machine', () => {
   const google = 'https://generativelanguage.googleapis.com';
-  assert.deepEqual(nanoSettings({}), { configured: false, dailyImages: 300, monthlyUsd: 300, endpoint: google });
+  assert.deepEqual(nanoSettings({}), { configured: false, provider: 'google', dailyImages: 300, monthlyUsd: 300, endpoint: google });
   assert.deepEqual(nanoSettings({ GEMINI_API_KEY: 'k', NANO_BANANA_DAILY_IMAGES: '20', NANO_BANANA_MONTHLY_USD: '12.5', NANO_BANANA_ENDPOINT: 'http://127.0.0.1:8788/' }),
-    { configured: true, dailyImages: 20, monthlyUsd: 12.5, endpoint: 'http://127.0.0.1:8788' });
+    { configured: true, provider: 'google', dailyImages: 20, monthlyUsd: 12.5, endpoint: 'http://127.0.0.1:8788' });
   assert.equal(nanoSettings({ GEMINI_API_KEY: '  ' }).configured, false);
-  assert.deepEqual(nanoSettings({ NANO_BANANA_DAILY_IMAGES: 'many', NANO_BANANA_MONTHLY_USD: '-1' }), { configured: false, dailyImages: 300, monthlyUsd: 300, endpoint: google });
+  assert.deepEqual(nanoSettings({ NANO_BANANA_DAILY_IMAGES: 'many', NANO_BANANA_MONTHLY_USD: '-1' }), { configured: false, provider: 'google', dailyImages: 300, monthlyUsd: 300, endpoint: google });
   assert.equal(nanoSettings({ NANO_BANANA_DAILY_IMAGES: 0 }).dailyImages, 0);
   for (const endpoint of ['https://attacker.example', 'http://localhost.attacker.example', 'file:///etc/passwd', 'not a url']) assert.equal(nanoSettings({ NANO_BANANA_ENDPOINT: endpoint }).endpoint, google, endpoint);
   assert.equal(nanoSettings({ NANO_BANANA_ENDPOINT: 'http://localhost:9000' }).endpoint, 'http://localhost:9000');
@@ -186,8 +186,8 @@ test('responses give every final image with its format, and failures become clea
   fails(429, { error: { code: 'quota_exceeded', message: 'Quota' } }, 'busy', /quota is used up/);
   fails(503, { error: { code: 'service_unavailable', message: 'Overloaded' } }, 'busy', /busy/);
   fails(500, null, 'upstream', /failed \(500\)/);
-  fails(401, { error: { code: 'authentication', message: 'API key not valid' } }, 'config', /rejected the site’s Gemini API key/);
-  fails(402, { error: { code: 'payment_required', message: 'Billing' } }, 'config', /billing/);
+  fails(401, { error: { code: 'authentication', message: 'API key not valid' } }, 'key', /rejected the site’s Gemini API key/);
+  fails(402, { error: { code: 'payment_required', message: 'Billing' } }, 'billing', /billing/);
   fails(404, { error: { code: 'model_not_found', message: 'No model' } }, 'config', /not available to the site’s Gemini key/);
   fails(400, { error: { code: 'invalid_request', message: 'Image\n  too large for this model.' } }, 'bad_request', /could not use this request: Image too large for this model\./);
   fails(400, { error: { code: 400, status: 'INVALID_ARGUMENT', message: 'Bad image' } }, 'bad_request', /Bad image/);

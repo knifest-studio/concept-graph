@@ -41,8 +41,8 @@ export const falResultUrl = (value, endpoint = falHost, inline = false) => {
 };
 
 const falError = (status, detail, name = 'upscaler') => {
-  if ([401, 403].includes(status)) return new NanoError('config', 'fal.ai rejected the site’s key. Ask the site owner to check FAL_KEY.');
-  if (status === 402) return new NanoError('config', 'The site’s fal.ai account is out of credit. Ask the site owner to top it up.');
+  if ([401, 403].includes(status)) return new NanoError('key', 'fal.ai rejected the site’s key. Ask the site owner to check FAL_KEY.');
+  if (status === 402) return new NanoError('billing', 'The site’s fal.ai account is out of credit. Ask the site owner to top it up.');
   if (status === 422 || status === 400) return new NanoError('bad_request', `The ${name} could not use this image${detail ? `: ${String(detail).replace(/\s+/g, ' ').slice(0, 200)}` : '.'}`);
   if (status === 429 || status >= 500) return new NanoError('busy', `The ${name} is busy right now. Try again in a minute.`);
   return new NanoError('upstream', `The ${name} failed${status ? ` (${status})` : ''}. Try again.`);
