@@ -1,4 +1,4 @@
-import { nodeSize, captionHeight, textNodeSize, isGptImage, promptRowHeight } from '../graph.mjs';
+import { nodeSize, captionHeight, textNodeSize, promptRowHeight } from '../graph.mjs';
 import { isAnnotation, canAttachStamp, canAttachArrow, arrowPad, arrowPosition, reconcileStampAttachments } from './annotations.mjs';
 import { layerIndex, sameShape } from './layers.mjs';
 import { sectionMinimum, sectionPadding } from './sections.mjs';
@@ -197,7 +197,7 @@ export const foldedShift = (group, byId, aspects) => {
 // An unmeasured prompt grows with its text (13px type, 22px lines, ~44 characters per line in a 310px card).
 // A light card's connection dot. React Flow measures connection points by their `source`/`target` class and reads the
 // side from data-handlepos (without it the links would leave from the bottom and enter from the top) and the name from
-// data-handleid: a link drawn to a named dot, such as GPT Image's main image, vanishes when no dot of that name is found.
+// data-handleid: a link drawn to a named dot vanishes when no dot of that name is found.
 export const lodHandleProps = (type, id) => ({ className: `lod-handle ${type}`, 'data-handlepos': type === 'source' ? 'right' : 'left', ...(id && { 'data-handleid': id }) });
 
 // A prompt not drawn yet: header, text lines, an image prompt's settings row and, when something feeds it, the "Inputs" row,
@@ -217,8 +217,7 @@ export function nodeHandles(node, { width, height }, fromModel = false) {
   if (isAnnotation(node)) return [];
   const border = node.type === 'text' && node.data?.template ? 2 : 1, y = height / 2 - 5, handles = [];
   // An angle saved from a 3D model takes its connection from that model like a generated image does from its prompt.
-  if (node.type === 'text' || node.data?.runId || fromModel) handles.push({ id: null, type: 'target', position: 'left', x: border - 10, y: isGptImage(node) ? height * .68 - 5 : y, width: 10, height: 10 });
-  if (isGptImage(node)) handles.push({ id: 'main', type: 'target', position: 'left', x: border - 10, y: border + 11, width: 10, height: 10 });
+  if (node.type === 'text' || node.data?.runId || fromModel) handles.push({ id: null, type: 'target', position: 'left', x: border - 10, y, width: 10, height: 10 });
   handles.push({ id: null, type: 'source', position: 'right', x: width - border, y, width: 10, height: 10 });
   return handles;
 }
@@ -366,11 +365,10 @@ export function canvasView(nodes, edges, groups, cache = createViewCache(), sect
   };
   const viewEdges = edges.map(edge => {
     const source = collapsed.get(edge.source) || edge.source, target = collapsed.get(edge.target) || edge.target;
-    const prompt = byId.get(edge.target), targetHandle = target === edge.target && isGptImage(prompt) && byId.get(edge.source)?.type === 'image' && prompt.data.mainImage === edge.source ? 'main' : undefined;
     const kind = byId.get(edge.source)?.type === 'image' ? 'image' : 'text', saved = cache.edges.get(edge);
-    if (saved && saved.source === source && saved.target === target && saved.kind === kind && saved.targetHandle === targetHandle) return copied(saved.view);
-    const view = { ...edge, source, target, targetHandle, hidden: source === target, style: edgeStyles[kind] };
-    cache.edges.set(edge, { source, target, kind, targetHandle, view });
+    if (saved && saved.source === source && saved.target === target && saved.kind === kind) return copied(saved.view);
+    const view = { ...edge, source, target, hidden: source === target, style: edgeStyles[kind] };
+    cache.edges.set(edge, { source, target, kind, view });
     return copied(view);
   });
   const sectionZ = sections.length ? sectionLayers(sections, cache) : null;

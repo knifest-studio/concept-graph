@@ -5,7 +5,7 @@ import { connectedSources, nameImageConnections, videoConnectionInputs, videoSou
 // board. Board tools run inside the board's room (BoardRoom.mcp), so every edit reaches the people on the board at once.
 import { alignNodes, captureSections, detachArrows, estimatedSize, moveCaptured, moveGroup, pruneGroups, sectionContents, wrapBounds } from '../src/canvas.mjs';
 import { arrowPalette, boardAuthor, canAttachArrow, canAttachStamp, drawingFromStroke, penPalette, penWidths, reconcileArrows, shapeDefault, shapeKinds, shapePalette, shiftArrow, stamps, stickyPalette, arrowPosition } from '../src/annotations.mjs';
-import { withModelGeneration, withSharedGeneration, aspectRatios, byConnection, captionHeight, describeTask, duplicateNodes, generationCapabilities, generationFields, generators, isGptImage, isModel3d, imageSize, imageSizes, mainImageFor, maxUpscaleImages, maxModel3dImages, model3dTask, modelers, maxVariants, nanoOnlyRatios, reconcileStampGraph, templatePalette, templateSnapshot, upscalers, upscaleTask, validateGraph, imageName, uniqueImageName, uniqueModelName } from '../graph.mjs';
+import { withModelGeneration, withSharedGeneration, aspectRatios, byConnection, captionHeight, describeTask, duplicateNodes, generationCapabilities, generationFields, generators, isModel3d, imageSize, imageSizes, maxUpscaleImages, maxModel3dImages, model3dTask, modelers, maxVariants, nanoOnlyRatios, reconcileStampGraph, templatePalette, templateSnapshot, upscalers, upscaleTask, validateGraph, imageName, uniqueImageName, uniqueModelName } from '../graph.mjs';
 import { boardPages, defaultPages, maxPages, nextPageName, nodePage, pageContent, pageField, pageName, targetPage } from '../src/pages.mjs';
 import { maxSections, nextSectionName, sectionDefault, sectionMinimum, sectionPalette } from '../src/sections.mjs';
 import { maxLayer, nextLayer } from '../src/layers.mjs';
@@ -382,7 +382,6 @@ define('update_node', 'Edit, move, restack or fold a node. For 3D and video prom
     }
     for (const key of Object.keys(generationArgs)) only(key, ['text']);
     setGeneration(item.data, args);
-    if (args.generator !== undefined) { const main = mainImageFor(graph.nodes, graph.edges, item); if (main) item.data.mainImage = main; }
     if (only('caption', ['image'])) { if (args.caption) item.data.caption = args.caption; else delete item.data.caption; }
     if (only('label', ['image'])) item.data.label = args.label;
     if (only('color', ['sticky', 'shape', 'arrow', 'drawing'])) item.data.color = args.color;
@@ -429,15 +428,13 @@ define('duplicate_nodes', 'Copy nodes from one page with their connections betwe
   graph.nodes.push(...copies.nodes.map(copy => ({ ...copy, z: z++ }))); graph.edges.push(...copies.edges);
   return { nodeIds: Object.fromEntries(newIds), edgeIds: copies.edges.map(edge => edge.id) };
 } });
-define('connect_nodes', 'Connect a prompt or image into a prompt, or a video into a Video prompt, on the same page, so the target uses it when it generates. A prompt numbers its images 1, 2, 3… in the order they were connected, so its text can say “image 2”. Loops are refused.', { source: itemId, target: itemId, main: boolean('For a GPT Image prompt: this image is the one it edits; sent first') }, ['source', 'target'], { run: ctx => {
+define('connect_nodes', 'Connect a prompt or image into a prompt, or a video into a Video prompt, on the same page, so the target uses it when it generates. A prompt numbers its images 1, 2, 3… in the order they were connected, so its text can say “image 2”. Loops are refused.', { source: itemId, target: itemId, main: boolean('Ignored. Prompts no longer have a Main image port: GPT Image edits the masked image, or the one its text names first') }, ['source', 'target'], { run: ctx => {
   const { args, graph } = ctx, found = ensure(graph.nodes, [args.source, args.target], 'Node');
   targetPage(graph, undefined, [args.source, args.target]);
   if ((!['text', 'image'].includes(found.get(args.source).type) && !(found.get(args.source).type === 'video' && isVideo(found.get(args.target)))) || found.get(args.target).type !== 'text') fail('Connect a prompt or image into a prompt; video sources need a Video prompt.');
-  const target = found.get(args.target), existing = graph.edges.find(edge => edge.source === args.source && edge.target === args.target);
-  if (args.main && (!isGptImage(target) || found.get(args.source).type !== 'image')) fail('The main image must be an image connected to a GPT Image prompt.');
+  const existing = graph.edges.find(edge => edge.source === args.source && edge.target === args.target);
+  // Agents connected before Nov 27 2026 may still send `main` to pick a Main image; it changes nothing now.
   if (existing && args.main === undefined) fail('That connection already exists.');
-  if (args.main) target.data.mainImage = args.source;
-  else if (args.main === false && target.data.mainImage === args.source) delete target.data.mainImage;
   if (existing) return { edgeId: existing.id };
   const edgeId = id();
   graph.edges.push({ id: edgeId, source: args.source, target: args.target });

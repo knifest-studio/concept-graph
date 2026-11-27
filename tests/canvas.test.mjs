@@ -2,21 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cleanEdges } from '../src/history.mjs';
 
-test('main-image handles and edge routing stay display-only and refresh cached edges when the choice changes', () => {
+test('a GPT Image prompt has one input dot like any prompt, and an image once wired to its Main image port draws to it', () => {
+  // Until Nov 27 2026 such a prompt had a second dot, Main image; boards still store which image was wired there.
   const prompt = { id: 'p', type: 'text', position: { x: 0, y: 0 }, data: { text: 'Edit', generator: 'gpt-image', mainImage: 'i' } };
   const image = { id: 'i', type: 'image', position: { x: 400, y: 0 }, data: {} }, edge = { id: 'ip', source: 'i', target: 'p' }, cache = createViewCache();
-  let nodes = [prompt, image], view = canvasView(nodes, [edge], [], cache);
-  assert.equal(view.edges[0].targetHandle, 'main'); assert.deepEqual(cleanEdges(view.edges), [edge]); assert.equal(edge.targetHandle, undefined);
+  let view = canvasView([prompt, image], [edge], [], cache);
+  assert.equal(view.edges[0].targetHandle, undefined); assert.deepEqual(cleanEdges(view.edges), [edge]);
   for (const collapsed of [false, true]) {
-    const handles = nodeHandles({ ...prompt, data: { ...prompt.data, collapsed } }, { width: 72, height: 72 });
-    assert.deepEqual(handles.filter(handle => handle.type === 'target').map(handle => handle.id), [null, 'main']);
-    assert.ok(handles[0].y - handles[1].y > 20);
+    const gpt = nodeHandles({ ...prompt, data: { ...prompt.data, collapsed } }, { width: 72, height: 72 });
+    assert.deepEqual(gpt.filter(handle => handle.type === 'target').map(handle => handle.id), [null]);
+    assert.deepEqual(gpt, nodeHandles({ ...prompt, data: { text: 'Edit', generator: 'nano-banana', collapsed } }, { width: 72, height: 72 }));
   }
-  nodes = [{ ...prompt, data: { ...prompt.data, mainImage: 'missing' } }, image];
-  assert.equal(canvasView(nodes, [edge], [], cache).edges[0].targetHandle, undefined);
-  nodes = [{ ...prompt, data: { ...prompt.data, generator: 'nano-banana' } }, image];
-  view = canvasView(nodes, [edge], [], cache);
-  assert.equal(view.edges[0].targetHandle, undefined); assert.equal(view.nodes[0].handles.filter(handle => handle.type === 'target').length, 1);
   view = canvasView([prompt, image], [edge], [{ id: 'g', name: 'Folded', nodeIds: ['p'], collapsed: true }], cache);
   assert.equal(view.edges[0].target, 'g'); assert.equal(view.edges[0].targetHandle, undefined);
 });

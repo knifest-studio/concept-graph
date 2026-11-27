@@ -13,34 +13,30 @@ import { checkArgs, listedTools, revisionOf, runBoardTool, toolByName } from '..
 import { editCubeGlb } from './fixtures/cube-glb.mjs';
 import { png as embeddedPng } from '../scripts/fbx-sample.mjs';
 
-test('connect_nodes can promote an existing image to main without duplicating edges and exposes it in get_board', () => {
+test('connect_nodes accepts and ignores main from agents connected before the Main image port was removed', () => {
   const image = id => ({ id, type: 'image', position: { x: 0, y: 0 }, data: { asset: '12345678-1234-1234-1234-123456789abc.png' } });
   const prompt = { id: 'p', type: 'text', position: { x: 0, y: 0 }, data: { text: 'Edit', generator: 'gpt-image' } };
   const graph = { nodes: [prompt, image('i'), image('other')], edges: [{ id: 'ip', source: 'i', target: 'p' }], groups: [], runs: [] }, ctx = { graph, templates: [], revision: 'test' };
-  const connect = (graph, source, main = true) => runBoardTool(toolByName.get('connect_nodes'), { ...ctx, graph, args: { source, target: 'p', main } });
-  const first = connect(graph, 'i');
-  assert.deepEqual(first.graph.edges, graph.edges); assert.equal(first.result.edgeId, 'ip'); assert.equal(prompt.data.mainImage, undefined);
-  assert.equal(runBoardTool(toolByName.get('get_board'), { ...ctx, graph: first.graph, args: {} }).result.nodes[0].data.mainImage, 'i');
-  const second = connect(first.graph, 'other');
-  assert.equal(second.graph.edges.length, 2); assert.equal(second.graph.nodes[0].data.mainImage, 'other');
+  const connect = (graph, source, main) => runBoardTool(toolByName.get('connect_nodes'), { ...ctx, graph, args: { source, target: 'p', ...(main === undefined ? {} : { main }) } });
+  const first = connect(graph, 'i', true);
+  assert.deepEqual(first.graph.edges, graph.edges); assert.equal(first.result.edgeId, 'ip'); assert.equal(first.graph.nodes[0].data.mainImage, undefined);
+  const second = connect(first.graph, 'other', true);
+  assert.equal(second.graph.edges.length, 2); assert.equal(second.graph.nodes[0].data.mainImage, undefined);
   assert.ok(second.graph.edges.every(edge => Object.keys(edge).sort().join() === 'id,source,target'));
-  const cleared = connect(second.graph, 'other', false).graph;
-  assert.equal(cleared.nodes[0].data.mainImage, undefined); assert.equal(cleared.edges.length, 2);
-  assert.throws(() => connect(graph, 'p'), /main image must be an image/);
-  for (const generator of ['nano-banana', undefined]) {
-    const other = structuredClone(graph); other.nodes[0].data.generator = generator;
-    assert.throws(() => connect(other, 'i'), /GPT Image prompt/);
-  }
-  assert.throws(() => runBoardTool(toolByName.get('connect_nodes'), { ...ctx, args: { source: 'i', target: 'p' } }), /already exists/);
+  assert.throws(() => connect(graph, 'i'), /already exists/);
+  // A choice made through the old port stays on the prompt; get_board still shows it.
+  const old = structuredClone(graph); old.nodes[0].data.mainImage = 'i';
+  const kept = connect(old, 'other', false).graph;
+  assert.equal(kept.nodes[0].data.mainImage, 'i'); assert.equal(runBoardTool(toolByName.get('get_board'), { ...ctx, graph: kept, args: {} }).result.nodes[0].data.mainImage, 'i');
   const cycle = structuredClone(graph); cycle.edges = [{ id: 'pi', source: 'p', target: 'i' }];
-  assert.throws(() => connect(cycle, 'i'), /loop/); assert.equal(cycle.nodes[0].data.mainImage, undefined);
+  assert.throws(() => connect(cycle, 'i', true), /loop/);
 });
 
-test('update_node switching a prompt to GPT Image makes its first connected image main', () => {
+test('update_node switching a prompt to GPT Image leaves its connections as they are', () => {
   const image = id => ({ id, type: 'image', position: { x: 0, y: 0 }, data: { asset: '12345678-1234-1234-1234-123456789abc.png' } });
   const graph = { nodes: [{ id: 'p', type: 'text', position: { x: 0, y: 0 }, data: { text: 'Edit', generator: 'nano-banana' } }, image('a'), image('b')], edges: [{ id: 'bp', source: 'b', target: 'p' }, { id: 'ap', source: 'a', target: 'p' }], groups: [], runs: [] };
   const switched = runBoardTool(toolByName.get('update_node'), { graph, templates: [], revision: 'test', args: { nodeId: 'p', generator: 'gpt-image' } }).graph.nodes[0];
-  assert.equal(switched.data.generator, 'gpt-image'); assert.equal(switched.data.mainImage, 'b');
+  assert.equal(switched.data.generator, 'gpt-image'); assert.equal(switched.data.mainImage, undefined);
 });
 
 test('get_board and update_node preserve image edits and validate malformed masks through the shared graph validator', () => {

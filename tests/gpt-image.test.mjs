@@ -44,7 +44,7 @@ const gate = () => { let open; const promise = new Promise(resolve => { open = r
 const maskId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.png', baseId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.png', markedId = 'cccccccc-cccc-cccc-cccc-cccccccccccc.png';
 const imageMask = source => ({ asset: maskId, marked: markedId, base: baseId, source });
 
-test('a connected main image overrides names, ignores stale choices and refuses a mask on a reference', () => {
+test('an image still wired to an old Main image port leads unless a mask is on another image; stale choices are ignored', () => {
   const graph = boardGraph({ text: 'Edit Style', mainImage: 'i' });
   graph.nodes.push({ id: 'style', type: 'image', position: { x: 0, y: 0 }, data: { asset: markedId, caption: 'Style' } });
   graph.edges.unshift({ id: 'sp', source: 'style', target: 'p' });
@@ -58,7 +58,10 @@ test('a connected main image overrides names, ignores stale choices and refuses 
   assert.equal(gptImagePrompt(graph, 'p').images[0].asset, baseId);
   delete graph.nodes[1].data.mask;
   graph.nodes[2].data.mask = imageMask(markedId);
-  assert.throws(() => gptImagePrompt(graph, 'p'), /The mask is on “Style”, but the main image is “Front view”/);
+  // The port is gone, so nobody could move it to the masked image: the mask decides what is edited.
+  const masked = gptImagePrompt(graph, 'p');
+  assert.deepEqual(masked.images.map(image => [image.nodeId, image.asset]), [['style', baseId], ['i', reference]]);
+  assert.doesNotMatch(masked.prompt, /The other attachments are references/); assert.match(masked.prompt, /Edit only the masked area of #1 “Style”, sent as attachment 1/);
   graph.nodes[0].data.mainImage = 'style';
   assert.equal(gptImagePrompt(graph, 'p').images[0].nodeId, 'style');
   delete graph.nodes[2].data.mask;
@@ -76,7 +79,7 @@ test('a connected main image overrides names, ignores stale choices and refuses 
   assert.doesNotMatch(gptImagePrompt(template, 'p').prompt, /The other attachments are references/);
 });
 
-runtimeTest('the room syncs a main-image choice and sends its bytes and shape first, before earlier references', async t => {
+runtimeTest('the room still sends an image wired to the old Main image port first, with its bytes and shape', async t => {
   const app = setup(t, {}, { text: 'Edit Style', mainImage: 'i' }), calls = fake(t), before = readCloudGraph(app.room.document), next = structuredClone(before);
   next.nodes.push({ id: 'style', type: 'image', position: { x: 0, y: 0 }, data: { asset: markedId, caption: 'Style' } });
   next.edges.unshift({ id: 'sp', source: 'style', target: 'p' });
