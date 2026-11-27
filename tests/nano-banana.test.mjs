@@ -4,7 +4,7 @@ import * as nodeModule from 'node:module';
 import * as Y from 'yjs';
 import { signSession, userColor } from '../cloud/auth.mjs';
 import { readFile } from 'node:fs/promises';
-import { defaultDailyImages, defaultMonthlyUsd, NanoError, nanoAllowed, nanoCost, nanoEstimate, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, readImageResponse, staleSettings, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from '../cloud/nano-banana.mjs';
+import { defaultDailyImages, defaultMonthlyUsd, NanoError, nanoAllowed, nanoCost, nanoEstimate, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, personalStatus, readImageResponse, staleSettings, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from '../cloud/nano-banana.mjs';
 import { gptImageResult } from '../cloud/gpt-image.mjs';
 import { answerMemoryFactor, callMemoryBytes, expectedOutputBytes, MemoryBudget, queueWaitTimeout, roomBusy, roomMemoryBudget } from '../cloud/room-memory.mjs';
 import { setLanguage, t as translate } from '../src/i18n.mjs';
@@ -94,19 +94,27 @@ test('the allowed list matches whole emails and whole @domains in any case', () 
 
 test('settings come from the Worker environment with safe defaults, and the endpoint override stays on this machine', () => {
   const google = 'https://generativelanguage.googleapis.com';
-  assert.deepEqual(nanoSettings({}), { configured: false, provider: 'google', dailyImages: 300, monthlyUsd: 300, endpoint: google });
+  assert.deepEqual(nanoSettings({}), { configured: false, provider: 'google', dailyImages: 300, monthlyUsd: 600, endpoint: google });
   assert.deepEqual(nanoSettings({ GEMINI_API_KEY: 'k', NANO_BANANA_DAILY_IMAGES: '20', NANO_BANANA_MONTHLY_USD: '12.5', NANO_BANANA_ENDPOINT: 'http://127.0.0.1:8788/' }),
     { configured: true, provider: 'google', dailyImages: 20, monthlyUsd: 12.5, endpoint: 'http://127.0.0.1:8788' });
   assert.equal(nanoSettings({ GEMINI_API_KEY: '  ' }).configured, false);
-  assert.deepEqual(nanoSettings({ NANO_BANANA_DAILY_IMAGES: 'many', NANO_BANANA_MONTHLY_USD: '-1' }), { configured: false, provider: 'google', dailyImages: 300, monthlyUsd: 300, endpoint: google });
+  assert.deepEqual(nanoSettings({ NANO_BANANA_DAILY_IMAGES: 'many', NANO_BANANA_MONTHLY_USD: '-1' }), { configured: false, provider: 'google', dailyImages: 300, monthlyUsd: 600, endpoint: google });
   assert.equal(nanoSettings({ NANO_BANANA_DAILY_IMAGES: 0 }).dailyImages, 0);
   for (const endpoint of ['https://attacker.example', 'http://localhost.attacker.example', 'file:///etc/passwd', 'not a url']) assert.equal(nanoSettings({ NANO_BANANA_ENDPOINT: endpoint }).endpoint, google, endpoint);
   assert.equal(nanoSettings({ NANO_BANANA_ENDPOINT: 'http://localhost:9000' }).endpoint, 'http://localhost:9000');
 });
 
-test('the deployed limits are 300 images per person a day and $300 a team month, the same as the code falls back to', async () => {
+test('only site admins get the team budget and spend; others learn only that it is used up', () => {
+  const status = { configured: true, allowed: true, dailyImages: 300, usedToday: 4, monthlyUsd: 600, teamSpentUsd: 251.54 };
+  assert.deepEqual(personalStatus(status, 'owner'), status); assert.deepEqual(personalStatus(status, 'admin'), status);
+  assert.deepEqual(personalStatus(status, null), { configured: true, allowed: true, dailyImages: 300, usedToday: 4 });
+  assert.deepEqual(personalStatus({ ...status, teamSpentUsd: 600 }, null), { configured: true, allowed: true, dailyImages: 300, usedToday: 4, budgetUsedUp: true });
+  assert.deepEqual(personalStatus({ configured: true, allowed: false }, null), { configured: true, allowed: false });
+});
+
+test('the deployed limits are 300 images per person a day and $600 a team month, the same as the code falls back to', async () => {
   const { vars } = JSON.parse(await readFile(new URL('../cloud/wrangler.jsonc', import.meta.url), 'utf8'));
-  assert.deepEqual([defaultDailyImages, defaultMonthlyUsd], [300, 300]);
+  assert.deepEqual([defaultDailyImages, defaultMonthlyUsd], [300, 600]);
   const deployed = nanoSettings(vars), fallback = nanoSettings({});
   assert.deepEqual([deployed.dailyImages, deployed.monthlyUsd], [fallback.dailyImages, fallback.monthlyUsd]);
 });
@@ -307,8 +315,8 @@ test('Nano Banana prompts start and cancel through the board API, never through 
   doc.getMap('nodes').get('p').get('data').set('text', 'Edited just now');
   await generation.startNano('p');
   assert.equal(calls[0][0], '/api/boards/board/nano'); assert.equal(calls[0][1].method, 'POST');
-  // settings: 1 tells the room this page shows generation settings.
-  assert.deepEqual(JSON.parse(calls[0][1].body), { nodeId: 'p', generator: 'nano-banana', client: doc.clientID, clock: Y.getState(doc.store, doc.clientID), settings: 1 });
+  // settings: 2 tells the room this page shows each generator's own generation settings.
+  assert.deepEqual(JSON.parse(calls[0][1].body), { nodeId: 'p', generator: 'nano-banana', client: doc.clientID, clock: Y.getState(doc.store, doc.clientID), settings: 2 });
   assert.deepEqual(started, ['nano-run']);
   doc.getMap('runs').set('nano-run', { id: 'nano-run', nodeId: 'p', status: 'queued', provider: 'nano-banana', model: 'gemini-nano-banana-2.1', by: user, startedAt: '2026-11-04T10:00:00.000Z' });
   await generation.startNano('p');
@@ -409,7 +417,8 @@ runtimeTest('Nano Banana routes check sign-in, origin, board, setup, the allowed
   const lead = await cookie('lead@studio.example'), outsider = await cookie('guest@gmail.example', 'Guest'), path = `/api/boards/${board.id}/nano`;
   assert.equal((await request('/api/nano')).status, 401);
   assert.equal((await request(path, { method: 'POST', data: { nodeId: 'p' } })).status, 401);
-  assert.deepEqual(await (await request('/api/nano', { cookie: lead })).json(), { configured: true, allowed: true, dailyImages: 1, usedToday: 0, monthlyUsd: 100, teamSpentUsd: 0, gptImage: { configured: false, allowed: true }, fal: false, model3d: { configured: false, allowed: false, tripo: false }, video: { configured: false, allowed: false } });
+  // A teammate sees their own day only; the team's budget and spend are for site admins.
+  assert.deepEqual(await (await request('/api/nano', { cookie: lead })).json(), { configured: true, allowed: true, dailyImages: 1, usedToday: 0, gptImage: { configured: false, allowed: true }, fal: false, model3d: { configured: false, allowed: false, tripo: false }, video: { configured: false, allowed: false } });
   assert.deepEqual(await (await request('/api/nano', { cookie: outsider })).json(), { configured: true, allowed: false, gptImage: { configured: false, allowed: false }, fal: false, model3d: { configured: false, allowed: false, tripo: false }, video: { configured: false, allowed: false }, admins: [], requested: false });
   assert.equal((await request('/api/nano', { method: 'POST', cookie: lead })).status, 405);
   assert.equal((await request(path, { cookie: lead })).status, 405);
@@ -432,6 +441,8 @@ runtimeTest('Nano Banana routes check sign-in, origin, board, setup, the allowed
   env.NANO_BANANA_MONTHLY_USD = '0.05';
   const budget = await request(path, { method: 'POST', cookie: await cookie('solo@mail.example', 'Solo'), data: { nodeId: 'p' } });
   assert.equal(budget.status, 429); assert.deepEqual(await budget.json(), { error: 'Team budget for this month is used up.' });
+  const used = await (await request('/api/nano', { cookie: await cookie('solo@mail.example', 'Solo') })).json();
+  assert.equal(used.budgetUsedUp, true); assert.equal('monthlyUsd' in used || 'teamSpentUsd' in used, false);
   delete env.GEMINI_API_KEY;
   assert.equal((await request(path, { method: 'POST', cookie: lead, data: { nodeId: 'p' } })).status, 503);
   assert.deepEqual(await (await request('/api/nano', { cookie: lead })).json(), { configured: false, allowed: true, gptImage: { configured: false, allowed: true }, fal: false, model3d: { configured: false, allowed: false, tripo: false }, video: { configured: false, allowed: false } });

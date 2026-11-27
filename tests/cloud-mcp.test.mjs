@@ -490,7 +490,8 @@ runtimeTest('UI and MCP enforce separate 3D access and whoami reports it indepen
   const started = await lead.tool('start_run', { boardId, nodeId }); assert.ok(started.runId); await settle();
   assert.equal(rooms.get(boardId).document.getMap('runs').get(started.runId).status, 'completed');
   assert.equal((await start()).status, 202); await settle(); assert.equal(submissions, 2);
-  const usage = (await lead.tool('whoami')).model3d; assert.equal(usage.usedToday, 2); assert.equal(usage.teamSpentUsd, .60);
+  const usage = (await lead.tool('whoami')).model3d; assert.equal(usage.usedToday, 2); assert.equal(usage.teamSpentUsd, undefined); assert.equal(usage.monthlyUsd, undefined);
+  assert.equal(directory.nanoUsage('lead@studio.example').teamSpentUsd, .60);
   directory.changeTeamAccess('owner@studio.example', { model3d: { email: 'lead@studio.example', allowed: false } });
   assert.equal((await lead.tool('whoami')).model3d.allowed, false); assert.equal((await start()).status, 403);
 });

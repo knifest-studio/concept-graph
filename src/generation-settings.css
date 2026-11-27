@@ -13,6 +13,15 @@
 .gen-settings-popover header{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px}
 .gen-settings-popover header strong{font-size:12px;font-weight:650}
 .gen-settings-popover header span{color:var(--muted);font-size:10px;white-space:nowrap}
+/* One tab per generator the prompt can run; the chosen one takes that generator's colour, like its chosen values below. */
+.gen-settings-tabs{display:flex;gap:2px;margin:0 0 6px;padding:2px;border-radius:7px;background:var(--bg)}
+.gen-settings-tabs button{flex:1 1 0;min-width:0;height:24px;padding:0 6px;border-radius:5px;color:var(--muted);font-size:11px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gen-settings-tabs button:hover{color:var(--text)}
+.gen-settings-tabs button:focus-visible{outline:2px solid var(--blue);outline-offset:-1px}
+.gen-settings-tabs button[aria-selected=true]{background:#fbefc6;color:#6b4800}
+.gen-settings-tabs button.gpt[aria-selected=true]{background:color-mix(in srgb,var(--teal) 16%,var(--card));color:color-mix(in srgb,var(--teal) 75%,var(--text))}
+:root[data-theme=dark] .gen-settings-tabs button[aria-selected=true]{background:#4a4128;color:#f3e3b0}
+:root[data-theme=dark] .gen-settings-tabs button.gpt[aria-selected=true]{background:color-mix(in srgb,var(--teal) 24%,var(--card));color:#d8f3ee}
 /* A label column and the choices beside it, the choices wrapping onto further lines. */
 .gen-settings-row{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:center;gap:8px;padding:4px 0}
 .gen-settings-label{color:var(--muted)}

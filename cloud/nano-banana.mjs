@@ -69,7 +69,7 @@ export const localEndpoint = value => {
 };
 
 // Production sets the same numbers in wrangler.jsonc; these apply when a variable is missing or unreadable.
-export const defaultDailyImages = 300, defaultMonthlyUsd = 300;
+export const defaultDailyImages = 300, defaultMonthlyUsd = 600;
 export function nanoSettings(env) {
   return {
     configured: typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim() !== '', provider: 'google',
@@ -170,6 +170,14 @@ export async function nanoStatus(user, env, directory, settings = nanoSettings(e
   if (!settings.configured || !allowed) return { configured: settings.configured, allowed };
   const { usedToday, teamSpentUsd, paused } = await directory.nanoUsage(user.email), pause = paused?.[settings.provider];
   return { configured: true, allowed: true, dailyImages: settings.dailyImages, usedToday, monthlyUsd: settings.monthlyUsd, teamSpentUsd: Math.round(teamSpentUsd * 100) / 100, ...(pause ? { paused: pause } : {}) };
+}
+
+// The team's monthly budget and spend are for site admins. Everyone else sees only their own daily images, and that the
+// month's budget is used up when it is, so a disabled Generate still says why.
+export function personalStatus(status, siteRole) {
+  if (siteRole || !status || typeof status !== 'object' || !('monthlyUsd' in status)) return status;
+  const { monthlyUsd, teamSpentUsd, ...own } = status;
+  return teamSpentUsd >= monthlyUsd ? { ...own, budgetUsedUp: true } : own;
 }
 
 export function base64(bytes) {

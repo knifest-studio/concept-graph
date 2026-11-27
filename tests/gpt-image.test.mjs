@@ -141,7 +141,7 @@ runtimeTest('stale and multiple masks fail before quota reservation or a paid re
 });
 
 test('settings use the company key, the existing limits and only a loopback endpoint override', () => {
-  assert.deepEqual(gptImageSettings({}), { configured: false, provider: 'openai', dailyImages: 300, monthlyUsd: 300, endpoint: 'https://api.openai.com' });
+  assert.deepEqual(gptImageSettings({}), { configured: false, provider: 'openai', dailyImages: 300, monthlyUsd: 600, endpoint: 'https://api.openai.com' });
   assert.deepEqual(gptImageSettings({ OPENAI_API_KEY: 'key', NANO_BANANA_DAILY_IMAGES: '2', NANO_BANANA_MONTHLY_USD: '1.25', GPT_IMAGE_ENDPOINT: 'http://127.0.0.1:8789/path' }),
     { configured: true, provider: 'openai', dailyImages: 2, monthlyUsd: 1.25, endpoint: 'http://127.0.0.1:8789' });
   assert.equal(gptImageSettings({ OPENAI_API_KEY: '  ', GEMINI_API_KEY: 'key' }).configured, false);
@@ -245,6 +245,10 @@ test('changed JSX compiles and the real buttons render independent models, limit
   const markup = renderToStaticMarkup(React.createElement(module.exports.GeneratorButtons, props));
   assert.match(markup, />Codex<\/span>/); assert.match(markup, />Nano Banana<\/span>/); assert.match(markup, /aria-label="Generate with GPT Image"[^>]*disabled=""/);
   assert.match(markup, /Daily limit reached/);
+  // A teammate gets no team figures, only that the month's budget is used up.
+  const member = nanoState({ configured: true, allowed: true, dailyImages: 100, usedToday: 2, budgetUsedUp: true });
+  assert.deepEqual([member.ready, member.budget, member.note], [false, '', 'Team budget for this month is used up']);
+  assert.equal(nanoState({ configured: true, allowed: true, dailyImages: 100, usedToday: 2 }).budget, '');
   const describe = { ...props, describe: true, ...promptGenerators({ cloud: true, describe: true, known: true, codexReady: true, nano: ready, gpt: spent }) };
   const described = renderToStaticMarkup(React.createElement(module.exports.GeneratorButtons, describe));
   assert.match(described, /aria-label="Describe with GPT"/); assert.match(described, />Gemini<\/span>/);
@@ -324,7 +328,7 @@ function fake(t, respond = () => Response.json(answer())) {
 runtimeTest('Worker and room enforce setup, shared Team access, origin and board edit access without calling OpenAI', async t => {
   const app = setup(t), calls = fake(t), path = `/api/boards/${app.board.id}/nano`;
   const status = await (await app.request('/api/nano')).json();
-  assert.deepEqual(status.gptImage, { configured: true, allowed: true, dailyImages: 100, usedToday: 0, monthlyUsd: 100, teamSpentUsd: 0 });
+  assert.deepEqual(status.gptImage, { configured: true, allowed: true, dailyImages: 100, usedToday: 0 });
   assert.equal((await app.request(path, { method: 'POST', email: null, data: { nodeId: 'p' } })).status, 401);
   assert.equal((await app.request(path, { method: 'POST', data: { nodeId: 'p' }, headers: { Origin: 'https://evil.example' } })).status, 403);
   assert.equal((await app.request(path, { method: 'POST', email: 'outsider@example.com', data: { nodeId: 'p' } })).status, 403);
@@ -615,6 +619,15 @@ runtimeTest('the room sends GPT Image the chosen size, quality and background, a
   assert.equal(calls[1].body.size, `${width}x${height}`); assert.ok(calls[1].body.mask);
   run = readCloudGraph(app.room.document).runs.find(item => item.id !== run.id);
   assert.deepEqual(run.settings.applied, { imageSize: '2K', gptQuality: 'high', background: 'transparent' });
+});
+
+runtimeTest('GPT Image runs its own settings, not Nano Banana’s, and a page that shows only shared settings reloads first', async t => {
+  const app = setup(t, {}, { generator: 'nano-banana', nanoAspectRatio: '8:1', nanoImageSize: '4K', nanoThinking: 'high', gptAspectRatio: '3:4', gptQuality: 'low' }), calls = fake(t), path = `/api/boards/${app.board.id}/nano`;
+  const stale = await app.request(path, { method: 'POST', data: { nodeId: 'p', generator: 'gpt-image', settings: 1 } });
+  assert.equal(stale.status, 409); assert.equal(calls.length, 0);
+  assert.equal((await app.request(path, { method: 'POST', data: { nodeId: 'p', generator: 'gpt-image', settings: 2 } })).status, 202); await app.settle();
+  assert.deepEqual([calls[0].body.size, calls[0].body.quality], [`${gptImagePixels(4 / 3).width}x${gptImagePixels(4 / 3).height}`, 'low']);
+  assert.deepEqual(readCloudGraph(app.room.document).runs[0].settings, { requested: { aspectRatio: '3:4', gptQuality: 'low' }, applied: { aspectRatio: '3:4', gptQuality: 'low' } });
 });
 
 runtimeTest('large GPT Image variants go one (4K) or two (2K) at a time, so a room never holds four large answers at once', async t => {

@@ -60,8 +60,9 @@ export const gptImageModel = 'gpt-image-2.5-flare';
 
 // Generation settings on an image prompt. Each is its own optional top-level data field, so teammates changing different
 // settings both keep their change (cloud nodes store every data field as one Yjs value), and an absent field is the
-// generator's own default, exactly as prompts generated before settings existed. Switching generator keeps every value;
-// one the new generator cannot use stays stored, is shown dimmed and is never sent.
+// generator's own default, exactly as prompts generated before settings existed. Each generator has its own fields
+// (modelGenerationFields); the shared aspectRatio, imageSize and background below are the older form, which every
+// generator still reads where it has no choice of its own, and which MCP agents set for all of them at once.
 // Shapes as width:height. Nano Banana 2.1 draws all of them (https://aistudio.google.com/docs/image-generation, read
 // 2026-11-16); GPT Image keeps to 1:3–3:1 (https://developers.openai.com/api/reference/resources/images).
 export const aspectRatios = Object.freeze(['1:1', '3:4', '4:3', '9:16', '16:9', '2:3', '3:2', '4:5', '5:4', '21:9', '1:4', '4:1', '1:8', '8:1']);
@@ -89,8 +90,9 @@ export const takesGenerationSettings = node => node?.type === 'text' && node.dat
 export const requestedGeneration = data => Object.fromEntries(Object.entries(generationFields).filter(([key, values]) => values.includes(data?.[key])).map(([key]) => [key, data[key]]));
 // A prompt started from a generated image asks for what made that image, and one started from a prompt for what that
 // prompt asks for. Nov 26 2026: in a week one person set 2K and Thorough again by hand on 155 prompts dragged from results.
+// A run records only its own generator's settings, so a prompt made from its image asks every generator for them.
 export function inheritedGeneration(source, runs = []) {
-  if (source?.type === 'text') return takesGenerationSettings(source) ? requestedGeneration(source.data) : {};
+  if (source?.type === 'text') return takesGenerationSettings(source) ? storedGeneration(source.data) : {};
   if (source?.type !== 'image' || !source.data?.runId) return {};
   return requestedGeneration(runs.find(run => run.id === source.data.runId)?.settings?.requested);
 }
@@ -118,6 +120,64 @@ export const generationReasons = Object.freeze({
 });
 const unsupportedReasons = { aspectRatio: generationReasons.nanoOnly, imageSize: generationReasons.codexSize, nanoThinking: generationReasons.thinking, gptQuality: generationReasons.quality, background: generationReasons.nanoBackground };
 
+// Each generator's own field for each setting it uses, so Nano Banana and GPT Image can differ in shape, size and the
+// rest. Nov 27 2026: people asked to set every model from one prompt's settings, not only the one used last. Thinking
+// and quality were always one generator's own. Fields hold only values their generator can use.
+export const modelGenerationFields = Object.freeze({
+  [generators.nanoBanana]: Object.freeze({ aspectRatio: 'nanoAspectRatio', imageSize: 'nanoImageSize', nanoThinking: 'nanoThinking' }),
+  [generators.gptImage]: Object.freeze({ aspectRatio: 'gptAspectRatio', imageSize: 'gptImageSize', gptQuality: 'gptQuality', background: 'gptBackground' }),
+  [codexGenerator]: Object.freeze({ aspectRatio: 'codexAspectRatio', background: 'codexBackground' }),
+});
+export const sharedGenerationKeys = Object.freeze(['aspectRatio', 'imageSize', 'background']);
+const ownFields = generator => modelGenerationFields[generator] || modelGenerationFields[codexGenerator];
+// Every stored field with its values, and the setting each one is (its validation error is that setting's).
+export const storedGenerationFields = Object.freeze({ ...generationFields, ...Object.fromEntries(Object.entries(modelGenerationFields).flatMap(([generator, fields]) =>
+  Object.entries(fields).filter(([key, field]) => key !== field).map(([key, field]) => [field, generationCapabilities[generator][key]]))) });
+const settingOf = Object.freeze({ ...Object.fromEntries(Object.keys(generationFields).map(key => [key, key])), ...Object.fromEntries(Object.values(modelGenerationFields).flatMap(fields => Object.entries(fields).map(([key, field]) => [field, key]))) });
+export const storedGeneration = data => Object.fromEntries(Object.entries(storedGenerationFields).filter(([field, values]) => values.includes(data?.[field])).map(([field]) => [field, data[field]]));
+// One generator's settings, by setting: its own choice, else the older shared one. A shared value it cannot use is kept
+// (shown dimmed, never sent); another generator's own choices are not its business.
+export function generationFor(data, generator) {
+  const own = ownFields(generator), result = {};
+  for (const [key, values] of Object.entries(generationFields)) {
+    const value = own[key] && values.includes(data?.[own[key]]) ? data[own[key]] : sharedGenerationKeys.includes(key) && values.includes(data?.[key]) ? data[key] : undefined;
+    if (value !== undefined) result[key] = value;
+  }
+  return result;
+}
+/**
+ * A prompt's data after a choice made for one generator, `change` being settings and their values (undefined: the
+ * default). Older shared values first become each generator's own, where it can use them, so the choice changes nothing
+ * the others use. A value the generator cannot use clears its choice.
+ */
+export function withModelGeneration(data, generator, change) {
+  const next = { ...data };
+  for (const key of sharedGenerationKeys) {
+    if (next[key] === undefined) continue;
+    const value = next[key];
+    delete next[key];
+    for (const [model, fields] of Object.entries(modelGenerationFields)) if (fields[key] && next[fields[key]] === undefined && generationCapabilities[model][key].includes(value)) next[fields[key]] = value;
+  }
+  const own = ownFields(generator);
+  for (const [key, value] of Object.entries(change)) {
+    if (!own[key]) continue;
+    if (storedGenerationFields[own[key]].includes(value)) next[own[key]] = value; else delete next[own[key]];
+  }
+  return next;
+}
+// What MCP agents set: one value for every generator, as before generators had their own; their own choices of it go.
+export function withSharedGeneration(data, change) {
+  const next = { ...data };
+  for (const [key, value] of Object.entries(change)) {
+    if (!Object.hasOwn(generationFields, key)) continue;
+    if (sharedGenerationKeys.includes(key)) for (const fields of Object.values(modelGenerationFields)) if (fields[key]) delete next[fields[key]];
+    if (generationFields[key].includes(value)) next[key] = value; else delete next[key];
+  }
+  return next;
+}
+export const hasModelGeneration = data => Object.keys(storedGeneration(data)).some(field => !Object.hasOwn(generationFields, field));
+export const sameGeneration = (a, b) => Object.keys(storedGenerationFields).every(field => a?.[field] === b?.[field]);
+
 // GPT Image 2.5 Flare takes any width × height in multiples of 16, 1:3 to 3:1, edges up to 3840 and 655,360 to 8,294,400
 // pixels (https://developers.openai.com/api/docs/guides/image-generation, read 2026-11-16). 1K and 2K aim at the square's
 // pixel count; 4K is the largest the limits allow.
@@ -144,7 +204,7 @@ export function gptImagePixels(aspect, imageSize) {
  * `mask` whether a masked edit is sent.
  */
 export function resolveGeneration(node, generator = generatorOf(node), { referenceSize, mask = false } = {}) {
-  const requested = takesGenerationSettings(node) ? requestedGeneration(node.data) : {}, capabilities = generationCapabilities[generator] || generationCapabilities[codexGenerator];
+  const requested = takesGenerationSettings(node) ? generationFor(node.data, generator) : {}, capabilities = generationCapabilities[generator] || generationCapabilities[codexGenerator];
   const applied = {}, unsupported = {};
   for (const [key, value] of Object.entries(requested)) {
     // GPT Image edits a masked image in place, so its output keeps that image's shape.
@@ -275,7 +335,7 @@ export function validateGraph(value) {
     }
     if (node.type === 'text' && node.data.scale !== undefined && ![2, 4].includes(node.data.scale)) throw new Error('Invalid upscale size.');
     if (node.type === 'text' && node.data.variants !== undefined && (!Number.isInteger(node.data.variants) || node.data.variants < 2 || node.data.variants > maxVariants)) throw new Error('Invalid number of variants.');
-    if (node.type === 'text') for (const [key, values] of Object.entries(generationFields)) if (node.data[key] !== undefined && !values.includes(node.data[key])) throw new Error(generationErrors[key]);
+    if (node.type === 'text') for (const [field, values] of Object.entries(storedGenerationFields)) if (node.data[field] !== undefined && !values.includes(node.data[field])) throw new Error(generationErrors[settingOf[field]]);
     if (node.type === 'text' && node.data.height !== undefined && (!Number.isFinite(node.data.height) || node.data.height < 60 || node.data.height > 4000)) throw new Error('Invalid prompt height.');
     if (node.type === 'image' && !assetPattern.test(node.data?.asset || '')) throw new Error('Invalid image asset.');
     if (node.type === 'image') validateImageEdits(node.data);

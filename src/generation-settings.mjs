@@ -27,6 +27,8 @@ export function settingParts(node, generator, options) {
   return shown.filter(key => requested[key] !== undefined).map(key => ({ key, value: requested[key], text: settingLabel(key, requested[key]), off: Object.hasOwn(unsupported, key), reason: unsupported[key] }));
 }
 export const partsText = parts => parts.length ? parts.map(part => part.text).join(' · ') : t('Default');
+// What one generator's Generate button will use, for its tooltip; '' when it uses its defaults.
+export const settingsSummary = (node, generator) => settingParts(node, generator).filter(part => !part.off).map(part => part.text).join(' · ');
 
 // A run's applied settings as History and run details show them, or '' for a run without any.
 export function appliedSummary(settings) {

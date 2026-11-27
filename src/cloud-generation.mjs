@@ -109,7 +109,7 @@ export class CloudGeneration {
     this.starting.add(key);
     try {
       const { run } = await this.api(`/api/boards/${this.boardId}/nano`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ nodeId, generator: isSiteGenerator(generator) ? generator : undefined, ...(startView(view) ? { view: startView(view) } : {}), client: this.doc.clientID, clock: getState(this.doc.store, this.doc.clientID), settings: 1 }) });
+        body: JSON.stringify({ nodeId, generator: isSiteGenerator(generator) ? generator : undefined, ...(startView(view) ? { view: startView(view) } : {}), client: this.doc.clientID, clock: getState(this.doc.store, this.doc.clientID), settings: 2 }) });
       // The room answers with the run's ID; its record may reach this tab later, so the caller is told which prompt it ran.
       this.onStart?.({ nodeId, provider: generator, ...run });
       return run.id;
