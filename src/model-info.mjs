@@ -1,3 +1,4 @@
+import { LineBasicMaterial, LineSegments, WireframeGeometry } from 'three';
 import { imageName } from '../graph.mjs';
 import { model3dModels, model3dNames, tripoVersions } from './model3d-generation.mjs';
 import { boardAuthor } from './annotations.mjs';
@@ -86,34 +87,34 @@ export function meshStats(scene, dimensions) {
     ...(dimensions && ['x', 'y', 'z'].every(key => Number.isFinite(dimensions[key])) ? { dimensions: [dimensions.x, dimensions.y, dimensions.z] } : {}) };
 }
 
-// Replace mesh references, never edit cached/shared originals. Dispose only our clones, not their shared textures.
-// https://threejs.org/docs/pages/Material.html (clone/dispose, read 2026-11-14).
-// The lines glow in `color` (the viewer's text colour, so they read on light and dark themes): a plain wireframe clone keeps
-// the lit, textured material, which drew near-black lines on the dark viewer.
-export function wireframeView(scene, color = '#c9cdf2') {
-  const originals = new WeakMap(), changed = new Set(), clones = new Map();
+// Wireframe over the solid model, as Tripo and Meshy show it: each mesh gets its edges as a line child, and its material is
+// pushed back a little (polygon offset) so the lines sit on the faces instead of flickering into them. Only polygon offset
+// is changed on the model's own materials, and it is put back; lines and their material are ours and disposed.
+// https://threejs.org/docs/#api/en/geometries/WireframeGeometry, https://threejs.org/docs/#api/en/materials/Material.polygonOffset
+export function wireframeView(scene, color = '#151821') {
+  const lines = [], offsets = new Map(), material = new LineBasicMaterial({ color, transparent: true, opacity: .7 });
+  let done = false;
   const restore = () => {
-    for (const mesh of changed) mesh.material = originals.get(mesh);
-    for (const clone of clones.values()) clone.dispose();
-    changed.clear(); clones.clear(); scene.queueRender();
-  };
-  const clone = material => {
-    if (!clones.has(material)) {
-      const copy = material.clone();
-      copy.wireframe = true;
-      for (const key of ['map', 'emissiveMap', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap']) if (key in copy) copy[key] = null;
-      copy.color?.set?.(color); copy.emissive?.set?.(color);
-      if ('emissiveIntensity' in copy) copy.emissiveIntensity = 1;
-      clones.set(material, copy);
+    if (!done) {
+      done = true;
+      for (const line of lines) { line.removeFromParent(); line.geometry.dispose(); }
+      for (const [fill, value] of offsets) Object.assign(fill, value);
+      material.dispose();
     }
-    return clones.get(material);
+    scene.queueRender();
   };
   try {
-    scene.model.traverse(mesh => {
-      if (!mesh.isMesh || !mesh.material) return;
-      originals.set(mesh, mesh.material); changed.add(mesh);
-      mesh.material = Array.isArray(mesh.material) ? mesh.material.map(clone) : clone(mesh.material);
-    });
+    // Collected first, so the walk never visits the lines it adds.
+    const meshes = [];
+    scene.model.traverse(mesh => { if (mesh.isMesh && !mesh.isInstancedMesh && mesh.geometry?.attributes?.position) meshes.push(mesh); });
+    for (const mesh of meshes) {
+      for (const fill of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) if (fill && !offsets.has(fill)) {
+        offsets.set(fill, { polygonOffset: fill.polygonOffset, polygonOffsetFactor: fill.polygonOffsetFactor, polygonOffsetUnits: fill.polygonOffsetUnits });
+        Object.assign(fill, { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+      }
+      const line = new LineSegments(new WireframeGeometry(mesh.geometry), material);
+      line.raycast = () => {}; mesh.add(line); lines.push(line);
+    }
     scene.queueRender();
   } catch (cause) { restore(); throw cause; }
   return restore;

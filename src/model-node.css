@@ -5,3 +5,13 @@
 
 .model-placeholder{display:flex;align-items:center;justify-content:center;width:100%;height:100%;color:var(--muted);background:var(--bg)}
 .model-actions .model-download{color:var(--blue)}.model-actions button.model-download:disabled{opacity:.6;cursor:progress}
+/* Large viewer: three.js inspector with its tool rows over the model. */
+.model-inspector{position:relative;width:100%;height:100%;outline:0}
+.model-inspector-view{position:absolute;inset:0}
+.model-inspector-view canvas{display:block;width:100%!important;height:100%!important;cursor:grab}
+.model-inspector-view canvas:active{cursor:grabbing}
+.model-inspector-tools{position:absolute;left:12px;right:12px;top:12px;display:flex;flex-wrap:wrap;gap:8px;pointer-events:none}
+.model-inspector-group{display:flex;gap:2px;padding:2px;border:1px solid var(--border);border-radius:8px;background:color-mix(in srgb,var(--panel) 90%,transparent);backdrop-filter:blur(6px);pointer-events:auto}
+.model-inspector-group button{height:26px;padding:0 9px;border-radius:6px;font-size:11px;font-weight:600;color:var(--muted);white-space:nowrap}
+.model-inspector-group button:hover{color:var(--text);background:var(--bg)}
+.model-inspector-group button:is([aria-checked=true],[aria-pressed=true]){background:var(--purple);color:#fff}

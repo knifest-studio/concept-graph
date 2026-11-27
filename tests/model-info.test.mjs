@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Group, Mesh, MeshStandardMaterial, BufferGeometry, Float32BufferAttribute, Texture, InstancedMesh } from 'three';
+import { BoxGeometry, Group, Mesh, MeshStandardMaterial, BufferGeometry, Float32BufferAttribute, Texture, InstancedMesh } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { cubeGlb } from './fixtures/cube-glb.mjs';
 import { model3dModels } from '../graph.mjs';
@@ -54,10 +54,12 @@ test('real GLB scene reports geometry and restores wireframe materials exactly o
   assert.deepEqual(meshStats(scene, { x: 1, y: 2, z: 3 }), { triangles: 12, vertices: 8, meshes: 1, materials: 1, textures: 0, textureSize: 0, dimensions: [1, 2, 3] });
   const mesh = gltf.scene.children[0], original = mesh.material;
   for (let i = 0; i < 3; i++) {
-    const restore = wireframeView(scene), copy = mesh.material; let disposed = 0;
-    copy.addEventListener('dispose', () => disposed++);
-    assert.notEqual(copy, original); assert.equal(copy.wireframe, true); assert.equal(original.wireframe, false);
-    restore(); restore(); assert.equal(mesh.material, original); assert.equal(disposed, 1);
+    const restore = wireframeView(scene), line = mesh.children.find(child => child.isLineSegments); let disposed = 0;
+    line.geometry.addEventListener('dispose', () => disposed++);
+    // The model keeps its own material, pushed back so the lines sit on its faces; the lines are a child of the mesh.
+    assert.equal(mesh.material, original); assert.equal(original.polygonOffset, true); assert.equal(original.wireframe, false);
+    restore(); restore();
+    assert.equal(mesh.children.some(child => child.isLineSegments), false); assert.equal(original.polygonOffset, false); assert.equal(disposed, 1);
   }
   assert.equal(scene.renders, 9);
 });
@@ -69,18 +71,21 @@ test('shared materials, material arrays, textures, nonindexed and instanced mesh
   root.add(first, second, instances);
   const scene = sceneOf(root), otherViewer = new Mesh(geometry, material), originalArray = second.material;
   assert.deepEqual(meshStats(scene), { meshes: 3, triangles: 10, vertices: 30, materials: 1, textures: 1, textureSize: 2048 });
-  const restore = wireframeView(scene), clone = first.material; let disposed = 0, textureDisposed = 0;
-  clone.addEventListener('dispose', () => disposed++); texture.addEventListener('dispose', () => textureDisposed++);
-  assert.equal(second.material[0], clone); assert.equal(second.material[1], clone); assert.equal(otherViewer.material, material); assert.equal(material.wireframe, false);
+  const restore = wireframeView(scene); let textureDisposed = 0;
+  texture.addEventListener('dispose', () => textureDisposed++);
+  assert.equal(first.material, material); assert.equal(second.material, originalArray); assert.equal(otherViewer.material, material);
+  assert.equal(first.children.filter(child => child.isLineSegments).length, 1); assert.equal(second.children.filter(child => child.isLineSegments).length, 1);
+  assert.equal(instances.children.length, 0, 'instanced copies get no single overlay');
   // Reload can detach the old root before cleanup; restoration must still reach those old meshes.
   scene.model = new Group(); restore();
-  assert.equal(first.material, material); assert.equal(second.material, originalArray); assert.equal(instances.material, material); assert.equal(disposed, 1); assert.equal(textureDisposed, 0);
+  assert.equal(first.children.length + second.children.length, 0); assert.equal(material.polygonOffset, false); assert.equal(textureDisposed, 0);
 });
 
-test('partial wireframe failure restores originals and disposes already-created clones', () => {
-  const root = new Group(), material = new MeshStandardMaterial(), first = new Mesh(new BufferGeometry(), material), second = new Mesh(new BufferGeometry(), { clone() { throw new Error('changed API'); } });
-  root.add(first, second); const originalSecond = second.material;
-  assert.throws(() => wireframeView(sceneOf(root)), /changed API/); assert.equal(first.material, material); assert.equal(second.material, originalSecond);
+test('a wireframe that fails half way takes its lines and offsets back off', () => {
+  const root = new Group(), material = new MeshStandardMaterial(), first = new Mesh(new BoxGeometry(), material), second = new Mesh(new BoxGeometry(), material);
+  second.add = () => { throw new Error('changed API'); };
+  root.add(first, second);
+  assert.throws(() => wireframeView(sceneOf(root)), /changed API/); assert.equal(first.children.length, 0); assert.equal(material.polygonOffset, false);
 });
 
 test('uploaded Info shows source and original filename without generator cost or timing', () => {

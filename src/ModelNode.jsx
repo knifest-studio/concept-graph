@@ -10,6 +10,7 @@ import { lodHandleProps } from './canvas.mjs';
 import { meshStats, modelInfo, modelScene, wireframeView } from './model-info.mjs';
 import { t } from './i18n.mjs';
 import { loadViewer } from './model-upload.mjs';
+import { ModelInspector } from './ModelInspector.jsx';
 import './model-node.css';
 
 // Pictures of each card's last angle in this browser, so a card zoomed out shows the side it was turned to even before
@@ -143,6 +144,18 @@ function ModelContent({ node, assetUrl, viewer, readOnly, save, open, Icon, moda
     setScene(next); setStats(next ? meshStats(next, element.getDimensions?.()) : null);
   };
   useEffect(() => () => { restore.current?.(); restore.current = null; }, []);
+  // The large viewer is the three.js inspector; it needs the GLB itself (a stored FBX is converted, as for the card).
+  const [inspectSrc, setInspectSrc] = useState(null);
+  useEffect(() => {
+    if (!modal) return;
+    let live = true; setInspectSrc(null);
+    previewSource(node.data.asset, assetUrl).then(url => { if (live) setInspectSrc(url); }).catch(() => { if (live) setError(t('Could not convert this FBX for viewing. Download the FBX to inspect it.')); });
+    return () => { live = false; };
+  }, [modal, node.data.asset]);
+  const inspectedThree = api => {
+    viewer.current = api; setLoaded(true); setError(''); setScene(null);
+    setStats(meshStats({ model: api.root }, api.dimensions));
+  };
   useEffect(() => {
     if (!info || modal) return;
     const escape = event => { if (event.key === 'Escape' && !event.target.closest?.('.board-modal')) { event.stopPropagation(); setInfo(false); infoButton.current?.focus(); } };
@@ -150,7 +163,7 @@ function ModelContent({ node, assetUrl, viewer, readOnly, save, open, Icon, moda
   }, [info, modal]);
   const toggleWireframe = () => {
     if (wireframe) reset();
-    else try { restore.current = wireframeView(scene, viewer.current ? getComputedStyle(viewer.current).color : undefined); setWireframe(true); }
+    else try { restore.current = wireframeView(scene, '#151821'); setWireframe(true); }
     catch { setScene(null); }
   };
   // A turned card keeps its angle: remembered here at once, then saved with a poster at that angle. A wireframe angle
@@ -166,7 +179,8 @@ function ModelContent({ node, assetUrl, viewer, readOnly, save, open, Icon, moda
   const panel = info && <ModelInfo node={node} run={run} stats={stats} id={infoId}/>;
   return <>
     <div className={`model-content${info ? ' has-info' : ''}`}>
-      <ModelViewer key={node.data.asset} data={node.data} assetUrl={assetUrl} viewer={viewer} onReady={inspected} onError={setError} modal={modal} orbit={orbit} onView={modal ? undefined : turned}>{!modal && panel}</ModelViewer>
+      {modal ? <div className="model-viewer-area">{inspectSrc && <ModelInspector key={inspectSrc} src={inspectSrc} orbit={orbit || node.data.view?.orbit} onReady={inspectedThree} onError={setError}/>}</div>
+        : <ModelViewer key={node.data.asset} data={node.data} assetUrl={assetUrl} viewer={viewer} onReady={inspected} onError={setError} orbit={orbit} onView={turned}>{panel}</ModelViewer>}
       {modal && panel}
     </div>
     <ModelActions data={node.data} assetUrl={assetUrl} viewer={viewer} loaded={loaded} readOnly={readOnly} save={save} open={open} Icon={Icon} info={info} infoId={infoId} toggleInfo={() => setInfo(value => !value)} wireframe={wireframe} canWireframe={!!scene} toggleWireframe={toggleWireframe} infoButton={infoButton} modal={modal}/>
