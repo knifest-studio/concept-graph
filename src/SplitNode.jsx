@@ -4,6 +4,7 @@ import { useCanvas, useCanvasValue, useDetail } from './canvas-context.jsx';
 import { shallowEqual } from './canvas-store.mjs';
 import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { lodHandleProps } from './canvas.mjs';
+import { Port } from './port.jsx';
 import { maxSplitImages, splitGrid } from '../graph.mjs';
 import { maxSplitSide, splitPresets, validSplit } from './storyboard-split.mjs';
 import { knownCut, previewCut } from './split-panels.mjs';
@@ -66,7 +67,7 @@ export function SplitNode({ id, data, assetUrl, Icon }) {
   const runLabel = <>{busy ? <i className="model-spinner" aria-hidden="true"/> : <Icon name="play" size={12}/>}<span>{state.images.length && !tooMany ? plural(count, '{count} image', '{count} images') : t('Split')}</span></>;
   const grid = { rows, columns, trim };
   return <NodeContextMenu id={id} type="text" actions={canvas}><article className={`node-card text-node describe-node upscale-node split-node${light ? ' lod-node' : ''}${busy ? ' working' : ''}`}>
-    {light ? <i {...lodHandleProps('target')}/> : <Handle type="target" position={Position.Left} aria-label={t('Connect images to split')}/>}
+    {light ? <Port type="target" label={t('Connect images to split')}/> : <Handle type="target" position={Position.Left} aria-label={t('Connect images to split')}/>}
     <header className="node-drag"><span className="describe-label"><Icon name="split" size={14}/>{t('Split grid')}</span>
       <div className="run-controls nodrag"><div className="generate-slot">{busy && <span className="generation-label" role="status">{t('Splitting… {done} of {count}', { done: state.split.done, count: state.split.count })}</span>}
         {light ? <span className={`run-button nano${busy ? ' run-pending' : ''}`}>{runLabel}</span>
@@ -99,6 +100,6 @@ export function SplitNode({ id, data, assetUrl, Icon }) {
       {tooMany && <small className="split-issue" role="alert">{t('Connect at most {count} images', { count: maxSplitImages })}</small>}
       {state.split.error && <div className="node-error" role="alert">{t(state.split.error)}</div>}
     </div>
-    {light ? <i {...lodHandleProps('source')}/> : <Handle type="source" position={Position.Right}/>}
+    {light ? <Port type="source"/> : <Handle type="source" position={Position.Right}/>}
   </article></NodeContextMenu>;
 }

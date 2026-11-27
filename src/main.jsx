@@ -12,7 +12,7 @@ import { promptAnalytics } from './generation-analytics.mjs';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useContext, useId } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createPortal, flushSync } from 'react-dom';
-import { ReactFlow, ReactFlowProvider, Background, BaseEdge, getBezierPath, Handle, useUpdateNodeInternals, NodeResizer, NodeResizeControl, Position, SelectionMode, ViewportPortal, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useNodesInitialized, useStore, useStoreApi } from '@xyflow/react';
+import { ReactFlow, ReactFlowProvider, Background, BaseEdge, getBezierPath, Handle, useUpdateNodeInternals, NodeResizer, NodeResizeControl, Position, SelectionMode, ViewportPortal, applyNodeChanges, applyEdgeChanges, useReactFlow, useNodesInitialized, useStore, useStoreApi } from '@xyflow/react';
 // React Flow's own drag helper (pinned by @xyflow/react), so the selection box's inside drags a selection like React Flow does.
 import { XYDrag } from '@xyflow/system';
 import '@xyflow/react/dist/style.css';
@@ -24,7 +24,9 @@ import { nodeClipboardType, selectedGraph, readNodeClipboard, cloneSelection, co
 import { historyPeople as peopleInHistory, runsBy } from './history-filter.mjs';
 import { duplicateGesture, dropDrag, handBackSelection, handOverSelection, planDragDuplicate, positionChanges, retargetDrag } from './duplicate-drag.mjs';
 import './duplicate-drag.css';
-import { connectionColor, edgeDropCreatesPrompt, promptOverflows, arrowTargetAt, boardExtent, detachArrows, slideshowState, steppedSlide, slideshowOf, frameBox, foldedShift, cleanGroups, pruneGroups, ungroupTargets, canvasView, createViewCache, viewSize as measureView, visibleTitles, lodHandleProps, moveGroup, sectionContents, captureSections, moveCaptured, wrapBounds, alignSelection, freshOutputNodes, mergeAddedGroups, preserveFreshOutputGroups, mergeRemoteImageCaptions, preserveRemoteImageCaptions, stampTargetAt, attachStampAt, boxTouches, boxSelection, reselect, selectionBounds } from './canvas.mjs';
+import { connectionColor, edgeDropCreatesPrompt, promptOverflows, arrowTargetAt, boardExtent, detachArrows, slideshowState, steppedSlide, slideshowOf, frameBox, foldedShift, cleanGroups, pruneGroups, ungroupTargets, canvasView, createViewCache, viewSize as measureView, visibleTitles, moveGroup, sectionContents, captureSections, moveCaptured, wrapBounds, alignSelection, freshOutputNodes, mergeAddedGroups, preserveFreshOutputGroups, mergeRemoteImageCaptions, preserveRemoteImageCaptions, stampTargetAt, attachStampAt, boxTouches, curveTouches, boxSelection, reselect, selectionBounds } from './canvas.mjs';
+import { batchKinds, connectionPlan, readingOrder } from './multi-connect.mjs';
+import { Port } from './port.jsx';
 import { cloudHelperDownload, fetchHelperArchive, helperOutdated } from './helper-download.mjs';
 import { detectPlatform, loopbackBlocked } from './platform-detection.mjs';
 import { useCanvasImage, useImageButtonZoom } from './canvas-image-hooks.jsx';
@@ -69,7 +71,7 @@ import { ImageReveal, ImageRevealContext } from './ImageReveal.jsx';
 import { runPlaceholders } from './run-placeholders.mjs';
 import { PendingEdge } from './PendingEdge.jsx';
 import { ConnectionNumbers, NumberedEdge } from './NumberedEdge.jsx';
-import { connectionNumbers } from './edge-numbers.mjs';
+import { connectionNumbers, curveOf } from './edge-numbers.mjs';
 import { observePendingSpawns, pendingPulseKeyframes } from './pending-animation.mjs';
 import { generationFocusNodes, runRemains } from './generation-tray.mjs';
 import { switchNodeTemplate, templateFromNode } from './node-template.mjs';
@@ -200,7 +202,7 @@ function TextNode(props) {
 }
 
 function PromptInputs({ light = false }) {
-  return light ? <i {...lodHandleProps('target')}/> : <Handle type="target" position={Position.Left} aria-label={t('Connect input to prompt')}/>;
+  return light ? <Port type="target" label={t('Connect input to prompt')}/> : <Handle type="target" position={Position.Left} aria-label={t('Connect input to prompt')}/>;
 }
 
 function FullTextNode(props) {
@@ -440,21 +442,21 @@ function LightNode({ id, type, data, selected }) {
   if (data.task === splitTask) return <SplitNode id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
   if (data.task === extractTask) return <ExtractNode id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
   if (data.collapsed) return <article data-feel-node={id} className={`collapsed-node lod-node ${isImage ? 'collapsed-node-image-card' : 'collapsed-node-text-card'}${template ? ' custom-node' : ''}`} style={template}>
-    {isImage ? (data.runId || fromModel) && <LodHandle type="target"/> : <PromptInputs light/>}{isImage ? <LightImage id={id} asset={data.asset} create={view.create} collapsed/> : <Icon name="text" size={26}/>}
-    {isImage && data.mask && <ImageMask data={data} preview={false}/>} {view.working && <span className="collapsed-run-dot"/>}{view.error && <span className="collapsed-run-dot failed"/>}<LodHandle type="source"/>
+    {isImage ? (data.runId || fromModel) && <Port type="target" connectable={false}/> : <PromptInputs light/>}{isImage ? <LightImage id={id} asset={data.asset} create={view.create} collapsed/> : <Icon name="text" size={26}/>}
+    {isImage && data.mask && <ImageMask data={data} preview={false}/>} {view.working && <span className="collapsed-run-dot"/>}{view.error && <span className="collapsed-run-dot failed"/>}<Port type="source" label={isImage ? t('Connect image as reference') : t('Connect prompt to another node')}/>
   </article>;
   // Captions are left out zoomed out: at this size they would only be specks of text over the board.
-  if (isImage) return <div data-feel-node={id} className="image-node-wrapper lod-node" style={data.width ? { width: data.width } : undefined}><article className="node-card image-node">{(data.runId || fromModel) && <LodHandle type="target"/>}<LightImage id={id} asset={data.asset} aspect={data.aspect} create={view.create}/>{data.mask && <ImageMask data={data} preview={false}/>}<ResolutionBadge pixels={data.pixels}/><LodHandle type="source"/></article></div>;
+  if (isImage) return <div data-feel-node={id} className="image-node-wrapper lod-node" style={data.width ? { width: data.width } : undefined}><article className="node-card image-node">{(data.runId || fromModel) && <Port type="target" connectable={false}/>}<LightImage id={id} asset={data.asset} aspect={data.aspect} create={view.create}/>{data.mask && <ImageMask data={data} preview={false}/>}<ResolutionBadge pixels={data.pixels}/><Port type="source" label={t('Connect image as reference')}/></article></div>;
   // Same rows as the full card, so the card keeps its height (and its links stay put) when zooming in or out.
   if (data.task === videoTask) return <VideoPrompt id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
   if (data.task === upscaleTask) {
     const upscaler = upscalerOf({ data }), scale = upscaleScale({ data }), sizes = upscaler === upscalers.nanoBanana ? [[2, '2K'], [4, '4K']] : [[2, '×2'], [4, '×4']], unset = upscaler !== upscalers.nanoBanana && !view.falReady;
     return <article data-feel-node={id} className={`node-card text-node lod-node describe-node upscale-node${view.working ? ' working' : ''}`}>
-      <LodHandle type="target"/><header><span className="describe-label"><Icon name="upscale" size={14}/>{t('Upscale image')}</span></header>
+      <Port type="target" label={t('Connect images to upscale')}/><header><span className="describe-label"><Icon name="upscale" size={14}/>{t('Upscale image')}</span></header>
       <div className="upscale-settings" aria-hidden="true"><div className="upscale-options">{offeredUpscalers(view.falReady).map(([value, label]) => <span key={value} data-on={upscaler === value || undefined}>{label}</span>)}</div>
         <div className="upscale-sizes">{sizes.map(([value, label]) => <span key={value} data-on={scale === value || undefined}>{label}</span>)}</div><small>{unset ? t('Topaz and SeedVR2 are off on this site for now. Choose Nano Banana.') : t(upscaleHints[upscaler])}</small></div>
       <div className="node-inputs">{view.images ? plural(view.images, '{count} image to upscale', '{count} images to upscale') : t('Connect images, then click Upscale')}</div>
-      {view.failed && <div className="node-error nodrag">{t(view.error)}</div>}<LodHandle type="source"/>
+      {view.failed && <div className="node-error nodrag">{t(view.error)}</div>}<Port type="source" label={t('Connect prompt to another node')}/>
     </article>;
   }
   const describe = data.task === describeTask;
@@ -464,11 +466,10 @@ function LightNode({ id, type, data, selected }) {
     {/* From afar the model buttons are hidden, like the variants above; the empty row keeps the card the height it has up close. */}
     <div className="generator-buttons generator-chips" aria-hidden="true"/>
     {view.inputs && <div className="node-inputs">{t('Inputs: {inputs}', { inputs: view.inputs })}</div>}
-    {view.failed && <div className="node-error nodrag">{t(view.error)}{!cloud && <button type="button" className="run-details-link" onClick={() => canvas.openRunDetails(view.runId)}>{t('View run details')}</button>}</div>}<LodHandle type="source"/>
+    {view.failed && <div className="node-error nodrag">{t(view.error)}{!cloud && <button type="button" className="run-details-link" onClick={() => canvas.openRunDetails(view.runId)}>{t('View run details')}</button>}</div>}<Port type="source" label={t('Connect prompt to another node')}/>
   </article>;
 }
 
-const LodHandle = ({ type }) => <i {...lodHandleProps(type)}/>;
 
 function LightImage({ id, asset, aspect, create, collapsed = false, slide }) {
   const ref = useRef(null), image = useCanvasImage(assetUrl(asset), { small: true, create });
@@ -536,7 +537,7 @@ function LightGroupNode({ id, data }) {
   const slideshow = data.collapsed && data.slide, create = useCanvasValue(state => state.detail !== 'tiny' || !state.crowded), stack = slideshowStack(slideshow, data.images);
   return <article data-feel-node={id} data-stack={stack} className={`group-frame lod-node ${data.collapsed ? 'collapsed' : ''}${slideshow ? ' slideshow' : ''}`}>
     <header/>{slideshow && <div className="slideshow-stage"><LightImage id={data.slide.id} asset={data.slide.asset} create={create} collapsed slide={data.slide}/></div>}
-    {stack && <span className="slideshow-count" aria-label={plural(data.images, '{count} image', '{count} images')}><Icon name="slides" size={13}/>{data.images}</span>}{data.collapsed && <><LodHandle type="target"/><LodHandle type="source"/></>}
+    {stack && <span className="slideshow-count" aria-label={plural(data.images, '{count} image', '{count} images')}><Icon name="slides" size={13}/>{data.images}</span>}{data.collapsed && <><Port type="target" connectable={false}/><Port type="source" connectable={!!slideshow} label={slideshow ? t('Connect the shown image as reference') : undefined}/></>}
   </article>;
 }
 
@@ -609,6 +610,23 @@ function OverEdge({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPo
   const clip = `link-over${useId().replace(/[^\w-]/g, '')}`, [path] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition }), box = data.clip;
   return <><clipPath id={clip}><rect x={box.x} y={box.y} width={box.width} height={box.height} rx="10"/></clipPath><path d={path} className="react-flow__edge-path" style={style} clipPath={`url(#${clip})`}/></>;
 }
+// Where a card's output port is on the canvas; a card scrolled out of view and never measured uses its right edge.
+const outputPoint = node => {
+  const at = node?.internals.positionAbsolute, port = node?.internals.handleBounds?.source?.[0];
+  if (!at) return null;
+  return port ? { x: at.x + port.x + port.width / 2, y: at.y + port.y + port.height / 2 } : { x: at.x + (node.measured?.width ?? node.width ?? 0), y: at.y + (node.measured?.height ?? node.height ?? 0) / 2 };
+};
+// The line being dragged, plus one from every other selected input that the drop will connect (multi-connect.mjs).
+function ConnectionLine({ fromNode, toNode, fromX, fromY, fromPosition, toX, toY, toPosition, connectionLineStyle }) {
+  const canvas = useCanvas(), lookup = useStoreApi().getState().nodeLookup;
+  const curve = (x, y, position) => getBezierPath({ sourceX: x, sourceY: y, sourcePosition: position, targetX: toX, targetY: toY, targetPosition: toPosition })[0];
+  return <g>
+    {canvas.connectionLines(fromNode.id, toNode?.id).map(flowId => { const start = outputPoint(lookup.get(flowId)); return start && <path key={flowId} d={curve(start.x, start.y, Position.Right)} fill="none" className="react-flow__connection-path" style={connectionLineStyle}/>; })}
+    <path d={curve(fromX, fromY, fromPosition)} fill="none" className="react-flow__connection-path" style={connectionLineStyle}/>
+  </g>;
+}
+// Ports snap a dragged connection from this far, in canvas units (React Flow's default is 20).
+const connectionRadius = 32;
 const edgeTypes = { feedback: FeedbackEdge, pending: PendingEdge, numbered: NumberedEdge, over: OverEdge };
 // Constant props: React Flow copies changed props into its store, and every copy re-runs every card's and edge's selector.
 // As in FigJam, Shift (or ⌘) toggles a card in or out of the selection, and a Shift drag starts on empty canvas like any box.
@@ -2505,7 +2523,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const marquee = useRef(null), shiftGrab = useRef(null), nodeDragged = useRef(false);
   const marqueeDown = event => {
     const onPane = toolRef.current === 'select' && event.button === 0 && event.target.classList?.contains('react-flow__pane');
-    const base = onPane && event.shiftKey ? new Set([...nodeRef.current, ...groupRef.current, ...sectionRef.current].filter(item => item.selected).map(item => item.id)) : null;
+    const base = onPane && event.shiftKey ? new Set([...nodeRef.current, ...groupRef.current, ...sectionRef.current, ...edgeRef.current].filter(item => item.selected).map(item => item.id)) : null;
     marquee.current = onPane ? { base, ids: base } : null;
     // The click's own modifiers decide, even when the window missed the key press (it had no focus yet).
     if (toolRef.current === 'select') flowStore.setState({ multiSelectionActive: event.shiftKey || event.metaKey });
@@ -2516,8 +2534,8 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const boxSelect = () => {
     const ids = marquee.current?.ids, { nodeLookup, edgeLookup } = flowStore.getState();
     if (!ids) return;
-    // Connections follow their cards, as React Flow's box does.
-    const edgeIds = new Set([...edgeLookup.values()].filter(edge => ids.has(edge.source) || ids.has(edge.target)).map(edge => edge.id));
+    // Connections follow their cards, as React Flow's box does, and the box also picks the connections it crosses.
+    const edgeIds = new Set([...edgeLookup.values()].filter(edge => ids.has(edge.id) || ids.has(edge.source) || ids.has(edge.target)).map(edge => edge.id));
     for (const [list, put, picked, scope] of [[nodeRef, putNodes, ids, nodeLookup], [groupRef, putGroups, ids, nodeLookup], [sectionRef, putSections, ids, nodeLookup], [edgeRef, putEdges, edgeIds, edgeLookup]]) {
       const next = reselect(list.current, picked, scope);
       if (next !== list.current) put(next);
@@ -3018,6 +3036,38 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   };
   const agentRunRef = useRef(agentRun); agentRunRef.current = agentRun;
   const cancel = async runId => { pendingIntent.current = null; try { if (cloudSession) { if (!cloudSession.paired && !cloudSession.jobs.remote(runId)) return cloudSession.openPair(() => cancel(runId)); await cloudSession.jobs.cancel(runId); } else await api(`${boardPath}/runs/${runId}/cancel`, { method: 'POST' }); } catch (error) { notify(error.message); } };
+  // Several selected images, videos or 3D models dragged from one of them connect together, in reading order, each within
+  // the target's own limits (multi-connect.mjs). Kept from connectStart to connectEnd; `plans` caches the targets passed.
+  const connectBatch = useRef(null);
+  const selectedBatch = sourceId => {
+    const page = pageGraph(), byId = new Map(page.nodes.map(node => [node.id, node])), folded = new Set(page.groups.filter(group => group.collapsed).flatMap(group => group.nodeIds));
+    const items = new Map(), add = (node, box, flowId = node.id) => { if (batchKinds.includes(node?.type) && !items.has(node.id)) items.set(node.id, { id: node.id, flowId, ...box }); };
+    const boxOf = node => ({ x: node.position.x, y: node.position.y, ...nodeSize(node) });
+    for (const node of page.nodes) if (node.selected && !folded.has(node.id)) add(node, boxOf(node));
+    for (const group of page.groups) {
+      if (!group.selected) continue;
+      // A selected folded slideshow brings the image it shows, as a drag from its card does; a folded group brings none.
+      if (!group.collapsed) for (const nodeId of group.nodeIds) { const node = byId.get(nodeId); if (node) add(node, boxOf(node)); }
+      else if (group.slideshow) { const node = slideshowState(group, byId).node, box = frameBox(group, page.nodes, byId); if (node) add(node, { x: box.x, y: box.y, width: box.width, height: box.height }, group.id); }
+    }
+    if (!items.has(sourceId) || items.size < 2) return null;
+    return { items: readingOrder([...items.values()]).map(nodeId => items.get(nodeId)), plans: new Map() };
+  };
+  const batchFor = (sourceId, batch = connectBatch.current) => batch?.items.some(item => item.id === sourceId) ? batch.items.map(item => item.id) : [sourceId];
+  const leftOut = plan => inform(plan.kind === 'model' ? plural(plan.full, '{count} model left out: this node takes at most {max}.', '{count} models left out: this node takes at most {max}.', { max: plan.max })
+    : plan.kind === 'input' ? plural(plan.full, '{count} input left out: this node takes at most {max}.', '{count} inputs left out: this node takes at most {max}.', { max: plan.max })
+    : plural(plan.full, '{count} image left out: this node takes at most {max}.', '{count} images left out: this node takes at most {max}.', { max: plan.max }), 'connections_left_out');
+  // The cards the extra lines of a batch drag start from: over a port, the inputs it will take; over empty canvas, all.
+  const connectionLines = (fromFlowId, toNodeId) => {
+    const batch = connectBatch.current;
+    if (!batch) return [];
+    let ids = new Set(batch.items.map(item => item.id));
+    if (toNodeId) {
+      if (!batch.plans.has(toNodeId)) { const target = nodeRef.current.find(node => node.id === toNodeId); batch.plans.set(toNodeId, new Set(target ? connectionPlan({ nodes: nodeRef.current, edges: edgeRef.current }, [...ids], target).sources : [])); }
+      ids = batch.plans.get(toNodeId);
+    }
+    return batch.items.filter(item => ids.has(item.id) && item.flowId !== fromFlowId).map(item => item.flowId);
+  };
   const connect = connection => {
     if (mcpLocked.current) return;
     const source = slideSource(connection.source);
@@ -3026,21 +3076,24 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (!['text', 'image'].includes(from?.type) && !(from?.type === 'video' && isVideo(target)) && !(from?.type === 'model' && isRetopo(target))) return;
     if (isRetopo(target) && from?.type !== 'model') { notify(t('Connect 3D models to a Retopology node.')); return; }
     if (target?.type !== 'text') { notify(t('Connect inputs to a text prompt. Run creates image connections automatically.')); return; }
-    const reachable = new Set();
-    const walk = nodeId => { if (reachable.has(nodeId)) return; reachable.add(nodeId); edgeRef.current.filter(e => e.source === nodeId).forEach(e => walk(e.target)); };
-    walk(connection.target);
-    if (reachable.has(connection.source)) { notify(t('That connection would create a loop. Branch into a new prompt instead.')); return; }
+    const plan = connectionPlan({ nodes: nodeRef.current, edges: edgeRef.current }, batchFor(source), target);
+    if (!plan.sources.length) {
+      if (plan.loop) notify(t('That connection would create a loop. Branch into a new prompt instead.'));
+      else if (plan.full) leftOut(plan);
+      return;
+    }
+    // One checkpoint, so one Undo removes the whole batch.
     checkpoint();
-    const exists = edgeRef.current.some(edge => edge.source === source && edge.target === target.id);
-    const next = exists ? edgeRef.current : addEdge({ id: id(), source, target: target.id }, edgeRef.current);
-    const added = next.filter(edge => !edgeRef.current.some(item => item.id === edge.id));
-    if (cloud && added.length) track('connections_made', { count: added.length });
+    const added = plan.sources.map(sourceId => ({ id: id(), source: sourceId, target: target.id }));
+    if (cloud) track('connections_made', { count: added.length });
     effects.createEdges(added.map(edge => edge.id), added.map(edge => edge.target));
     putNodes(current => nameImageConnections(current, edgeRef.current, added));
-    putEdges(next); markDirty();
+    putEdges(current => [...current, ...added]); markDirty();
+    if (plan.full) leftOut(plan);
   };
   const connectEnd = (event, state) => {
     connecting.current = false;
+    const batch = connectBatch.current; connectBatch.current = null;
     if (mcpLocked.current) return;
     const pointer = 'changedTouches' in event ? event.changedTouches[0] : event;
     const onPane = pointer && document.elementFromPoint(pointer.clientX, pointer.clientY)?.classList.contains('react-flow__pane');
@@ -3048,10 +3101,13 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (!edgeDropCreatesPrompt({ ...state, fromNode }, onPane)) return;
     const position = flow.screenToFlowPosition({ x: pointer.clientX, y: pointer.clientY });
     // A video dragged into empty space starts a Video node that takes it as a reference; other outputs start a prompt.
+    // Selected inputs dragged together all go into it, within its limits.
     const node = addText({ x: position.x, y: position.y - 40 }, '', null, fromNode.type === 'video' ? { task: videoTask, videoModel: 'minimax' } : fromNode.type === 'model' ? { task: retopoTask, ...rememberedRetopo() } : inheritedGeneration(fromNode, runRef.current), 'drag-from-output');
-    const edge = { id: id(), source: fromNode.id, target: node.id }; effects.createEdges([edge.id], [edge.target]);
-    putNodes(current => nameImageConnections(current, edgeRef.current, [edge]));
-    putEdges(current => [...current, edge]); if (cloud) track('connections_made', { count: 1 }); setFocusId(node.id); markDirty();
+    const plan = connectionPlan({ nodes: [...nodeRef.current.filter(item => item.id !== node.id), node], edges: edgeRef.current }, batchFor(fromNode.id, batch), node);
+    const added = plan.sources.map(sourceId => ({ id: id(), source: sourceId, target: node.id })); effects.createEdges(added.map(edge => edge.id), added.map(edge => edge.target));
+    putNodes(current => nameImageConnections(current, edgeRef.current, added));
+    putEdges(current => [...current, ...added]); if (cloud) track('connections_made', { count: added.length }); setFocusId(node.id); markDirty();
+    if (plan.full) leftOut(plan);
     if (fromNode.type === 'image') guide.report({ type: 'variation' });
   };
   const saveFile = (blob, fileName) => {
@@ -3302,7 +3358,12 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const runPage = pageResolver(pages), pageNames = new Map(pages.map(page => [page.id, page.name]));
   const crowded = useMemo(() => scoped.nodes.reduce((count, node) => count + (node.type === 'image'), 0) > 600, [scoped.nodes]);
   const edgesChanged = changes => { changes = changes.filter(change => !['pending-edge', 'link-over'].includes(flow.getEdge(change.id)?.className)); if (!changes.length || mcpLocked.current) return; putEdges(current => applyEdgeChanges(changes, current)); if (marquee.current?.ids) boxSelect(); if (changes.some(c => c.type !== 'select')) markDirty(); };
-  const connectStart = (_, params) => { if (mcpLocked.current) return; connecting.current = true; setConnectionType(nodeRef.current.find(n => n.id === slideSource(params.nodeId))?.type || 'text'); };
+  const connectStart = (_, params) => {
+    if (mcpLocked.current) return;
+    const source = slideSource(params.nodeId);
+    connecting.current = true; connectBatch.current = params.handleType === 'source' ? selectedBatch(source) : null;
+    setConnectionType(nodeRef.current.find(n => n.id === source)?.type || 'text');
+  };
   const nodeDragStart = (event, node, dragged = [node]) => {
     if (mcpLocked.current) return;
     nodeDragged.current = true;
@@ -3378,7 +3439,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     editText: (nodeId, text) => { if (mcpLocked.current) return; putNodesSoon(current => current.map(node => node.id === nodeId ? { ...node, data: { ...node.data, text } } : node)); markDirty(); },
     editCaption: (nodeId, caption) => { if (mcpLocked.current) return; putNodesSoon(current => current.map(node => node.id === nodeId ? { ...node, data: { ...node.data, caption } } : node)); markDirty(); },
     run, cancel, showRun, view: setViewId, viewTemplate: setTemplateDetails, fire: (...args) => effects.fire(...args), outputReady: nodeId => effects.outputReady(nodeId), outputFailed: nodeId => effects.outputFailed(nodeId),
-    nodesChanged, edgesChanged, connect, connectStart, connectEnd, nodeDragStart, nodeDrag, nodeDragStopped, moveStart, moveEnd, paneClick: () => setViewId(null),
+    nodesChanged, edgesChanged, connect, connectStart, connectEnd, connectionLines, nodeDragStart, nodeDrag, nodeDragStopped, moveStart, moveEnd, paneClick: () => setViewId(null),
     marqueeDown, shiftTextClick, nodeClick, marqueeEnd: () => { marquee.current = null; } };
   const historyPeople = useMemo(() => peopleInHistory(runs), [runs]), { person: historyPerson, runs: historyRuns } = runsBy(runs, historyPeople, historyBy);
   const videoInputs = useMemo(() => new Map(nodes.filter(isVideo).map(node => [node.id, videoConnectionInputs(nodes, edges, node.id)])), [nodes, edges]);
@@ -3431,7 +3492,14 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   useLayoutEffect(() => flowStore.subscribe(({ userSelectionActive, userSelectionRect: box, transform: [x, y, zoom], nodeLookup }, previous) => {
     if (!userSelectionActive || !box || box === previous.userSelectionRect || !marquee.current || mcpLocked.current) return;
     const area = { x: (box.x - x) / zoom, y: (box.y - y) / zoom, width: box.width / zoom, height: box.height / zoom };
-    marquee.current.ids = boxSelection(boxTouches(nodeLookup.values(), area, { x: box.startX, y: box.startY }), marquee.current.base);
+    const touched = boxTouches(nodeLookup.values(), area, { x: box.startX, y: box.startY });
+    // Connections it crosses, by the curves on screen: the box is in view, so every connection through it is drawn.
+    for (const element of canvasElement.current?.querySelectorAll('.react-flow__edge[data-id]') || []) {
+      if (element.classList.contains('pending-edge') || element.classList.contains('link-over')) continue;
+      const curve = curveOf(element.querySelector('.react-flow__edge-path')?.getAttribute('d'));
+      if (curve && curveTouches(curve, area)) touched.add(element.dataset.id);
+    }
+    marquee.current.ids = boxSelection(touched, marquee.current.base);
     boxSelect();
   }), []);
   // An output that lands off screen, inside a folded group or on a far zoomed-out crowded board is never drawn,
@@ -3478,7 +3546,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     </aside>
     <main ref={canvasRef} data-board-tool={tool} onClickCapture={annotationClick} onDoubleClickCapture={annotationClick} onTouchStartCapture={event => { if (toolRef.current !== 'select' && event.target.closest('.react-flow')) event.stopPropagation(); }} onPointerDownCapture={annotationDown} onPointerMoveCapture={annotationMove} onPointerUpCapture={event => annotationUp(event)} onPointerCancelCapture={event => annotationUp(event, true)} onLostPointerCapture={event => annotationUp(event, true)} className={`canvas${fileOver ? ' file-drag-over' : ''}`} inert={switching || !!transfer || !loaded ? true : undefined} onPointerMove={event => { mouse.current = { x: event.clientX, y: event.clientY }; cloudSession?.pointer(flow.screenToFlowPosition(mouse.current)); }} onPointerLeave={() => cloudSession?.pointer(null)} onDragOver={event => { event.preventDefault(); if (mcpLocked.current || readOnly) return; const types = [...event.dataTransfer.types]; if (types.includes(toolType)) event.dataTransfer.dropEffect = 'copy'; else if (types.includes('Files')) { event.dataTransfer.dropEffect = 'copy'; setFileOver(true); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFileOver(false); }} onDrop={event => { event.preventDefault(); setFileOver(false); if (mcpLocked.current || readOnly) return; const position = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); if ([...event.dataTransfer.types].includes(toolType)) dropTool(event.dataTransfer.getData(toolType), position, event.target); else addFiles([...event.dataTransfer.files], position); }}>
       <div className="canvas-top"><span>{currentBoard?.name}</span>{loaded && <GenerationTray launching={!!starting} runs={runs} user={cloudSession?.user} viewer={viewer} onCancel={cancel} onFocus={showRun} onHistory={() => setTab('history')}/>}</div>
-      <ReactFlow nodes={flowNodes} edges={flowEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onlyRenderVisibleElements elevateNodesOnSelect={false} onNodesChange={canvas.nodesChanged} onEdgesChange={canvas.edgesChanged} onConnect={canvas.connect} onConnectStart={canvas.connectStart} onConnectEnd={canvas.connectEnd} connectionLineStyle={connectionLineStyle} onNodeDragStart={canvas.nodeDragStart} onNodeDrag={canvas.nodeDrag} onNodeDragStop={canvas.nodeDragStopped} onMoveStart={canvas.moveStart} onMoveEnd={canvas.moveEnd} onPaneClick={canvas.paneClick} zoomOnDoubleClick={tool === 'select'} nodesDraggable={tool === 'select' && !readOnly} nodesConnectable={tool === 'select' && !readOnly} elementsSelectable={tool === 'select'} defaultEdgeOptions={defaultEdgeOptions} translateExtent={extent} minZoom={minZoom} maxZoom={2} deleteKeyCode={null} panOnScroll selectionOnDrag={tool === 'select'} selectionMode={SelectionMode.Partial} panOnDrag={panButtons} selectionKeyCode={null} multiSelectionKeyCode={multiSelectKeys} onNodeClick={canvas.nodeClick} onPointerDownCapture={canvas.marqueeDown} onClickCapture={canvas.shiftTextClick} onPointerUp={canvas.marqueeEnd} onPointerCancel={canvas.marqueeEnd} proOptions={proOptions}>
+      <ReactFlow nodes={flowNodes} edges={flowEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onlyRenderVisibleElements elevateNodesOnSelect={false} onNodesChange={canvas.nodesChanged} onEdgesChange={canvas.edgesChanged} onConnect={canvas.connect} onConnectStart={canvas.connectStart} onConnectEnd={canvas.connectEnd} connectionLineStyle={connectionLineStyle} connectionLineComponent={ConnectionLine} connectionRadius={connectionRadius} onNodeDragStart={canvas.nodeDragStart} onNodeDrag={canvas.nodeDrag} onNodeDragStop={canvas.nodeDragStopped} onMoveStart={canvas.moveStart} onMoveEnd={canvas.moveEnd} onPaneClick={canvas.paneClick} zoomOnDoubleClick={tool === 'select'} nodesDraggable={tool === 'select' && !readOnly} nodesConnectable={tool === 'select' && !readOnly} elementsSelectable={tool === 'select'} defaultEdgeOptions={defaultEdgeOptions} translateExtent={extent} minZoom={minZoom} maxZoom={2} deleteKeyCode={null} panOnScroll selectionOnDrag={tool === 'select'} selectionMode={SelectionMode.Partial} panOnDrag={panButtons} selectionKeyCode={null} multiSelectionKeyCode={multiSelectKeys} onNodeClick={canvas.nodeClick} onPointerDownCapture={canvas.marqueeDown} onClickCapture={canvas.shiftTextClick} onPointerUp={canvas.marqueeEnd} onPointerCancel={canvas.marqueeEnd} proOptions={proOptions}>
         {!readOnly && !modalOpen.current && <CustomNodeActions node={selectedCount === 1 ? view.nodes.find(node => node.selected && !node.hidden && plainPrompt(node)) : null} tip={!discovery.used && templateTip && selectedCount === 1 ? view.nodes.find(node => node.id === templateTip.id && node.selected && !node.hidden) : null} actions={canvas} onDismiss={() => { if (cloud) track('tip_event', { tip: 'duplicate_to_custom_node', action: 'dismissed' }); setTemplateTip(null); }}/>}
         <Background color="var(--grid)" gap={24} size={1}/><ConnectionNumbers/><SectionTitles sections={view.sections}/><SelectionBounds nodes={view.nodes}/><DeckAnimation page={activePage} groups={scoped.groups} nodes={view.nodes} edges={scoped.edges} links={view.edges} copies={view.copies} src={assetUrl}/>{cloudSession?.cursors(peer => resolvePage(pages, peer.page) === activePage)}<StrokePreview ref={strokePreview}/><SectionPreview ref={sectionPreview}/>
       </ReactFlow>

@@ -571,3 +571,15 @@ test('a panel cut by a Split grid node keeps its input handle, so its link still
   // An image nothing feeds still has no input dot.
   assert.equal(canvasView([split, panel], [], [], createViewCache()).nodes.find(node => node.id === 'p1').handles.filter(handle => handle.type === 'target').length, 0);
 });
+
+test('a selection box picks a connection by its curve, not by the box round it', async () => {
+  const { curveTouches } = await import('../src/canvas.mjs');
+  // From (0, 0) to (400, 200), bowing right then left like a React Flow link.
+  const curve = [0, 0, 200, 0, 200, 200, 400, 200];
+  assert.equal(curveTouches(curve, { x: 180, y: 80, width: 40, height: 40 }), true);
+  // Inside the curve's bounds but off the line.
+  assert.equal(curveTouches(curve, { x: 20, y: 150, width: 40, height: 40 }), false);
+  assert.equal(curveTouches(curve, { x: 500, y: 0, width: 40, height: 40 }), false);
+  // A box the line passes straight through, with no curve point inside it.
+  assert.equal(curveTouches([0, 100, 0, 100, 400, 100, 400, 100], { x: 199, y: 90, width: 1, height: 20 }), true);
+});
