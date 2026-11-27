@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { keepDialogFocus } from './dialog-focus.mjs';
 import { language, plural, t } from './i18n.mjs';
 import { SpendingChart } from './SpendingChart.jsx';
-import { activeDayStats, spendingDays, spendingGroups } from './spending-stats.mjs';
+import { activeDayStats, spendingDays, spendingGroups, spendingSeries } from './spending-stats.mjs';
 
 // Cents always show, so small amounts such as $0.04 do not read as nothing.
 const money = value => `$${(Math.round(value * 100) / 100).toFixed(2)}`;
@@ -58,7 +58,7 @@ export function SpendingDialog({ services, onClose }) {
   const chosen = data?.people.some(entry => entry.email === person) ? person : '', minimum = Math.max(0, Number(threshold) || 0);
   const days = data ? spendingDays(data.daily, { month: data.month, group, email: chosen }) : [], stats = activeDayStats(days, minimum, data?.today);
   const totals = Object.fromEntries(spendingGroups[group].map(key => [key, days.reduce((sum, day) => sum + (day.parts[key] || 0), 0)]));
-  const series = spendingGroups[group].filter(key => totals[key] > 0);
+  const series = spendingSeries(group, totals);
   return <div className="board-modal" data-analytics-area="dialog:Spending" role="dialog" aria-modal="true" aria-labelledby="spending-title" onKeyDown={event => { keepDialogFocus(event); event.stopPropagation(); if (event.key === 'Escape') onClose(); }}>
     <div className="share-card team-card spending-card">
       <div className="spending-head">

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activeDayStats, axisTicks, spendingDays, spendingGroups } from '../src/spending-stats.mjs';
+import { activeDayStats, axisTicks, spendingDays, spendingGroups, spendingSeries } from '../src/spending-stats.mjs';
 
 const rows = [
   { day: '2026-11-02', email: 'a@studio.example', kind: 'earlier', provider: 'unknown', usd: 0.4 },
@@ -42,4 +42,11 @@ test('axis ticks are round and cover the tallest day', () => {
   assert.deepEqual(axisTicks(41), [0, 20, 40, 60]);
   assert.deepEqual(axisTicks(0), [0, 1]);
   for (const max of [0.01, 0.9, 3.3, 7, 99, 260]) { const ticks = axisTicks(max); assert.ok(ticks.at(-1) >= max, `${max}: ${ticks}`); assert.ok(ticks.length <= 7, `${max}: ${ticks}`); }
+});
+
+test('the legend lists what cost most first, and the unsplit lump last however much it was', () => {
+  const totals = { nano: 165.52, gpt: 53.96, describe: 0.03, upscale: 2.06, model3d: 2.9, video: 11.02, extract: 0.03, earlier: 39.83 };
+  assert.deepEqual(spendingSeries('kind', totals), ['nano', 'gpt', 'video', 'model3d', 'upscale', 'describe', 'extract', 'earlier']);
+  assert.deepEqual(spendingSeries('provider', { google: 5, openai: 9, fal: 0, unknown: 20 }), ['openai', 'google', 'unknown']);
+  assert.deepEqual(spendingSeries('kind', {}), []);
 });
