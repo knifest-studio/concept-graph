@@ -24,7 +24,7 @@ import { nodeClipboardType, selectedGraph, readNodeClipboard, cloneSelection, co
 import { historyPeople as peopleInHistory, runsBy } from './history-filter.mjs';
 import { duplicateGesture, dropDrag, handBackSelection, handOverSelection, planDragDuplicate, positionChanges, retargetDrag } from './duplicate-drag.mjs';
 import './duplicate-drag.css';
-import { connectionColor, edgeDropCreatesPrompt, promptOverflows, arrowTargetAt, boardExtent, detachArrows, slideshowState, steppedSlide, slideshowOf, frameBox, foldedShift, cleanGroups, pruneGroups, ungroupTargets, canvasView, createViewCache, viewSize as measureView, visibleTitles, moveGroup, sectionContents, captureSections, moveCaptured, wrapBounds, alignSelection, freshOutputNodes, mergeAddedGroups, preserveFreshOutputGroups, mergeRemoteImageCaptions, preserveRemoteImageCaptions, stampTargetAt, attachStampAt, boxTouches, boxSelection, reselect, selectionBounds } from './canvas.mjs';
+import { connectionColor, edgeDropCreatesPrompt, promptOverflows, arrowTargetAt, boardExtent, detachArrows, slideshowState, steppedSlide, slideshowOf, frameBox, foldedShift, cleanGroups, pruneGroups, ungroupTargets, canvasView, createViewCache, viewSize as measureView, visibleTitles, moveGroup, sectionContents, captureSections, moveCaptured, wrapBounds, alignSelection, freshOutputNodes, mergeAddedGroups, preserveFreshOutputGroups, mergeRemoteImageCaptions, preserveRemoteImageCaptions, stampTargetAt, attachStampAt, boxTouches, curveTouches, boxSelection, reselect, selectionBounds } from './canvas.mjs';
 import { batchKinds, connectionPlan, readingOrder } from './multi-connect.mjs';
 import { Port } from './port.jsx';
 import { cloudHelperDownload, fetchHelperArchive, helperOutdated } from './helper-download.mjs';
@@ -71,7 +71,7 @@ import { ImageReveal, ImageRevealContext } from './ImageReveal.jsx';
 import { runPlaceholders } from './run-placeholders.mjs';
 import { PendingEdge } from './PendingEdge.jsx';
 import { ConnectionNumbers, NumberedEdge } from './NumberedEdge.jsx';
-import { connectionNumbers } from './edge-numbers.mjs';
+import { connectionNumbers, curveOf } from './edge-numbers.mjs';
 import { observePendingSpawns, pendingPulseKeyframes } from './pending-animation.mjs';
 import { generationFocusNodes, runRemains } from './generation-tray.mjs';
 import { switchNodeTemplate, templateFromNode } from './node-template.mjs';
@@ -2523,7 +2523,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const marquee = useRef(null), shiftGrab = useRef(null), nodeDragged = useRef(false);
   const marqueeDown = event => {
     const onPane = toolRef.current === 'select' && event.button === 0 && event.target.classList?.contains('react-flow__pane');
-    const base = onPane && event.shiftKey ? new Set([...nodeRef.current, ...groupRef.current, ...sectionRef.current].filter(item => item.selected).map(item => item.id)) : null;
+    const base = onPane && event.shiftKey ? new Set([...nodeRef.current, ...groupRef.current, ...sectionRef.current, ...edgeRef.current].filter(item => item.selected).map(item => item.id)) : null;
     marquee.current = onPane ? { base, ids: base } : null;
     // The click's own modifiers decide, even when the window missed the key press (it had no focus yet).
     if (toolRef.current === 'select') flowStore.setState({ multiSelectionActive: event.shiftKey || event.metaKey });
@@ -2534,8 +2534,8 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const boxSelect = () => {
     const ids = marquee.current?.ids, { nodeLookup, edgeLookup } = flowStore.getState();
     if (!ids) return;
-    // Connections follow their cards, as React Flow's box does.
-    const edgeIds = new Set([...edgeLookup.values()].filter(edge => ids.has(edge.source) || ids.has(edge.target)).map(edge => edge.id));
+    // Connections follow their cards, as React Flow's box does, and the box also picks the connections it crosses.
+    const edgeIds = new Set([...edgeLookup.values()].filter(edge => ids.has(edge.id) || ids.has(edge.source) || ids.has(edge.target)).map(edge => edge.id));
     for (const [list, put, picked, scope] of [[nodeRef, putNodes, ids, nodeLookup], [groupRef, putGroups, ids, nodeLookup], [sectionRef, putSections, ids, nodeLookup], [edgeRef, putEdges, edgeIds, edgeLookup]]) {
       const next = reselect(list.current, picked, scope);
       if (next !== list.current) put(next);
@@ -3492,7 +3492,14 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   useLayoutEffect(() => flowStore.subscribe(({ userSelectionActive, userSelectionRect: box, transform: [x, y, zoom], nodeLookup }, previous) => {
     if (!userSelectionActive || !box || box === previous.userSelectionRect || !marquee.current || mcpLocked.current) return;
     const area = { x: (box.x - x) / zoom, y: (box.y - y) / zoom, width: box.width / zoom, height: box.height / zoom };
-    marquee.current.ids = boxSelection(boxTouches(nodeLookup.values(), area, { x: box.startX, y: box.startY }), marquee.current.base);
+    const touched = boxTouches(nodeLookup.values(), area, { x: box.startX, y: box.startY });
+    // Connections it crosses, by the curves on screen: the box is in view, so every connection through it is drawn.
+    for (const element of canvasElement.current?.querySelectorAll('.react-flow__edge[data-id]') || []) {
+      if (element.classList.contains('pending-edge') || element.classList.contains('link-over')) continue;
+      const curve = curveOf(element.querySelector('.react-flow__edge-path')?.getAttribute('d'));
+      if (curve && curveTouches(curve, area)) touched.add(element.dataset.id);
+    }
+    marquee.current.ids = boxSelection(touched, marquee.current.base);
     boxSelect();
   }), []);
   // An output that lands off screen, inside a folded group or on a far zoomed-out crowded board is never drawn,

@@ -704,6 +704,20 @@ function segmentTouches([ax, ay], [bx, by], box) {
   return true;
 }
 
+// Whether a connection's curve (edge-numbers.mjs curveOf: x0, y0 … x3, y3) passes through the box, along 24 straight pieces.
+export function curveTouches(curve, box) {
+  const xs = [curve[0], curve[2], curve[4], curve[6]], ys = [curve[1], curve[3], curve[5], curve[7]];
+  if (Math.max(...xs) < box.x || Math.min(...xs) > box.x + box.width || Math.max(...ys) < box.y || Math.min(...ys) > box.y + box.height) return false;
+  const at = t => { const u = 1 - t, a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t; return [a * xs[0] + b * xs[1] + c * xs[2] + d * xs[3], a * ys[0] + b * ys[1] + c * ys[2] + d * ys[3]]; };
+  let previous = at(0);
+  for (let step = 1; step <= 24; step++) {
+    const point = at(step / 24);
+    if (segmentTouches(previous, point, box)) return true;
+    previous = point;
+  }
+  return false;
+}
+
 // A plain box selects what it touches. With Shift it flips what it touches against the selection the drag started from,
 // so passing back off an item restores it, as in FigJam.
 export function boxSelection(touched, base) {
