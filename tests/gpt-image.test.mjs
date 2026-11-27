@@ -621,6 +621,15 @@ runtimeTest('the room sends GPT Image the chosen size, quality and background, a
   assert.deepEqual(run.settings.applied, { imageSize: '2K', gptQuality: 'high', background: 'transparent' });
 });
 
+runtimeTest('GPT Image runs its own settings, not Nano Banana’s, and a page that shows only shared settings reloads first', async t => {
+  const app = setup(t, {}, { generator: 'nano-banana', nanoAspectRatio: '8:1', nanoImageSize: '4K', nanoThinking: 'high', gptAspectRatio: '3:4', gptQuality: 'low' }), calls = fake(t), path = `/api/boards/${app.board.id}/nano`;
+  const stale = await app.request(path, { method: 'POST', data: { nodeId: 'p', generator: 'gpt-image', settings: 1 } });
+  assert.equal(stale.status, 409); assert.equal(calls.length, 0);
+  assert.equal((await app.request(path, { method: 'POST', data: { nodeId: 'p', generator: 'gpt-image', settings: 2 } })).status, 202); await app.settle();
+  assert.deepEqual([calls[0].body.size, calls[0].body.quality], [`${gptImagePixels(4 / 3).width}x${gptImagePixels(4 / 3).height}`, 'low']);
+  assert.deepEqual(readCloudGraph(app.room.document).runs[0].settings, { requested: { aspectRatio: '3:4', gptQuality: 'low' }, applied: { aspectRatio: '3:4', gptQuality: 'low' } });
+});
+
 runtimeTest('large GPT Image variants go one (4K) or two (2K) at a time, so a room never holds four large answers at once', async t => {
   const app = setup(t, {}, { imageSize: '4K', variants: 4 }), path = `/api/boards/${app.board.id}/nano`;
   let active = 0, peak = 0;

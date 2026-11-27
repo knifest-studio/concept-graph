@@ -4,14 +4,15 @@ import { t } from './i18n.mjs';
 import './generator-picker.css';
 
 // Each model owns its run, timer and cancel control; changing the prompt's default cannot hide a sibling run.
-export function GeneratorButtons({ id, models, runs = {}, canRun, readOnly, userName, cloud, describe = false, run, cancel, connect, request, nano, gpt, fix, buttonRef, highlight }) {
+export function GeneratorButtons({ id, models, settings = {}, runs = {}, canRun, readOnly, userName, cloud, describe = false, run, cancel, connect, request, nano, gpt, fix, buttonRef, highlight }) {
   const line = status => `${status?.note || ''}${status?.budget ? ` · ${status.budget}` : ''}`;
   return <div className="generator-buttons nodrag nopan" role="group" aria-label={t('Generators')}>
     {models.map(({ generator, name, disabled, note }, index) => {
       const view = runs[generator] || {}, pending = view.active || view.starting, canCancel = !cloud || view.byName === userName;
       const label = describe ? t('Describe with {name}', { name }) : t('Generate with {name}', { name });
       const status = view.starting && !view.active ? t('Starting…') : canCancel ? view.timer : `(${view.byName || t('Teammate')})`;
-      const tip = !canRun ? describe ? t('Connect an image first') : t('Write a prompt first') : `${label}${pending ? ` · ${status}` : ''}${note ? ` · ${note}` : ''}`;
+      // The tooltip also names this model's own settings (2K · High), as the chip shows only the prompt's default model.
+      const tip = !canRun ? describe ? t('Connect an image first') : t('Write a prompt first') : `${label}${settings[generator] ? ` · ${settings[generator]}` : ''}${pending ? ` · ${status}` : ''}${note ? ` · ${note}` : ''}`;
       return <div key={generator} className={`generator-slot${pending ? ' pending' : ''}`}>
         <button ref={index === 0 ? buttonRef : undefined} type="button" className={`model-generate${generator === generators.nanoBanana ? ' nano' : ''}${highlight ? ' onboarding-highlight' : ''}`}
           data-analytics-name={label} aria-label={label} aria-busy={!!pending} data-tooltip={tip} disabled={readOnly || pending || disabled || !canRun} onClick={event => run(id, null, event, generator)}>

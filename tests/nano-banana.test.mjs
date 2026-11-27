@@ -315,8 +315,8 @@ test('Nano Banana prompts start and cancel through the board API, never through 
   doc.getMap('nodes').get('p').get('data').set('text', 'Edited just now');
   await generation.startNano('p');
   assert.equal(calls[0][0], '/api/boards/board/nano'); assert.equal(calls[0][1].method, 'POST');
-  // settings: 1 tells the room this page shows generation settings.
-  assert.deepEqual(JSON.parse(calls[0][1].body), { nodeId: 'p', generator: 'nano-banana', client: doc.clientID, clock: Y.getState(doc.store, doc.clientID), settings: 1 });
+  // settings: 2 tells the room this page shows each generator's own generation settings.
+  assert.deepEqual(JSON.parse(calls[0][1].body), { nodeId: 'p', generator: 'nano-banana', client: doc.clientID, clock: Y.getState(doc.store, doc.clientID), settings: 2 });
   assert.deepEqual(started, ['nano-run']);
   doc.getMap('runs').set('nano-run', { id: 'nano-run', nodeId: 'p', status: 'queued', provider: 'nano-banana', model: 'gemini-nano-banana-2.1', by: user, startedAt: '2026-11-04T10:00:00.000Z' });
   await generation.startNano('p');

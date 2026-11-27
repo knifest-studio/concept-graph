@@ -14,7 +14,7 @@ import { XYDrag } from '@xyflow/system';
 import '@xyflow/react/dist/style.css';
 import './style.css';
 import { formatDuration, runElapsed } from '../timing.mjs';
-import { codexGenerator, withGenerator, onePromptImages, generationFields, inheritedGeneration, generatorOf, takesGenerationSettings, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, describeTask, isDescribe, isGptImage, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, mainImageFor, uniqueModelName } from '../graph.mjs';
+import { codexGenerator, withGenerator, onePromptImages, sameGeneration, withModelGeneration, inheritedGeneration, generatorOf, takesGenerationSettings, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, describeTask, isDescribe, isGptImage, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, mainImageFor, uniqueModelName } from '../graph.mjs';
 import { ButtonHelp } from './ButtonHelp.jsx';
 import { nodeClipboardType, selectedGraph, readNodeClipboard, cloneSelection, copyImageToClipboard } from './clipboard.mjs';
 import { duplicateGesture, dropDrag, handBackSelection, handOverSelection, planDragDuplicate, positionChanges, retargetDrag } from './duplicate-drag.mjs';
@@ -39,7 +39,7 @@ import { discoveryKey, plainPrompt, readDiscovery, reusableDuplicate, writeDisco
 import { GeneratorButtons, VariantRow } from './GeneratorPicker.jsx';
 import { DeckAnimation } from './DeckAnimation.jsx';
 import { GenerationSettings } from './GenerationSettings.jsx';
-import { appliedSummary } from './generation-settings.mjs';
+import { appliedSummary, settingsSummary } from './generation-settings.mjs';
 import { ZoomableImage } from './ImageZoom.jsx';
 import { RunInputs } from './RunInputs.jsx';
 import { ModelNode as ModelCard, ModelDialog } from './ModelNode.jsx';
@@ -260,8 +260,8 @@ function ExpandedTextNode({ id, data, selected }) {
     {dictation.error && <div className="node-error nodrag" role="alert">{dictation.error}</div>}
     {/* The variant counts and the generation settings chip. Codex gets the count as a strict rule in its request. */}
     {!describe && <div className="variant-row nodrag"><VariantRow id={id} variants={data.variants || 1} choose={canvas.setVariants} disabled={view.readOnly} compact/>
-      <GenerationSettings id={id} data={data} generator={cloud ? generatorOf({ data }) : codexGenerator} readOnly={view.readOnly} references={view.images} cloud={cloud} change={canvas.setGenerationSettings}/></div>}
-    <GeneratorButtons id={id} {...offered} models={models} runs={modelViews} canRun={canRun} readOnly={view.readOnly} userName={view.userName} cloud={cloud} describe={describe} run={canvas.run} cancel={canvas.cancel} fix={canvas.fixReadiness} request={canvas.requestAccess} nano={nano} gpt={gpt} buttonRef={generateButton} highlight={view.highlight}/>
+      <GenerationSettings id={id} data={data} generator={cloud ? generatorOf({ data }) : codexGenerator} models={models.map(model => model.generator)} readOnly={view.readOnly} references={view.images} cloud={cloud} change={canvas.setGenerationSettings}/></div>}
+    <GeneratorButtons id={id} {...offered} models={models} settings={describe ? undefined : Object.fromEntries(models.map(({ generator }) => [generator, settingsSummary({ id, type: 'text', data }, generator)]))} runs={modelViews} canRun={canRun} readOnly={view.readOnly} userName={view.userName} cloud={cloud} describe={describe} run={canvas.run} cancel={canvas.cancel} fix={canvas.fixReadiness} request={canvas.requestAccess} nano={nano} gpt={gpt} buttonRef={generateButton} highlight={view.highlight}/>
     {view.inputs && <div className="node-inputs">{t('Inputs: {inputs}', { inputs: view.inputs })}</div>}
     {failure && <div className="node-error nodrag">{failureName} · {t(failure.error)}{!cloud && <button type="button" className="run-details-link" onClick={() => canvas.openRunDetails(failure.id)}>{t('View run details')}</button>}</div>}
     <Handle type="source" position={Position.Right} aria-label={t('Connect prompt to another node')}/>
@@ -2212,11 +2212,12 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   };
   // One undo step per choice in a prompt's generation settings; an undefined value clears that setting back to the
   // generator's default, so the stored data stays as it was before settings existed.
-  const setGenerationSettings = (nodeId, change) => {
-    const node = nodeRef.current.find(item => item.id === nodeId), keys = Object.keys(change).filter(key => Object.hasOwn(generationFields, key));
-    if (mcpLocked.current || readOnlyRef.current || !takesGenerationSettings(node) || keys.every(key => node.data[key] === (generationFields[key].includes(change[key]) ? change[key] : undefined))) return;
+  // A choice is the given generator's own (graph.mjs withModelGeneration), so it never changes what another one uses.
+  const setGenerationSettings = (nodeId, generator, change) => {
+    const node = nodeRef.current.find(item => item.id === nodeId);
+    if (mcpLocked.current || readOnlyRef.current || !takesGenerationSettings(node) || sameGeneration(node.data, withModelGeneration(node.data, generator, change))) return;
     checkpoint();
-    putNodes(current => current.map(item => { if (item.id !== nodeId) return item; const data = { ...item.data }; for (const key of keys) { if (generationFields[key].includes(change[key])) data[key] = change[key]; else delete data[key]; } return { ...item, data }; }));
+    putNodes(current => current.map(item => item.id === nodeId ? { ...item, data: withModelGeneration(item.data, generator, change) } : item));
     markDirty();
   };
   const setUpscale = (nodeId, change) => {

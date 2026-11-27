@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useStore } from '@xyflow/react';
-import { aspectRatios, codexGenerator, generationCapabilities, generationFields, generationReasons, generators, ratioAspect, resolveGeneration } from '../graph.mjs';
+import { aspectRatios, codexGenerator, generationCapabilities, generationFor, generationReasons, generators, modelGenerationFields, ratioAspect, resolveGeneration } from '../graph.mjs';
 import { costLine, generatorNames, partsText, popoverMargin, settingLabel, settingParts, settingsPosition } from './generation-settings.mjs';
 import { matchShortcut } from './shortcuts.mjs';
 import { t } from './i18n.mjs';
@@ -22,13 +22,14 @@ const Sliders = () => <svg width="12" height="12" viewBox="0 0 24 24" fill="none
  * The settings chip at the right end of an image prompt's variants row, and the popover it opens. The popover lives in
  * screen space (a portal over the board), so it stays readable at any zoom and never changes the card's size; it closes
  * on Escape, a click elsewhere, any pan or zoom, and with the card itself (deleted, zoomed out to a light card, another
- * board). Viewers can open it to see the settings; every control is then disabled.
+ * board). Viewers can open it to see the settings; every control is then disabled. The chip shows the prompt's default
+ * generator; the popover has a tab for each generator the prompt can run (`models`), each with its own settings.
  */
-export function GenerationSettings({ id, data, generator, readOnly, references = 0, cloud = true, change }) {
+export function GenerationSettings({ id, data, generator, models = [generator], readOnly, references = 0, cloud = true, change }) {
   const [open, setOpen] = useState(false), chip = useRef(null), popoverId = useId();
-  // GPT Image keeps a masked image's shape. Only a GPT prompt with a chosen shape or an open popover looks, and only at its
+  // GPT Image keeps a masked image's shape. Only a GPT prompt with a chosen shape, or an open popover with GPT Image, looks, and only at its
   // own incoming connections (React Flow's lookup), so a large board's cards never walk all of its edges.
-  const masked = useStore(state => generator === generators.gptImage && (open || data.aspectRatio !== undefined)
+  const gpt = generators.gptImage, masked = useStore(state => (open ? generator === gpt || models.includes(gpt) : generator === gpt && generationFor(data, gpt).aspectRatio !== undefined)
     && [...(state.connectionLookup.get(`${id}-target`)?.values() || [])].some(connection => { const source = state.nodeLookup.get(connection.source); return source?.type === 'image' && !!source.data?.mask; }));
   const node = { id, type: 'text', data }, parts = settingParts(node, generator, { mask: masked });
   const full = parts.map(part => part.off ? `${part.text} (${t(part.reason)})` : part.text).join(' · ') || partsText(parts);
@@ -39,18 +40,21 @@ export function GenerationSettings({ id, data, generator, readOnly, references =
       onClick={() => setOpen(value => !value)} onKeyDown={event => { if (event.key === 'Escape' && open) { event.stopPropagation(); setOpen(false); } }}>
       <Sliders/><span className="gen-settings-chip-text">{parts.length ? parts.map((part, index) => <React.Fragment key={part.key}>{index ? ' · ' : ''}<span className={part.off ? 'off' : undefined}>{part.text}</span></React.Fragment>) : partsText(parts)}</span>
     </button>
-    {open && <SettingsPopover id={popoverId} node={node} generator={generator} readOnly={readOnly} references={references} cloud={cloud} masked={masked} change={change} chip={chip} close={focusChip => { setOpen(false); if (focusChip) chip.current?.focus({ preventScroll: true }); }}/>}
+    {open && <SettingsPopover id={popoverId} node={node} generator={generator} models={models} readOnly={readOnly} references={references} cloud={cloud} masked={masked} change={change} chip={chip} close={focusChip => { setOpen(false); if (focusChip) chip.current?.focus({ preventScroll: true }); }}/>}
   </>;
 }
 
-function SettingsPopover({ id, node, generator, readOnly, references, cloud, masked, change, chip, close }) {
+function SettingsPopover({ id, node, generator: chosen, models, readOnly, references, cloud, masked: maskedGpt, change, chip, close }) {
   const popover = useRef(null), content = useRef(null), [position, setPosition] = useState(null), closing = useRef(close), place = useRef(null);
   closing.current = close;
+  // It opens on the prompt's default generator; a tab only shows another one's settings and changes no default.
+  const tabs = models.includes(chosen) ? models : [chosen, ...models], [generator, setGenerator] = useState(chosen), tabList = useRef(null);
+  const masked = maskedGpt && generator === generators.gptImage;
   const { requested, unsupported } = resolveGeneration(node, generator, { mask: masked }), capabilities = generationCapabilities[generator] || generationCapabilities[codexGenerator];
-  const [more, setMore] = useState(() => moreRatios.includes(requested.aspectRatio));
+  const [opened, setMore] = useState(false), more = opened || moreRatios.includes(requested.aspectRatio);
   // Any pan or zoom moves the card away from the popover, so the popover closes instead of floating over the wrong place.
-  const transform = useStore(state => state.transform), opened = useRef(transform);
-  useEffect(() => { if (transform.some((value, index) => value !== opened.current[index])) closing.current(false); }, [transform]);
+  const transform = useStore(state => state.transform), openedAt = useRef(transform);
+  useEffect(() => { if (transform.some((value, index) => value !== openedAt.current[index])) closing.current(false); }, [transform]);
   // Placed again whenever its content, the card or the window changes size, and when the card moves (a teammate dragging
   // it, say): the card grows after the popover opens, as the click that opened it also selects the card and that adds its
   // readiness row. The height is the content's own, so a popover held to the room it has can still grow into more.
@@ -84,7 +88,7 @@ function SettingsPopover({ id, node, generator, readOnly, references, cloud, mas
     document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', escape);
     return () => { document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', escape); };
   }, []);
-  const set = (key, value) => change(node.id, { [key]: value });
+  const set = (key, value) => change(node.id, generator, { [key]: value });
   // A choice: pressed when it is the stored value (undefined: nothing stored). A stored value the generator cannot use stays
   // pressed but dimmed, so it can be seen and changed; it is never sent. Disabled choices say why.
   const option = (key, value, label, { reason, pressed = value === undefined ? requested[key] === undefined : requested[key] === value, icon, beta, onPick = () => set(key, value) } = {}) => {
@@ -104,14 +108,22 @@ function SettingsPopover({ id, node, generator, readOnly, references, cloud, mas
       // Undo and redo still reach it, so a choice made here can be taken back from here.
       if (!matchShortcut(event, { ids: boardKeys })) event.stopPropagation();
       // Tabbing past either end goes back to the chip instead of leaving focus nowhere at the end of the page.
-      const controls = [...popover.current.querySelectorAll('button:not(:disabled)')], at = controls.indexOf(document.activeElement);
+      const controls = [...popover.current.querySelectorAll('button:not(:disabled):not([tabindex="-1"])')], at = controls.indexOf(document.activeElement);
       if (event.key === 'Tab' && (event.shiftKey ? at <= 0 : at === controls.length - 1)) { event.preventDefault(); close(true); }
     }}
     onBlur={event => { if (event.relatedTarget && !popover.current?.contains(event.relatedTarget) && !chip.current?.contains(event.relatedTarget)) close(false); }}
     // Clicks stay with the popover: on the board they would select the prompt or open its menu.
     onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onContextMenu={event => event.stopPropagation()}>
     <div ref={content}>
-    <header><strong>{t('Generation settings')}</strong><span>{generatorNames[generator] || generatorNames[codexGenerator]}</span></header>
+    <header><strong>{t('Generation settings')}</strong>{tabs.length < 2 && <span>{generatorNames[generator] || generatorNames[codexGenerator]}</span>}</header>
+    {tabs.length > 1 && <div ref={tabList} className="gen-settings-tabs" role="tablist" aria-label={t('Generators')} onKeyDown={event => {
+      const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const next = tabs[(tabs.indexOf(generator) + step + tabs.length) % tabs.length];
+      setGenerator(next); tabList.current?.querySelector(`[data-generator="${next}"]`)?.focus();
+    }}>{tabs.map(model => <button key={model} type="button" role="tab" data-generator={model} className={model === generators.gptImage ? 'gpt' : undefined} aria-selected={model === generator} tabIndex={model === generator ? 0 : -1}
+      onClick={() => setGenerator(model)}>{generatorNames[model] || generatorNames[codexGenerator]}</button>)}</div>}
     {row(t('Aspect'), <div className="gen-settings-options">{option('aspectRatio', undefined, t('Auto'))}{firstRatios.map(ratioOption)}{more ? moreRatios.map(ratioOption)
       : <button type="button" className="gen-settings-more" aria-expanded="false" onClick={() => setMore(true)}>{t('More…')}</button>}</div>,
       masked ? t(generationReasons.masked) : capabilities.guidance ? t('Added to the prompt as a hint') : null)}
@@ -123,8 +135,8 @@ function SettingsPopover({ id, node, generator, readOnly, references, cloud, mas
     {capabilities.shown.includes('gptQuality') && row(t('Quality'), <div className="gen-settings-options">{['low', undefined, 'high'].map(value => option('gptQuality', value, settingLabel('gptQuality', value)))}</div>)}
     {row(t('Background'), <div className="gen-settings-options">{option('background', undefined, t('Normal'))}{option('background', 'transparent', t('Transparent'), { reason: capabilities.background.length ? undefined : generationReasons.nanoBackground })}</div>)}
     <footer><span className="gen-settings-cost" data-tooltip={generator === codexGenerator ? undefined : t('Held from the team budget when the run starts; the real cost is recorded when it finishes.')}>{costLine(node, generator, { references, cloud })}</span>
-      <button type="button" className="gen-settings-reset" disabled={readOnly || !Object.keys(generationFields).some(key => node.data[key] !== undefined) || undefined} data-tooltip={readOnly ? t(viewOnly) : undefined}
-        onClick={() => change(node.id, Object.fromEntries(Object.keys(generationFields).map(key => [key, undefined])))}>{t('Reset')}</button></footer>
+      <button type="button" className="gen-settings-reset" disabled={readOnly || !Object.keys(requested).length || undefined} data-tooltip={readOnly ? t(viewOnly) : undefined}
+        onClick={() => change(node.id, generator, Object.fromEntries(Object.keys(modelGenerationFields[generator] || modelGenerationFields[codexGenerator]).map(key => [key, undefined])))}>{t('Reset')}</button></footer>
     </div>
   </div>, document.body);
 }

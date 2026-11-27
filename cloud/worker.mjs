@@ -139,9 +139,9 @@ async function nanoRoute(request, env, user, url, boardId, runId) {
   const input = await body(request), counter = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
   if (typeof input.nodeId !== 'string' || !input.nodeId || input.nodeId.length > 120) return error('Choose a prompt to generate.', 400);
   if (input.generator !== undefined && !isSiteGenerator(input.generator)) return error('Choose a site generator.', 400);
-  // `settings: 1` comes from pages that show generation settings; the room refuses older pages a run that uses them, in
-  // the browser's language, since those pages cannot translate the refusal.
-  const result = await (await getServerByName(env.BoardRoom, boardId)).startNano({ nodeId: input.nodeId, generator: input.generator, view: input.view, client: counter(input.client), clock: counter(input.clock), requester: user, settings: input.settings === 1, siteOrigin: url.origin, languages: request.headers.get('Accept-Language')?.slice(0, 200) });
+  // `settings: 1` comes from pages that show generation settings, `2` from those that show each generator's own; the room
+  // refuses older pages a run that uses what they cannot show, in the browser's language, since they cannot translate it.
+  const result = await (await getServerByName(env.BoardRoom, boardId)).startNano({ nodeId: input.nodeId, generator: input.generator, view: input.view, client: counter(input.client), clock: counter(input.clock), requester: user, settings: [1, 2].includes(input.settings) ? input.settings : 0, siteOrigin: url.origin, languages: request.headers.get('Accept-Language')?.slice(0, 200) });
   return result.error ? json({ error: result.error, ...(result.resizeAssets ? { resizeAssets: result.resizeAssets } : {}) }, result.status) : json({ run: result.run }, 202);
 }
 
