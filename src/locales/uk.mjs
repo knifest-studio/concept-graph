@@ -543,6 +543,8 @@ export default {
   '{count} person here: {names}': ['{count} людина тут: {names}', '{count} людини тут: {names}', '{count} людей тут: {names}', '{count} людини тут: {names}'],
   'Pages': 'Сторінки',
   'PAGES': 'СТОРІНКИ',
+  'IMAGES': 'ЗОБРАЖЕННЯ',
+  'VIDEO': 'ВІДЕО',
   'Add page': 'Додати сторінку',
   'Page name': 'Назва сторінки',
 
@@ -632,7 +634,8 @@ export default {
   'Team this month': 'Команда за місяць',
   'Reference': 'Референс',
   '+ Text prompt': '+ Текстовий промпт',
-  'Upload 3D': 'Завантажити 3D',
+  'Upload 3D': 'З файлу',
+  'Add 3D model files from your computer': 'Додати файли 3D-моделей зі свого комп’ютера',
   '{count} more custom node': ['Ще {count} кастомна нода', 'Ще {count} кастомні ноди', 'Ще {count} кастомних нод', 'Ще {count} кастомної ноди'],
   '{left} of {limit} left': 'Залишилося {left} з {limit}',
   'Images left today': 'Залишилося зображень сьогодні',

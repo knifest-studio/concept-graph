@@ -412,15 +412,17 @@ button,a,.image-collapse,.image-prompt-from,.image-expand,.image-shade{transitio
 :where(.board-modal) :is(.share-actions,.preferences-actions,.template-editor-actions,.template-details-actions,.agent-connect-actions){position:sticky;bottom:0;z-index:1;background:var(--panel);box-shadow:0 30px 0 var(--panel),0 -10px 10px -2px var(--panel)}
 /* A short window: the sidebar's tools become tiles so custom nodes stay in view; full names stay in the tooltips. */
 .tool-short{display:none}
+/* The Create tools come in groups by what they make (images, 3D, video), each under a small title. */
+.tool-list>.tool-group-title{display:block;margin:10px 0 2px;padding:0 6px}
 .custom-nodes-more{position:sticky;bottom:10px;z-index:3;align-self:center;margin:-28px 0 4px;padding:5px 12px;border-radius:99px;font-size:11px;color:var(--purple);background:var(--panel);border:1px solid color-mix(in srgb,var(--purple) 45%,var(--border));box-shadow:var(--shadow);white-space:nowrap}
 .custom-nodes-more .more-short{display:none}
 @media(max-width:650px){.custom-nodes-more{padding:4px 9px}.custom-nodes-more .more-long{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.custom-nodes-more .more-short{display:inline}}
 @media(max-height:860px){
 .sidebar>.board-pages{padding-top:12px}.board-pages{padding-bottom:8px}
 .tool-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;padding:10px 12px}
+.tool-list>.tool-group-title{grid-column:1/-1;margin:6px 0 0;padding:0 2px}
 .tool-list>.add-prompt-tool{grid-column:1/-1;margin-bottom:3px}
 .tool-list>button:not(.add-prompt-tool){flex-direction:column;justify-content:center;gap:3px;padding:6px 2px;text-align:center;border:1px solid var(--border);border-radius:8px;font-size:10px;line-height:1.2}
-.tool-list>button:nth-child(6):last-child{grid-column:span 2}
 .tool-list>button:not(.add-prompt-tool) .tool-icon{width:26px;height:26px}
 .tool-list>button:not(.add-prompt-tool)>.tool-name{display:none}.tool-list>button:not(.add-prompt-tool)>.tool-short{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .custom-nodes:has(.custom-nodes-list) .custom-nodes-subtitle{display:none}
