@@ -1046,6 +1046,8 @@ async function fakeSam3(t, sheet, { boxes = true, empty = false } = {}) {
   const found = await findThings(sheet, 16), masks = new Map(found.masks.map((mask, index) => [`https://v3.fal.media/files/mask-${index}.png`, mask.png]));
   const queue = 'https://queue.fal.run/fal-ai/sam-3/requests/job-1', calls = [];
   t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    // Gemini first turns the node's text into the thing's name (cloud/extract.mjs extractConcept).
+    if (String(url).endsWith('/v1beta/interactions')) return Response.json({ outputs: [{ type: 'text', text: 'Shape' }] });
     calls.push({ url: String(url), auth: init.headers?.Authorization, body: init.body && JSON.parse(init.body) });
     if (String(url) === 'https://queue.fal.run/fal-ai/sam-3/image') return Response.json({ request_id: 'job-1', status_url: `${queue}/status`, response_url: queue, cancel_url: `${queue}/cancel` });
     if (String(url) === `${queue}/status/stream`) return new Response('data: {"status":"COMPLETED"}\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
@@ -1069,7 +1071,7 @@ runtimeTest('Extract cuts every thing SAM 3 finds out of the original pixels, ea
   await settle();
   const [submit] = calls;
   assert.equal(submit.auth, 'Key fal-test-key');
-  assert.deepEqual({ ...submit.body, image_url: submit.body.image_url.slice(0, 22) }, { image_url: 'data:image/png;base64,', prompt: 'shapes', apply_mask: false, return_multiple_masks: true, max_masks: 16, include_boxes: true, include_scores: true, output_format: 'png' });
+  assert.deepEqual({ ...submit.body, image_url: submit.body.image_url.slice(0, 22) }, { image_url: 'data:image/png;base64,', prompt: 'shape', apply_mask: false, return_multiple_masks: true, max_masks: 16, include_boxes: true, include_scores: true, output_format: 'png' });
   const graph = readCloudGraph(boardRoom.document), run = graph.runs.find(item => item.id === result.run.id);
   assert.deepEqual({ status: run.status, task: run.task, model: run.model }, { status: 'completed', task: 'extract', model: 'fal-ai/sam-3/image' });
   // Three things, three image nodes, in reading order: the square and the circle on top, left to right, then the bar.
@@ -1115,7 +1117,7 @@ runtimeTest('Extract as rectangles keeps what is behind each thing; masks withou
   graph = readCloudGraph(boardRoom.document);
   const failed = graph.runs.find(item => item.id === second.run.id);
   assert.equal(failed.status, 'failed');
-  assert.match(failed.error, /Found no “shapes”/);
+  assert.match(failed.error, /Found no “shape” \(from “shapes”\)/);
   // The empty answer was still a paid request, but it uses no daily image.
   assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 1, teamSpentUsd: .01 });
   // Without text there is nothing to run.

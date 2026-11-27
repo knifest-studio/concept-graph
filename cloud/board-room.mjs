@@ -3,7 +3,7 @@ import { model3dInput, model3dOutputSettings } from '../src/model3d-generation.m
 import { isRetopo, retopoTask, retopoOutputSettings } from '../src/retopo-generation.mjs';
 import { generateRetopo, retopoRequest, retopoSourceProblem } from './retopo.mjs';
 import { splitSources } from '../src/split-node.mjs';
-import { cutElements, extractRequest, falExtract } from './extract.mjs';
+import { cutElements, extractConcept, extractRequest, falExtract } from './extract.mjs';
 import { falVideo, videoRequest, videoFile, storeVideoMp4 } from './video.mjs';
 import { signVideoInput } from './auth.mjs';
 import { YServer } from 'y-partyserver';
@@ -982,9 +982,12 @@ export class BoardRoom extends YServer {
     const { request } = job, image = request.images[index], signal = job.controller.signal, settings = upscaleSettings(this.env);
     signal.throwIfAborted();
     this.startedUpscale(job);
-    const elements = await falExtract({ key: this.env.FAL_KEY, endpoint: settings.endpoint, prompt: request.prompt, imageUrl: `data:${reference.mimeType};base64,${reference.data}`, signal, onQueued: () => { result.usd = extractUsd; } });
+    // Every image of one run looks for the same thing, so the request is turned into SAM 3's phrase once.
+    job.concept ||= extractConcept(request.prompt, { key: this.env.GEMINI_API_KEY, endpoint: nanoSettings(this.env).endpoint, signal });
+    const concept = await job.concept;
+    const elements = await falExtract({ key: this.env.FAL_KEY, endpoint: settings.endpoint, prompt: concept, imageUrl: `data:${reference.mimeType};base64,${reference.data}`, signal, onQueued: () => { result.usd = extractUsd; } });
     result.usd = extractUsd;
-    const none = () => new NanoError('bad_request', `Found no “${request.prompt}” in “${image.label || 'the image'}”.`);
+    const none = () => new NanoError('bad_request', `Found no “${concept}”${concept === request.prompt ? '' : ` (from “${request.prompt}”)`} in “${image.label || 'the image'}”.`);
     if (!elements.length) throw none();
     const stopped = () => job.cancelled || terminalRun(this.document.getMap('runs').get(job.run.id)?.status);
     let number = 0;

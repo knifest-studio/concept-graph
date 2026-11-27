@@ -7,7 +7,7 @@
 import { extractModeOf, runInputs } from '../graph.mjs';
 import { falQueue, falResultUrl, safeFalEndpoint } from './fal-queue.mjs';
 import { imageTypes } from './assets.mjs';
-import { NanoError } from './nano-banana.mjs';
+import { NanoError, describeModel, describeResult, nanoRequest } from './nano-banana.mjs';
 import { maskBounds, maskedPng, readPng, reframePngs } from './png-frame.mjs';
 import { encoded, pngSheet } from './split-image.mjs';
 
@@ -18,6 +18,26 @@ export const maxExtractElements = 16, minExtractScore = .3;
 export function extractRequest(graph, nodeId) {
   const { target, images } = runInputs(graph, nodeId);
   return { extract: true, target, images, prompt: target.data.text.trim().slice(0, 500), mode: extractModeOf(target) };
+}
+
+// SAM 3 finds what a short English noun phrase names ("box", "red car"), but people write requests: "extract boxes",
+// "вирізати персонажів". Gemini, on the site's key (a text-only flash-lite call, a fraction of a cent, not counted),
+// turns the request into that phrase; without the key or if it fails, leading instruction words are dropped instead.
+const instruction = /^(?:please\s+)?(?:extract|cut(?:\s+out)?|crop|find|get|select|isolate|segment|separate|pull(?:\s+out)?|take|grab|show)\s+(?:(?:all|every|each|the)\s+)*/i;
+export const plainConcept = prompt => prompt.replace(instruction, '').replace(/[.!?]+$/, '').trim() || prompt.trim();
+export const conceptPrompt = request => `Someone wants to cut things out of an image. Their request: "${request}". Reply with only the English noun phrase, 1 to 4 words, singular, that names one such thing for an open-vocabulary segmentation model, for example "box", "red car" or "character".`;
+export async function extractConcept(prompt, { key, endpoint, signal, fetcher = fetch }) {
+  const plain = plainConcept(prompt);
+  if (!key) return plain;
+  try {
+    const { url, init } = nanoRequest(conceptPrompt(prompt), [], { key, endpoint }, describeModel);
+    const response = await fetcher(url, { ...init, signal });
+    const phrase = describeResult(response.status, await response.json().catch(() => null)).text.split('\n')[0].replace(/^["'«“\s]+|["'»”.\s]+$/g, '');
+    return /^[\p{L}\p{N}][\p{L}\p{N} '-]{0,59}$/u.test(phrase) ? phrase.toLowerCase() : plain;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return plain;
+  }
 }
 
 export const extractInput = (prompt, imageUrl) => ({ image_url: imageUrl, prompt, apply_mask: false, return_multiple_masks: true, max_masks: maxExtractElements,
