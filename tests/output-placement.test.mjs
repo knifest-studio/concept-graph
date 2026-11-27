@@ -152,6 +152,15 @@ test('a 3D run keeps one model-shaped slot per connected image, stacked, and its
   }
 });
 
+test('3D placeholders follow the saved call count after the inputs are disconnected', () => {
+  const run = job({ task: 'model3d', provider: 'nano-banana', outputCount: 16, variantsStarted: 4 });
+  const graph = board([prompt('p', 0, 0, { text: '', task: 'model3d' })], { runs: [run] });
+  const slots = shown(graph);
+  assert.equal(slots.length, 16);
+  assert.ok(slots.slice(0, 4).every(slot => slot.data.status === 'Generating 3D'));
+  assert.ok(slots.slice(4).every(slot => slot.data.status === 'Queued'));
+});
+
 test('arrows and attached stamps never move a result; drawings and loose stamps do, level with the prompt', () => {
   const arrow = { id: 'arrow', type: 'arrow', position: { x: 300, y: -100 }, data: { from: { x: 300, y: -100 }, to: { x: 1400, y: 1200 }, color: '#6b6e89' } };
   const attached = { id: 'like', type: 'stamp', position: { x: 380, y: 10 }, data: { stamp: 'like', attachedTo: 'p' } };

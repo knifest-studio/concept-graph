@@ -18,7 +18,7 @@ const callSource = value => ['agent', 'browser'].includes(value) ? value : null;
 export const spendKinds = ['nano', 'gpt', 'describe', 'upscale', 'model3d', 'video'];
 const spendKind = kind => spendKinds.includes(kind) ? kind : null;
 // Whose key a paid call ran on, for the Spending chart's split by bill; rows from before Nov 23 2026 have none.
-export const spendProviders = ['google', 'openai', 'fal'];
+export const spendProviders = ['google', 'openai', 'fal', 'tripo'];
 const spendProvider = provider => spendProviders.includes(provider) ? provider : null;
 // The provider of a row, or of an older row whose kind ran on one key only; older upscales and descriptions stay unknown.
 const providerOf = `COALESCE(provider, CASE kind WHEN 'nano' THEN 'google' WHEN 'gpt' THEN 'openai' WHEN 'model3d' THEN 'fal' WHEN 'video' THEN 'fal' END)`;
@@ -278,7 +278,7 @@ export class Directory extends DurableObject {
     return { usedToday: totals.usedToday.get(email) || 0, teamSpentUsd: totals.teamSpentUsd, ...(Object.keys(paused).length ? { paused } : {}) };
   }
 
-  // Keys paused after a billing or key error, by provider (google, openai, fal). Stored, because an idle Directory is
+  // Keys paused after a billing or key error, by provider. Stored, because an idle Directory is
   // evicted and would forget a pause early (seen locally), and read into memory once per wake: every status poll asks.
   // A pause renewed soon after the last one keeps its start, so `since` says how long the key has been failing.
   pausedKeys(now = Date.now()) {
@@ -326,7 +326,8 @@ export class Directory extends DurableObject {
     for (const estimateUsd of estimates) {
       // The same words reserveNano would answer with after reserving the calls that fit.
       if (images && usedToday + fit + images > dailyImages) return { error: `Daily limit reached (${Math.min(usedToday + fit, dailyImages)}/${dailyImages}).`, status: 429, fit };
-      if (spent + estimateUsd > monthlyUsd) return { error: 'Team budget for this month is used up.', status: 429, fit };
+      // Decimal per-model prices can accumulate just above an exact budget in binary arithmetic.
+      if (spent + estimateUsd - monthlyUsd > Number.EPSILON * Math.max(1, monthlyUsd, spent) * estimates.length) return { error: 'Team budget for this month is used up.', status: 429, fit };
       spent += estimateUsd; fit++;
     }
     const day = new Date(now).toISOString().slice(0, 10), rows = estimates.map(usd => ({ id: crypto.randomUUID(), usd }));

@@ -4,3 +4,4 @@
 @media(max-width:680px){.model-dialog .model-content{flex-direction:column;overflow:auto}.model-dialog .model-content>.model-viewer-area{flex:1 0 40vh;min-height:240px}.model-dialog .model-info{width:100%;overflow:visible;border-left:0;border-top:1px solid var(--border)}.model-dialog .model-info dl>div{grid-template-columns:120px minmax(0,1fr)}}
 
 .model-placeholder{display:flex;align-items:center;justify-content:center;width:100%;height:100%;color:var(--muted);background:var(--bg)}
+.model-actions .model-download{color:var(--blue)}.model-actions button.model-download:disabled{opacity:.6;cursor:progress}

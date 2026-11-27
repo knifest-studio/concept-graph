@@ -18,7 +18,7 @@ export function formatElapsed(milliseconds) {
 // The cloud marks a run that placed some of its images as completed and says what the others ran into, e.g.
 // "4 of 16 variants failed: A reference image is too large".
 export function partialFailure(error) {
-  const match = /^(\d+) of (\d+) (?:variants|images) failed: ([\s\S]*)$/.exec(String(error || '').trim());
+  const match = /^(\d+) of (\d+) (?:variants|images|models) failed: ([\s\S]*)$/.exec(String(error || '').trim());
   return match ? { failed: Number(match[1]), total: Number(match[2]), reason: match[3].trim() } : null;
 }
 
@@ -39,7 +39,9 @@ function rowStatus(run, kind, count) {
   if (kind === 'done') return { status: done };
   const partial = partialFailure(run.error);
   if (!partial) return { status: done, reason: t(run.error).split(/\r?\n/)[0] };
-  return { status: plural(partial.total, 'Done · {done} of {count} image · {failed} failed', 'Done · {done} of {count} images · {failed} failed', { done: Math.max(0, partial.total - partial.failed), failed: partial.failed }), reason: t(partial.reason).split(/\r?\n/)[0] };
+  const labels = run.task === 'model3d' ? ['Done · {done} of {count} model · {failed} failed', 'Done · {done} of {count} models · {failed} failed']
+    : ['Done · {done} of {count} image · {failed} failed', 'Done · {done} of {count} images · {failed} failed'];
+  return { status: plural(partial.total, ...labels, { done: Math.max(0, partial.total - partial.failed), failed: partial.failed }), reason: t(partial.reason).split(/\r?\n/)[0] };
 }
 
 // Rows for the generations tray, one per run. `previous` is the last result (so a row remembers when it settled and when

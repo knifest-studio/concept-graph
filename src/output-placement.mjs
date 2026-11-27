@@ -28,8 +28,8 @@ const runKey = run => String(run.createdAt || run.startedAt || '');
 const runOrder = (a, b) => runKey(a) < runKey(b) ? -1 : runKey(a) > runKey(b) ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 
 /**
- * Every result a run will make, in order: a site generator makes its variants, an upscale or 3D node one image or model
- * per connected image, a describe node one text, Codex its chosen count (or one image at a time without one). Each slot
+ * Every result a run will make, in order: the planned 3D calls, one upscale per image, one description, or the requested
+ * image variants (Codex can also make one image at a time without a count). Each slot
  * carries the shape it is expected to have.
  */
 export function expectedOutputs(graph, run, prompt = graph.nodes.find(node => node.id === run.nodeId)) {
@@ -37,7 +37,8 @@ export function expectedOutputs(graph, run, prompt = graph.nodes.find(node => no
   let connected;
   const sources = () => connected ||= [...new Set(graph.edges.filter(edge => edge.target === run.nodeId).map(edge => edge.source))]
     .map(id => graph.nodes.find(node => node.id === id)).filter(node => node?.type === 'image');
-  const count = describe ? 1 : upscale ? run.images?.length || run.snapshot?.filter(node => node.type === 'image').length || sources().length || 1
+  const modelCount = model3d && Number.isSafeInteger(run.outputCount) && run.outputCount >= 1 && run.outputCount <= 16 && run.outputCount;
+  const count = describe ? 1 : upscale ? modelCount || run.inputs?.length || run.images?.length || run.snapshot?.filter(node => node.type === 'image').length || sources().length || 1
     : isSiteGenerator(run.provider) ? run.variants || 1 : Math.max(run.variants || 1, codexImageActive(run) ? outputIds.length + 1 : 1);
   const target = run.target || prompt, inputs = run.snapshot ? run.snapshot.filter(node => node.type === 'image') : sources();
   // A shape the run asked for and its generator uses (run.settings, written when it started) is the shape it will have.

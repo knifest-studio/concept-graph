@@ -1,0 +1,62 @@
+/* 3D generator card: the upscale card's look and amber colour, with per-model settings like the video card. */
+.model3d-prompt.model3d-prompt{width:310px;height:auto;max-height:none;display:flex;flex-direction:column}
+.model3d-prompt>header{gap:6px}
+.model3d-prompt .run-controls .run-button{gap:5px;max-width:170px}
+.model3d-prompt .run-controls .run-button .model-spinner{width:10px;height:10px}
+.mesh-body{display:flex;flex-direction:column;gap:9px;padding-bottom:14px}
+.mesh-compact{padding-bottom:4px}
+.model3d-prompt .mesh-settings-toggle{opacity:1}
+.mesh-settings-toggle svg{transform:rotate(90deg);transition:transform .15s}
+.mesh-settings-toggle[aria-expanded=true] svg{transform:rotate(-90deg)}
+.model3d-prompt .text-node-collapse:disabled{cursor:default}
+.mesh-body>*:not(.upscale-settings){margin:0 16px}
+.mesh-models{position:relative;padding-bottom:0;padding-right:46px}
+.mesh-models>.mesh-settings-toggle{position:absolute;right:12px;top:11px;padding:0;display:grid;place-items:center}
+.mesh-models .upscale-options button{padding:5px 8px}
+.mesh-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.mesh-field>span:first-child{font-size:10px;font-weight:600;color:var(--muted)}
+.mesh-fixed{flex-direction:row;flex-wrap:wrap;align-items:baseline;column-gap:8px}
+.mesh-fixed>strong{font-size:12px;font-weight:650;color:var(--text)}
+.mesh-fixed>small{flex-basis:100%}
+.mesh-field small,.mesh-faces small{font-size:9px;line-height:1.4;color:var(--muted)}
+.mesh-segments{display:flex;gap:3px;padding:2px;border:1px solid var(--border);border-radius:7px;background:var(--bg)}
+.mesh-segments button{flex:1;min-width:0;height:24px;padding:0 6px;border-radius:5px;font-size:11px;font-weight:600;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .12s,color .12s}
+.mesh-segments button:hover:not(:disabled){color:var(--text)}
+.mesh-segments button[aria-checked=true]{background:var(--upscale);color:#fff}
+:root[data-theme=dark] .mesh-segments button[aria-checked=true]{color:#1d1406}
+.mesh-segments button:disabled{cursor:default}
+.mesh-segments button:disabled:not([aria-checked=true]){opacity:.55}
+.mesh-inputs{display:flex;flex-direction:column;gap:5px}
+.mesh-empty{margin:0;font-size:10px;line-height:1.5;color:var(--muted);padding:8px 10px;border:1px dashed var(--border);border-radius:8px}
+.mesh-input{display:grid;grid-template-columns:38px auto minmax(0,1fr) 22px;align-items:center;gap:7px;padding:4px;border:1px solid var(--border);border-radius:8px;background:var(--card)}
+.mesh-input img,.mesh-input-empty{width:38px;height:28px;object-fit:cover;border-radius:5px;background:var(--bg)}
+.mesh-input-number{font-size:11px;font-weight:650;color:var(--muted);font-variant-numeric:tabular-nums}
+.mesh-input-name{min-width:0;font-size:11px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Selects draw their own chevron, centred like the toggle's, instead of the platform's arrow pressed against the edge. */
+.mesh-input select,.mesh-field select{appearance:none;-webkit-appearance:none;padding-right:26px !important;cursor:pointer;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238b8fa8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 8px center;background-size:13px}
+.mesh-input select:disabled,.mesh-field select:disabled{cursor:default}
+.mesh-input select,.mesh-field select,.mesh-faces input[type=number]{min-width:0;width:100%;height:26px;padding:0 6px;border:1px solid var(--border);border-radius:6px;background-color:var(--bg);color:var(--text);font:inherit;font-size:11px}
+.mesh-input-remove{display:grid;place-items:center;width:22px;height:22px;border-radius:5px;color:var(--muted)}
+.mesh-input-remove:hover:not(:disabled){background:var(--bg);color:var(--error)}
+.mesh-input small{grid-column:1/-1;font-size:10px;line-height:1.4;color:var(--error)}
+.mesh-input.unsupported{border-color:color-mix(in srgb,var(--error) 55%,var(--border))}
+.mesh-settings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 10px;align-items:end}
+.mesh-settings>.mesh-field:not(label),.mesh-settings>.mesh-tier,.mesh-settings>.mesh-faces{grid-column:1/-1}
+.mesh-check{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text);white-space:nowrap}
+.mesh-check input{accent-color:var(--upscale);margin:0}
+.mesh-pbr{height:26px}
+.mesh-faces-head{display:flex;align-items:center;justify-content:space-between}
+.mesh-faces-head>span{font-size:10px;font-weight:600;color:var(--muted)}
+.mesh-faces-row{display:grid;grid-template-columns:minmax(0,1fr) 84px;align-items:end;gap:10px}
+.mesh-slider{display:flex;flex-direction:column;gap:2px;min-width:0}
+.mesh-slider-ends{display:flex;justify-content:space-between;font-size:9px;color:var(--muted);font-variant-numeric:tabular-nums}
+.mesh-slider input[type=range]{width:100%;height:20px;margin:0;accent-color:var(--upscale);cursor:pointer}
+.mesh-slider input[type=range]:disabled{cursor:default}
+.mesh-faces input[type=number]:disabled{opacity:.55}
+.mesh-body small.mesh-note{font-size:10px;line-height:1.5;color:var(--muted)}
+.mesh-body small.mesh-clamp{font-size:10px;line-height:1.5;color:var(--upscale)}
+.mesh-body small.mesh-issue{font-size:10px;line-height:1.5;color:var(--error)}
+.mesh-body .node-error{margin:0 16px}
+.mesh-light-inputs{margin:0 16px;font-size:12px;line-height:1.6;color:var(--muted)}
+.model3d-prompt-collapsed{color:var(--upscale,#b45309)}
+.model3d-prompt-collapsed .collapsed-node-expand{position:absolute;right:4px;top:4px}

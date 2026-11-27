@@ -108,7 +108,7 @@ runtimeTest('admins manage per-person 3D separately from image access, including
   const entry = granted.access.model3d.find(item => item.email === 'waiting@studio.example');
   assert.equal(entry.addedBy, 'admin@studio.example'); assert.ok(entry.addedAt);
   assert.equal(directory.model3dAllowed('waiting@studio.example'), true); assert.equal(directory.nanoAllowed('waiting@studio.example'), false);
-  assert.deepEqual((await (await request('/api/nano', { email: 'solo@mail.example' })).json()).model3d, { configured: true, allowed: false });
+  assert.deepEqual((await (await request('/api/nano', { email: 'solo@mail.example' })).json()).model3d, { configured: true, allowed: false, tripo: false });
   const status = await (await request('/api/nano', { email: 'waiting@studio.example' })).json();
   assert.equal(status.allowed, false); assert.equal(status.model3d.allowed, true); assert.equal(status.model3d.dailyImages, 300);
   await patch('admin@studio.example', { email: 'waiting@studio.example', allowed: false });
@@ -126,7 +126,7 @@ runtimeTest('3D access stays bounded and existing grants remain idempotent at th
   assert.ok(change('owner@studio.example', true).access);
   assert.ok(change('person0@example.com', false).access); assert.ok(change('overflow@example.com', true).access);
   const status = await (await request('/api/nano', { email: 'owner@studio.example' })).json();
-  assert.deepEqual(status.model3d, { configured: false, allowed: true });
+  assert.deepEqual(status.model3d, { configured: false, allowed: true, tripo: false });
 });
 
 runtimeTest('when the sign-in list cannot be read, Team access says so instead of listing nobody as signed in', async t => {

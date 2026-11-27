@@ -139,8 +139,15 @@ test('a Generate that never became a run is described as the route it was blocke
   assert.deepEqual(promptAnalytics(graph, 'describe', { site: false }), { generator: 'codex', model: generationSettings.model, task: 'describe', variants: 1, references: 2, masked: false });
   // Site access missing: the site's generator and the prompt's variants.
   assert.deepEqual(promptAnalytics(graph, 'nano'), { generator: 'nano-banana', model: nanoModel, task: 'image', variants: 4, references: 2, masked: true });
-  assert.deepEqual(details({ ...promptAnalytics(graph, 'model'), errorKind: 'access' }), { generator: 'fal', model: model3dModels.trellis, errorKind: 'access', task: 'model3d', variants: 1, references: 2, masked: false });
+  assert.deepEqual(details({ ...promptAnalytics(graph, 'model'), errorKind: 'access' }), { generator: 'fal', model: model3dModels.trellis, errorKind: 'access', task: 'model3d', variants: 2, references: 2, masked: false });
   doc.destroy();
+});
+
+test('Smart Mesh multiview analytics consistently names direct Tripo', () => {
+  const node = { data: { task: 'model3d', modeler: 'tripoSmart', meshInputs: 'views', meshCount: 4 } };
+  const expected = { generator: 'tripo', model: 'tripo/P2-20260801/multiview-to-model', task: 'model3d', variants: 4 };
+  assert.deepEqual(siteKind(node, [{ nodeId: 'front' }, { nodeId: 'left' }]), expected);
+  assert.deepEqual(recordedKind({ model: expected.model, task: expected.task, outputCount: 4 }), expected);
 });
 
 test('describe, upscale and 3D runs also log their own start; a record already on the board decides', () => {

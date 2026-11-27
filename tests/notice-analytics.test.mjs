@@ -91,11 +91,15 @@ test('upscaler, size, 3D generator and variant buttons inside a prompt carry fix
   const view = { active: false, starting: false, timer: '', byName: '', userName: 'Ann', images: 1, nanoReady: true, nanoNote: '', falReady: true, readOnly: false, focus: false, runId: null, error: '' };
   const env = { React, t, plural, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, modelers, modelerOf, maxModel3dImages, useCanvas: () => ({}), useCanvasValue: () => view, shallowEqual() {}, useEffect() {},
     runView() {}, noInputs: {}, failedRun: () => false, NanoReadiness: () => null, NodeContextMenu: ({ children }) => children, Handle: () => null, Position: { Left: 'left', Right: 'right' }, Icon: () => null };
-  const { UpscaleNode, Model3dNode } = run(code, env, '{ UpscaleNode, Model3dNode }');
+  const { UpscaleNode } = run(code, env, '{ UpscaleNode }');
   const names = element => [...renderToStaticMarkup(element).matchAll(/data-analytics-name="([^"]+)"/g)].map(match => match[1]);
   assert.deepEqual(names(React.createElement(UpscaleNode, { id: 'u', data: { task: 'upscale', text: '' } })), ['Upscaler: Topaz', 'Upscaler: SeedVR2', 'Upscaler: Nano Banana', 'Upscale size: ×2', 'Upscale size: ×4']);
   assert.deepEqual(names(React.createElement(UpscaleNode, { id: 'u', data: { task: 'upscale', upscaler: 'nano-banana', text: '' } })).slice(-2), ['Upscale size: 2K', 'Upscale size: 4K']);
-  assert.deepEqual(names(React.createElement(Model3dNode, { id: 'm', data: { task: 'model3d', text: '' } })), ['3D generator: Hunyuan 3D', '3D generator: TRELLIS 2', '3D generator: Rodin', '3D generator: Tripo']);
+  // The 3D card's chips name each generator from one fixed table, unchanged from the earlier card plus Smart Mesh.
+  const card = await readFile(new URL('../src/Model3dPrompt.jsx', import.meta.url), 'utf8');
+  assert.match(card, /data-analytics-name=\{`3D generator: \$\{modelerAnalytics\[key\]\}`\}/);
+  const table = /export const modelerAnalytics = Object\.freeze\((\{.*?\})\);/.exec(card)[1];
+  assert.deepEqual(Object.values(run('', {}, `(${table})`)).map(name => `3D generator: ${name}`), ['3D generator: Tripo', '3D generator: Tripo Smart Mesh', '3D generator: Hunyuan 3D', '3D generator: TRELLIS 2', '3D generator: Rodin']);
   for (const name of ['Upscaler: Topaz', 'Upscale size: ×2', '3D generator: TRELLIS 2', 'Variants: 4']) assert.equal(details({ target: name }).target, name, 'the name survives the analytics filter');
   const vite = await createServer({ configFile: false, appType: 'custom', server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true, include: [] } });
   try {

@@ -436,15 +436,31 @@ runtimeTest('ICE endpoint requires authentication and board access, including vi
   assert.equal((await request(path, { headers })).status, 405);
 });
 
-runtimeTest('cloud MCP creates 3D generators and reads a model poster without returning GLB as image bytes', async t => {
-  const { env, request, rooms, files } = setup(t), lead = await connect(request, 'lead@studio.example'), created = await lead.tool('create_board', { name: '3D models' }), boardId = created.board.id;
-  env.FAL_KEY = 'fake-fal-key';
+runtimeTest('cloud MCP creates configured 3D generators and returns a poster and download link for an FBX model', async t => {
+  const { env, request, rooms } = setup(t), lead = await connect(request, 'lead@studio.example'), created = await lead.tool('create_board', { name: '3D models' }), boardId = created.board.id;
+  env.TRIPO_API_KEY = 'fake-tripo-key';
   const uploaded = await lead.tool('upload_image', { data: Buffer.from(png(400, 200)).toString('base64') });
   const image = await lead.tool('add_image_node', { boardId, asset: uploaded.asset, caption: 'Cube' });
-  const added = await lead.tool('add_model3d_node', { boardId, imageIds: [image.nodeId], modeler: 'rodin' }); assert.ok(added.nodeId);
-  const room = rooms.get(boardId), before = readCloudGraph(room.document), modelId = 'test-model';
-  applyLocalGraph(room.document, { ...before, nodes: [...before.nodes, { id: modelId, type: 'model', position: { x: 800, y: 0 }, data: { asset: '11111111-1111-1111-1111-111111111111.glb', poster: uploaded.asset, name: 'Cube 3D' } }] }, before, 'test');
-  const view = await lead.tool('get_board', { boardId }); assert.equal(view.nodes.find(n => n.id === modelId).data.poster, uploaded.asset);
+  const back = await lead.tool('add_image_node', { boardId, asset: uploaded.asset, caption: 'Back' });
+  const args = { boardId, imageIds: [image.nodeId, back.nodeId], modeler: 'tripoSmart', settings: { inputs: 'views', views: { [image.nodeId]: 'front', [back.nodeId]: 'back' }, quad: true, texture: 'none' } };
+  assert.equal((await lead.tool('whoami')).model3d.tripo, true);
+  const added = await lead.tool('add_model3d_node', args); assert.ok(added.nodeId);
+  delete env.TRIPO_API_KEY;
+  assert.equal((await lead.tool('whoami')).model3d.tripo, false);
+  assert.match((await lead.tool('add_model3d_node', args)).error, /no Tripo API key/);
+  const room = rooms.get(boardId), before = readCloudGraph(room.document), modelId = 'test-model', asset = '11111111-1111-1111-1111-111111111111.fbx';
+  const body = await readFile(new URL('./fixtures/quad-cube.fbx', import.meta.url)), meshSettings = { version: 'p2', quad: true, texture: 'none' };
+  await env.FILES.put('assets/' + asset, body);
+  applyLocalGraph(room.document, { ...before, nodes: [...before.nodes, { id: modelId, type: 'model', position: { x: 800, y: 0 }, data: { asset, poster: uploaded.asset, name: 'Cube 3D', meshSettings } }] }, before, 'test');
+  const view = await lead.tool('get_board', { boardId }), model = view.nodes.find(n => n.id === modelId).data;
+  assert.equal(model.poster, uploaded.asset); assert.equal(model.asset, asset); assert.deepEqual(model.meshSettings, meshSettings);
+  const prompt = view.nodes.find(n => n.id === added.nodeId).data;
+  assert.equal(prompt.modeler, 'tripoSmart'); assert.equal(prompt.meshQuad, true); assert.equal(prompt.meshTexture, 'none');
+  assert.equal(prompt.meshInputs, 'views'); assert.deepEqual(prompt.meshViews, args.settings.views);
+  const links = await lead.tool('get_file_links', { assets: [asset] });
+  assert.equal(links.files[0].bytes, body.length);
+  const url = new URL(links.files[0].url), download = await request(url.pathname + url.search);
+  assert.equal(download.status, 200); assert.deepEqual(Buffer.from(await download.arrayBuffer()), body);
   const imageContent = await lead.tool('get_image', { boardId, nodeId: modelId }); assert.equal(imageContent[1].type, 'image'); assert.equal(imageContent[1].mimeType, 'image/png'); assert.equal(imageContent[1].data, Buffer.from(png(400, 200)).toString('base64'));
   const outsider = await connect(request, 'outsider@example.com', 'Outsider'); assert.match((await outsider.tool('get_image', { boardId, nodeId: modelId })).error, /access/);
   assert.match((await lead.tool('get_image', { boardId, nodeId: added.nodeId })).error, /no image or model poster/);
@@ -466,15 +482,15 @@ runtimeTest('UI and MCP enforce separate 3D access and whoami reports it indepen
   const allowed = await lead.tool('whoami'); assert.equal(allowed.nanoBanana.allowed, false); assert.equal(allowed.model3d.allowed, true); assert.equal(allowed.model3d.dailyImages, 300);
   const { cubeGlb } = await import('./fixtures/cube-glb.mjs'); let submissions = 0;
   t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
-    if (init.method === 'POST') { submissions++; return Response.json({ status_url: 'https://queue.fal.run/status', response_url: 'https://queue.fal.run/result' }); }
+    if (init.method === 'POST') { assert.equal(url, 'https://queue.fal.run/tripo3d/h3.1/image-to-3d'); submissions++; return Response.json({ status_url: 'https://queue.fal.run/status', response_url: 'https://queue.fal.run/result' }); }
     if (url.endsWith('/status')) return Response.json({ status: 'COMPLETED' });
-    if (url.endsWith('/result')) return Response.json({ model_glb: { url: 'https://media.example/cube.glb' } });
+    if (url.endsWith('/result')) return Response.json({ model_urls: { glb: { url: 'https://media.example/cube.glb' } } });
     return new Response(cubeGlb());
   });
   const started = await lead.tool('start_run', { boardId, nodeId }); assert.ok(started.runId); await settle();
   assert.equal(rooms.get(boardId).document.getMap('runs').get(started.runId).status, 'completed');
   assert.equal((await start()).status, 202); await settle(); assert.equal(submissions, 2);
-  const usage = (await lead.tool('whoami')).model3d; assert.equal(usage.usedToday, 2); assert.equal(usage.teamSpentUsd, .75);
+  const usage = (await lead.tool('whoami')).model3d; assert.equal(usage.usedToday, 2); assert.equal(usage.teamSpentUsd, .60);
   directory.changeTeamAccess('owner@studio.example', { model3d: { email: 'lead@studio.example', allowed: false } });
   assert.equal((await lead.tool('whoami')).model3d.allowed, false); assert.equal((await start()).status, 403);
 });

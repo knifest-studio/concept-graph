@@ -409,8 +409,8 @@ runtimeTest('Nano Banana routes check sign-in, origin, board, setup, the allowed
   const lead = await cookie('lead@studio.example'), outsider = await cookie('guest@gmail.example', 'Guest'), path = `/api/boards/${board.id}/nano`;
   assert.equal((await request('/api/nano')).status, 401);
   assert.equal((await request(path, { method: 'POST', data: { nodeId: 'p' } })).status, 401);
-  assert.deepEqual(await (await request('/api/nano', { cookie: lead })).json(), { configured: true, allowed: true, dailyImages: 1, usedToday: 0, monthlyUsd: 100, teamSpentUsd: 0, gptImage: { configured: false, allowed: true }, fal: false, model3d: { configured: false, allowed: false }, video: { configured: false, allowed: false } });
-  assert.deepEqual(await (await request('/api/nano', { cookie: outsider })).json(), { configured: true, allowed: false, gptImage: { configured: false, allowed: false }, fal: false, model3d: { configured: false, allowed: false }, video: { configured: false, allowed: false }, admins: [], requested: false });
+  assert.deepEqual(await (await request('/api/nano', { cookie: lead })).json(), { configured: true, allowed: true, dailyImages: 1, usedToday: 0, monthlyUsd: 100, teamSpentUsd: 0, gptImage: { configured: false, allowed: true }, fal: false, model3d: { configured: false, allowed: false, tripo: false }, video: { configured: false, allowed: false } });
+  assert.deepEqual(await (await request('/api/nano', { cookie: outsider })).json(), { configured: true, allowed: false, gptImage: { configured: false, allowed: false }, fal: false, model3d: { configured: false, allowed: false, tripo: false }, video: { configured: false, allowed: false }, admins: [], requested: false });
   assert.equal((await request('/api/nano', { method: 'POST', cookie: lead })).status, 405);
   assert.equal((await request(path, { cookie: lead })).status, 405);
   assert.equal((await request(path, { method: 'POST', cookie: lead, data: { nodeId: 'p' }, headers: { Origin: 'https://other.example' } })).status, 403);
@@ -434,7 +434,7 @@ runtimeTest('Nano Banana routes check sign-in, origin, board, setup, the allowed
   assert.equal(budget.status, 429); assert.deepEqual(await budget.json(), { error: 'Team budget for this month is used up.' });
   delete env.GEMINI_API_KEY;
   assert.equal((await request(path, { method: 'POST', cookie: lead, data: { nodeId: 'p' } })).status, 503);
-  assert.deepEqual(await (await request('/api/nano', { cookie: lead })).json(), { configured: false, allowed: true, gptImage: { configured: false, allowed: true }, fal: false, model3d: { configured: false, allowed: false }, video: { configured: false, allowed: false } });
+  assert.deepEqual(await (await request('/api/nano', { cookie: lead })).json(), { configured: false, allowed: true, gptImage: { configured: false, allowed: true }, fal: false, model3d: { configured: false, allowed: false, tripo: false }, video: { configured: false, allowed: false } });
   assert.equal(directory.nanoUsage('solo@mail.example').usedToday, 0);
 });
 
@@ -805,7 +805,7 @@ runtimeTest('Nano, GPT, describe, both upscalers and 3D all wait on the same roo
   assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, teamSpentUsd: 0 });
 });
 
-runtimeTest('cancelling a 3D run waiting for the download lane promptly releases its primary memory lease', async t => {
+runtimeTest('cancelling a 3D run waiting for the room lane uses no memory and starts no call', async t => {
   const { boardRoom, board, settle, directory } = cloudSetup(t, { FAL_KEY: 'fal', SITE_OWNER_EMAIL: 'lead@studio.example' });
   await boardRoom.setName(board.id);
   directory.changeTeamAccess('lead@studio.example', { model3d: { email: 'lead@studio.example', allowed: true } });
@@ -815,7 +815,7 @@ runtimeTest('cancelling a 3D run waiting for the download lane promptly releases
   const calls = fakeGemini(t, () => { throw new Error('Must not send'); });
   const { run: { id } } = await boardRoom.startNano({ nodeId: 'model', requester: { ...user, email: 'lead@studio.example' } });
   await new Promise(resolve => setImmediate(resolve));
-  assert.ok(boardRoom.memory.used > 0);
+  assert.equal(boardRoom.memory.used, 0);
   boardRoom.cancelNano({ runId: id, email: 'lead@studio.example' }); await settle();
   assert.equal(boardRoom.memory.used, 0); assert.equal(calls.length, 0);
   assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, teamSpentUsd: 0 });
@@ -905,6 +905,8 @@ runtimeTest('a run of variants reserves all its calls in one step or none, and s
   assert.equal(many.reservations.length, 32); assert.equal(usage('c@studio.example').usedToday, 32);
   directory.settleNanoMany(first.reservations.map((id, index) => ({ id, images: index ? 0 : 1, usd: index ? 0 : .05 })));
   assert.deepEqual([usage('a@studio.example').usedToday, cents(usage('a@studio.example').teamSpentUsd)], [1, 5 + 32]);
+  const exact = directory.reserveNanoMany('d@studio.example', { dailyImages: 16, monthlyUsd: 3.57, estimates: Array(16).fill(.20), kind: 'model3d', provider: 'fal' }, now);
+  assert.equal(exact.reservations.length, 16); assert.equal(cents(usage('d@studio.example').teamSpentUsd), 357);
 });
 
 runtimeTest('a describe node can use Gemini on the site key: one text call, a description prompt, no daily images', async t => {
@@ -1144,7 +1146,7 @@ runtimeTest('a PNG answer is cut back here, images other than PNGs are padded th
 runtimeTest('3D runs use each fal model and its exact budget, place GLBs/posters sequentially and refund unstarted work', async t => {
   const { cubeGlb } = await import('./fixtures/cube-glb.mjs'), { model3dModels } = await import('../graph.mjs');
   const { boardRoom, board, directory, files, settle } = cloudSetup(t, { SITE_OWNER_EMAIL: 'lead@studio.example', FAL_KEY: 'fal-test-key' }); await boardRoom.setName(board.id);
-  const { model3dPrices } = await import('../cloud/model3d.mjs'); let pendingModel = null, activeDownloads = 0, maxDownloads = 0, calls = [];
+  const model3dPrices = { hunyuan: .375, trellis: .30, rodin: .40, tripo: .30, tripoSmart: 1.10 }; let pendingModel = null, activeDownloads = 0, maxDownloads = 0, calls = [];
   t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
     if (init.method === 'POST') {
       const modeler = Object.keys(model3dModels).find(key => String(url).endsWith(model3dModels[key])); assert.ok(modeler);
@@ -1153,7 +1155,7 @@ runtimeTest('3D runs use each fal model and its exact budget, place GLBs/posters
     }
     if (url === 'https://queue.fal.run/status/stream') return new Response('data: {"status":"COMPLETED"}\n\n');
     if (url === 'https://queue.fal.run/status') return Response.json({ status: 'COMPLETED' });
-    if (url === 'https://queue.fal.run/result') return Response.json({ [['rodin', 'tripo'].includes(pendingModel) ? 'model_mesh' : 'model_glb']: { url: 'https://media.example/cube.glb' }, ...(pendingModel === 'hunyuan' ? { thumbnail: { url: 'https://media.example/poster.png' } } : pendingModel === 'tripo' ? { rendered_image: { url: 'https://media.example/poster.png' } } : {}) });
+    if (url === 'https://queue.fal.run/result') return Response.json({ [['rodin', 'tripo', 'tripoSmart'].includes(pendingModel) ? 'model_mesh' : 'model_glb']: { url: 'https://media.example/cube.glb' }, ...(pendingModel === 'hunyuan' ? { thumbnail: { url: 'https://media.example/poster.png' } } : pendingModel.startsWith('tripo') ? { rendered_image: { url: 'https://media.example/poster.png' } } : {}) });
     assert.equal(init.headers, undefined);
     if (url.endsWith('.png')) return new Response(png(640, 480));
     if (url.endsWith('.glb')) {
@@ -1173,13 +1175,13 @@ runtimeTest('3D runs use each fal model and its exact budget, place GLBs/posters
     assert.equal(model.data.modeler, modeler); assert.deepEqual(model.data.source, { nodeId: 'i', name: 'Front view' });
     assert.equal(model.data.bytes, cubeGlb().length); assert.equal(model.data.usd, model3dPrices[modeler]);
     assert.equal(model.data.author.name, requester.name); assert.ok(Number.isFinite(Date.parse(model.data.createdAt))); validateGraph(graph);
-    assert.equal(model.data.name, modeler === 'hunyuan' ? 'Front view 3D' : modeler === 'trellis' ? 'Front view 3D 2' : modeler === 'rodin' ? 'Front view 3D 3' : 'Front view 3D 4');
-    assert.equal(['hunyuan', 'tripo'].includes(modeler) ? model.data.poster !== reference : model.data.poster === reference, true);
+    assert.equal(model.data.name, calls.length === 1 ? 'Front view 3D' : 'Front view 3D ' + calls.length);
+    assert.equal(['hunyuan', 'tripo', 'tripoSmart'].includes(modeler) ? model.data.poster !== reference : model.data.poster === reference, true);
     assert.equal(files.get('assets/' + model.data.asset).httpMetadata.contentType, 'model/gltf-binary');
     assert.ok(graph.edges.some(e => e.source === id && e.target === model.id)); spent += model3dPrices[modeler];
     assert.ok(Math.abs(directory.nanoUsage(requester.email).teamSpentUsd - spent) < 1e-9);
   }
-  assert.equal(maxDownloads, 1); assert.equal(calls.length, 4); assert.equal(directory.nanoUsage(requester.email).usedToday, 4);
+  assert.equal(maxDownloads, 1); assert.equal(calls.length, 5); assert.equal(directory.nanoUsage(requester.email).usedToday, 5);
   delete boardRoom.env.FAL_KEY;
   assert.equal((await boardRoom.startNano({ nodeId: '3d-hunyuan', requester })).status, 503);
 });
@@ -1192,10 +1194,10 @@ runtimeTest('3D rejects invalid files after billing, keeps successful partial ou
   applyLocalGraph(app.boardRoom.document, { ...before, nodes: [...before.nodes, generator, second], edges: [...before.edges, { id: '3di', source: 'i', target: '3d' }, { id: '3di2', source: 'i2', target: '3d' }] }, before, 'seed');
   let submissions = 0;
   t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
-    if (init.method === 'POST') { submissions++; return Response.json({ status_url: 'https://queue.fal.run/status', response_url: 'https://queue.fal.run/result' }); }
+    if (init.method === 'POST') { const id = ++submissions; return Response.json({ status_url: 'https://queue.fal.run/' + id + '/status', response_url: 'https://queue.fal.run/' + id + '/result' }); }
     if (url.endsWith('/status')) return Response.json({ status: 'COMPLETED' });
-    if (url.endsWith('/result')) return Response.json({ model_glb: { url: 'https://media.example/model.glb' } });
-    return new Response(submissions === 1 ? cubeGlb() : new Uint8Array(12));
+    if (url.endsWith('/result')) return Response.json({ model_glb: { url: 'https://media.example/' + new URL(url).pathname.split('/')[1] + '.glb' } });
+    return new Response(url.endsWith('/1.glb') ? cubeGlb() : new Uint8Array(12));
   });
   const requester = { ...user, email: 'lead@studio.example' };
   assert.equal((await app.boardRoom.startNano({ nodeId: '3d', requester: { ...requester, email: 'outsider@example.com' } })).status, 403);
@@ -1209,7 +1211,7 @@ runtimeTest('3D rejects invalid files after billing, keeps successful partial ou
   assert.equal(app.directory.nanoAllowed(requester.email), false);
   const run = await app.boardRoom.startNano({ nodeId: '3d', requester }); assert.ok(run.run); await app.settle();
   const saved = app.boardRoom.document.getMap('runs').get(run.run.id);
-  assert.equal(saved.status, 'completed'); assert.equal(saved.count, 1); assert.match(saved.error, /1 of 2 images failed/);
+  assert.equal(saved.status, 'completed'); assert.equal(saved.count, 1); assert.match(saved.error, /1 of 2 models failed/);
   assert.deepEqual(app.directory.nanoUsage(requester.email), { usedToday: 1, teamSpentUsd: .75 });
   const rejected = await app.boardRoom.startNano({ nodeId: '3d', requester }); assert.equal(rejected.status, 429); assert.match(rejected.error, /budget|limit/); assert.equal(submissions, 2);
 });
@@ -1248,10 +1250,203 @@ runtimeTest('concurrent 3D runs share one room lane; cancelling a queued run sta
   assert.deepEqual(app.directory.nanoUsage(requester.email), { usedToday: 1, teamSpentUsd: .375 });
 });
 
+runtimeTest('sixteen 3D jobs submit before any completes, bound status waits and downloads, and place one model per call', { timeout: 3000 }, async t => {
+  const { cubeGlb } = await import('./fixtures/cube-glb.mjs'), app = cloudSetup(t, { SITE_OWNER_EMAIL: 'lead@studio.example', FAL_KEY: 'key', NANO_BANANA_DAILY_IMAGES: '16', NANO_BANANA_MONTHLY_USD: '4.80' });
+  const { boardRoom, board, directory } = app; await boardRoom.setName(board.id);
+  const before = readCloudGraph(boardRoom.document), generator = { id: '3d', type: 'text', position: { x: 0, y: 500 }, data: { text: '', task: 'model3d', modeler: 'trellis', meshCount: 4 } };
+  const others = ['Side', 'Back', 'Top'].map(name => ({ id: name, type: 'image', position: { x: 0, y: 300 }, data: { asset: reference, caption: name } }));
+  applyLocalGraph(boardRoom.document, { ...before, nodes: [...before.nodes, generator, ...others], edges: [...before.edges, ...['i', ...others.map(node => node.id)].map(source => ({ id: `3d-${source}`, source, target: '3d' }))] }, before, 'seed');
+  const submitted = gate(), finish = gate(), seeds = [];
+  let streams = 0, maxStreams = 0, downloads = 0, maxDownloads = 0;
+  t.after(() => finish.open());
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (init.method === 'POST') {
+      assert.equal(url, 'https://queue.fal.run/fal-ai/trellis-2');
+      seeds.push(JSON.parse(init.body).seed);
+      if (seeds.length === 16) submitted.open();
+      const job = 'https://queue.fal.run/jobs/' + seeds.length;
+      return Response.json({ status_url: job + '/status', response_url: job + '/result' });
+    }
+    if (url.endsWith('/stream')) {
+      maxStreams = Math.max(maxStreams, ++streams);
+      await finish.promise; streams--;
+      return new Response('data: {"status":"COMPLETED"}\n\n');
+    }
+    if (url.endsWith('/result')) return Response.json({ model_glb: { url: 'https://media.example/cube.glb' } });
+    maxDownloads = Math.max(maxDownloads, ++downloads);
+    return new Response(new ReadableStream({ async pull(controller) { await new Promise(resolve => setImmediate(resolve)); controller.enqueue(cubeGlb()); controller.close(); downloads--; } }));
+  });
+  const requester = { ...user, email: 'lead@studio.example' }, started = await boardRoom.startNano({ nodeId: '3d', requester });
+  assert.ok(started.run);
+  await submitted.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(streams, 4); assert.equal(new Set(seeds).size, 16); assert.ok(seeds.every(seed => Number.isInteger(seed) && seed >= 0 && seed <= 65535));
+  assert.equal(boardRoom.memory.used, 0);
+  const waiting = readCloudGraph(boardRoom.document), run = waiting.runs.find(run => run.id === started.run.id);
+  assert.equal(run.outputCount, 16); assert.equal(runPlaceholders(waiting, [run], 'page-1').nodes.length, 16);
+  finish.open(); await app.settle();
+  const complete = readCloudGraph(boardRoom.document), models = complete.nodes.filter(node => node.data.runId === run.id);
+  assert.equal(complete.runs.find(item => item.id === run.id).status, 'completed');
+  assert.equal(models.length, 16); assert.equal(maxStreams, 4); assert.equal(maxDownloads, 1);
+  assert.deepEqual(models.filter(model => model.data.source.nodeId === 'i').map(model => model.data.name).sort(), ['Front view 3D', 'Front view 3D 2', 'Front view 3D 3', 'Front view 3D 4']);
+  assert.deepEqual(new Set(models.map(model => model.data.meshSettings.seed)), new Set(seeds));
+  const usage = directory.nanoUsage(requester.email);
+  assert.equal(usage.usedToday, 16); assert.ok(Math.abs(usage.teamSpentUsd - 4.80) < 1e-9);
+});
+
+runtimeTest('3D timeout cancels paid jobs including ones still waiting for a status slot', { timeout: 3000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const app = cloudSetup(t, { SITE_OWNER_EMAIL: 'lead@studio.example', FAL_KEY: 'key' });
+  const { boardRoom, board, directory } = app; await boardRoom.setName(board.id);
+  const before = readCloudGraph(boardRoom.document), other = { ...before.nodes.find(node => node.id === 'i'), id: 'other' };
+  const generator = { id: '3d', type: 'text', position: { x: 0, y: 0 }, data: { text: '', task: 'model3d', modeler: 'tripo', meshCount: 4 } };
+  applyLocalGraph(boardRoom.document, { ...before, nodes: [...before.nodes, other, generator], edges: [...before.edges, ...['i', 'other'].map(source => ({ id: `3d-${source}`, source, target: '3d' }))] }, before, 'seed');
+  const submitted = gate(), cancelled = new Set();
+  let posts = 0, streams = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (init.method === 'POST') {
+      const job = 'https://queue.fal.run/jobs/' + ++posts;
+      if (posts === 8) submitted.open();
+      return Response.json({ status_url: job + '/status', response_url: job + '/result', cancel_url: job + '/cancel' });
+    }
+    if (init.method === 'PUT') { cancelled.add(url); return Response.json({}); }
+    assert.match(url, /\/status\/stream$/); streams++;
+    return hanging(init);
+  });
+  const requester = { ...user, email: 'lead@studio.example' }, started = await boardRoom.startNano({ nodeId: '3d', requester });
+  assert.ok(started.run);
+  await submitted.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  const runs = boardRoom.document.getMap('runs');
+  t.mock.timers.tick(14 * 60 * 1000 - 1);
+  assert.equal(streams, 4); assert.equal(runs.get(started.run.id).status, 'running');
+  t.mock.timers.tick(1); await app.settle();
+  assert.equal(cancelled.size, 8); assert.equal(boardRoom.memory.used, 0);
+  assert.match(runs.get(started.run.id).error, /14 minutes/); assert.equal(runs.get(started.run.id).status, 'failed');
+  const usage = directory.nanoUsage(requester.email);
+  assert.equal(usage.usedToday, 0); assert.ok(Math.abs(usage.teamSpentUsd - 2.4) < 1e-9);
+});
+
+runtimeTest('Tripo multiview blocks unsupported models before spending and puts each FBX beside the front view source', async t => {
+  const app = cloudSetup(t, { SITE_OWNER_EMAIL: 'lead@studio.example', FAL_KEY: 'key', NANO_BANANA_DAILY_IMAGES: '2', NANO_BANANA_MONTHLY_USD: '.50' });
+  const { boardRoom, board, directory, files } = app; await boardRoom.setName(board.id);
+  const before = readCloudGraph(boardRoom.document), front = { id: 'front', type: 'image', position: { x: 0, y: 400 }, data: { asset: '77777777-7777-7777-7777-777777777777.png', caption: 'New front' } };
+  const generator = { id: '3d', type: 'text', position: { x: 0, y: 0 }, data: { text: '', task: 'model3d', modeler: 'tripoSmart', meshInputs: 'views', meshViews: { i: 'back', front: 'front' }, meshCount: 2, meshQuad: true, meshTexture: 'none', meshFaces: 500 } };
+  const seed = { ...before, nodes: [...before.nodes, generator, front], edges: [...before.edges, { id: '3di', source: 'i', target: '3d' }, { id: '3df', source: front.id, target: '3d' }] };
+  const frontBytes = png(400, 350), fixture = await readFile(new URL('./fixtures/quad-cube.fbx', import.meta.url));
+  files.set('assets/' + front.data.asset, { bytes: frontBytes, size: frontBytes.length });
+  applyLocalGraph(boardRoom.document, seed, before, 'seed');
+  const requester = { ...user, email: 'lead@studio.example' }, calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (init.method === 'POST') { calls.push({ url, input: JSON.parse(init.body) }); return Response.json({ status_url: 'https://queue.fal.run/status', response_url: 'https://queue.fal.run/result' }); }
+    if (url.endsWith('/status/stream')) return new Response('data: {"status":"COMPLETED"}\n\n');
+    if (url.endsWith('/result')) return Response.json({ model_mesh: { url: 'https://media.example/wrong.glb' }, model_urls: { fbx: { url: 'https://media.example/cube' } } });
+    assert.equal(url, 'https://media.example/cube');
+    return new Response(fixture);
+  });
+  const blocked = await boardRoom.startNano({ nodeId: '3d', requester });
+  assert.equal(blocked.status, 400); assert.match(blocked.error, /no Tripo API key/);
+  assert.equal(calls.length, 0); assert.deepEqual(directory.nanoUsage(requester.email), { usedToday: 0, teamSpentUsd: 0 });
+  applyLocalGraph(boardRoom.document, { ...seed, nodes: seed.nodes.map(node => node.id === '3d' ? { ...node, data: { ...node.data, modeler: 'tripo' } } : node) }, seed, 'tripo');
+  const started = await boardRoom.startNano({ nodeId: '3d', requester }); assert.ok(started.run); await app.settle();
+  assert.equal(calls.length, 2);
+  for (const { url, input } of calls) {
+    assert.equal(url, 'https://queue.fal.run/tripo3d/h3.1/multiview-to-3d');
+    assert.equal(input.image_urls[0], 'data:image/png;base64,' + Buffer.from(frontBytes).toString('base64'));
+    assert.equal(input.image_urls[1], ''); assert.match(input.image_urls[2], /^data:image\/png;base64,/);
+    assert.equal(input.face_limit, 1000); assert.equal(input.quad, true); assert.equal(input.texture, false);
+  }
+  const graph = readCloudGraph(boardRoom.document), run = graph.runs.find(run => run.id === started.run.id), models = graph.nodes.filter(node => node.data.runId === run.id);
+  assert.equal(run.status, 'completed'); assert.equal(run.model, 'tripo3d/h3.1/multiview-to-3d'); assert.equal(run.outputCount, 2);
+  assert.equal(run.settings.requested.meshFaces, 500); assert.equal(run.settings.applied.meshFaces, 1000); assert.equal(run.settings.unsupported.meshFaces, 'clamped');
+  assert.deepEqual(run.settings.applied.meshViews, { i: 'back', front: 'front' });
+  assert.deepEqual(models.map(node => node.data.name).sort(), ['New front 3D', 'New front 3D 2']);
+  for (const model of models) {
+    assert.match(model.data.asset, /\.fbx$/); assert.equal(model.data.poster, front.data.asset);
+    assert.deepEqual(model.data.source, { nodeId: front.id, name: 'New front' });
+    assert.equal(model.data.meshSettings.views, 2); assert.equal(model.data.meshSettings.faces, 1000);
+    assert.equal(files.get('assets/' + model.data.asset).httpMetadata.contentType, 'application/octet-stream');
+  }
+  assert.deepEqual(directory.nanoUsage(requester.email), { usedToday: 2, teamSpentUsd: .50 });
+});
+
 runtimeTest('fal-only sites report the separate 3D access and shared allowance without requiring Gemini configuration', async t => {
   const app = cloudSetup(t, { SITE_OWNER_EMAIL: 'lead@studio.example', FAL_KEY: 'key', GEMINI_API_KEY: '' }), cookie = await app.cookie('lead@studio.example');
   const status = await (await app.request('/api/nano', { cookie })).json();
-  assert.equal(status.configured, false); assert.equal(status.model3d.configured, true); assert.equal(status.model3d.allowed, true); assert.equal(status.model3d.dailyImages, 100);
+  assert.equal(status.configured, false); assert.equal(status.model3d.configured, true); assert.equal(status.model3d.allowed, true); assert.equal(status.model3d.dailyImages, 100); assert.equal(status.model3d.tripo, false);
+});
+
+runtimeTest('Smart Mesh uses direct Tripo with two uploads, overlapping tasks, actual credits and an isolated key pause', { timeout: 3000 }, async t => {
+  const origin = 'http://127.0.0.1:8840', app = cloudSetup(t, { SITE_OWNER_EMAIL: 'lead@studio.example', TRIPO_API_KEY: 'fake', TRIPO_ENDPOINT: origin, FAL_KEY: '' });
+  const { boardRoom, board, directory, files, env } = app, email = 'lead@studio.example'; await boardRoom.setName(board.id);
+  const cookie = await app.cookie(email), status = async () => (await (await app.request('/api/nano', { cookie })).json()).model3d;
+  const setup = await status(); assert.equal(setup.tripo, true); assert.equal(setup.configured, true);
+  const before = readCloudGraph(boardRoom.document), back = { id: 'back', type: 'image', position: { x: 0, y: 400 }, data: { asset: '77777777-7777-7777-7777-777777777777.webp', caption: 'Rear' } };
+  const generator = { id: '3d', type: 'text', position: { x: 0, y: 0 }, data: { text: '', task: 'model3d', modeler: 'tripoSmart', meshInputs: 'views', meshViews: { i: 'front', back: 'back' }, meshCount: 2, meshQuad: true, meshTexture: 'none' } };
+  const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBPVP8X'), Buffer.from([10, 0, 0, 0, 0, 0, 0, 0, 99, 0, 0, 99, 0, 0])]);
+  const fixture = await readFile(new URL('./fixtures/quad-cube.fbx', import.meta.url));
+  files.set('assets/' + back.data.asset, { bytes: new Uint8Array(webp), size: webp.length });
+  applyLocalGraph(boardRoom.document, { ...before, nodes: [...before.nodes, back, generator], edges: [...before.edges, { id: 'back3d', source: 'back', target: '3d' }, { id: 'front3d', source: 'i', target: '3d' }] }, before, 'seed');
+  const start = () => boardRoom.startNano({ nodeId: '3d', requester: { ...user, email } });
+  assert.match((await start()).error, /needs PNG or JPEG/);
+  assert.deepEqual(directory.nanoUsage(email), { usedToday: 0, teamSpentUsd: 0 });
+  let converted = 0;
+  env.IMAGES = { input: () => ({ transform: () => ({ output: ({ format }) => {
+    assert.equal(format, 'image/jpeg'); converted++;
+    return { response: () => new Response(jpeg(100, 100)) };
+  } }) }) };
+  const uploads = [], inputs = [], polls = gate(), finish = gate();
+  let queried = 0, outOfCredits = false, stopWaiting = false;
+  const waiting = gate();
+  t.after(() => finish.open());
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (url.startsWith(origin + '/v3/')) assert.equal(init.headers.Authorization, 'Bearer fake');
+    if (url === origin + '/v3/files') {
+      const file = init.body.get('file'); uploads.push(file.type);
+      return Response.json({ code: 0, data: { file_token: file.type } });
+    }
+    if (url === origin + '/v3/generation/multiview-to-model') {
+      if (outOfCredits) return Response.json({ code: 2010 }, { status: 403 });
+      inputs.push(JSON.parse(init.body));
+      return Response.json({ code: 0, data: { task_id: String(inputs.length) } });
+    }
+    if (url.startsWith(origin + '/v3/tasks/')) {
+      if (stopWaiting) { waiting.open(); return hanging(init); }
+      if (++queried === 2) polls.open();
+      await finish.promise;
+      return Response.json({ code: 0, data: { status: 'success', credits_consumed: 82, output: { model_url: origin + '/cube', rendered_image_url: origin + '/render' } } });
+    }
+    assert.equal(init.headers, undefined);
+    if (url === origin + '/cube') return new Response(fixture);
+    assert.equal(url, origin + '/render'); return new Response(png(128, 128));
+  });
+  const started = await start(); assert.ok(started.run);
+  await polls.promise;
+  assert.equal(boardRoom.memory.used, 0); assert.equal(converted, 1);
+  assert.deepEqual(uploads, ['image/png', 'image/jpeg']);
+  assert.equal(inputs.length, 2); assert.equal(new Set(inputs.map(input => input.model_seed)).size, 2);
+  for (const { model_seed, ...input } of inputs) assert.deepEqual(input, { model: 'P2-20260801', inputs: [{ front: 'image/png' }, { back: 'image/jpeg' }], texture: false, pbr: false, quad: true });
+  finish.open(); await app.settle();
+  const graph = readCloudGraph(boardRoom.document), run = graph.runs.find(run => run.id === started.run.id);
+  assert.equal(run.status, 'completed'); assert.equal(run.model, 'tripo/P2-20260801/multiview-to-model'); assert.equal(run.count, 2);
+  for (const { data } of graph.nodes.filter(node => node.data.runId === run.id)) {
+    assert.equal(data.source.nodeId, 'i'); assert.equal(data.usd, .82);
+    assert.match(data.asset, /\.fbx$/); assert.notEqual(data.poster, reference);
+    assert.equal(files.get('assets/' + data.poster).httpMetadata.contentType, 'image/png');
+  }
+  assert.deepEqual(directory.nanoUsage(email), { usedToday: 2, teamSpentUsd: 1.64 });
+  assert.deepEqual(directory.spending(email).daily.map(({ provider, usd }) => [provider, usd]), [['tripo', 1.64]]);
+  stopWaiting = true;
+  const cancelled = await start(); await waiting.promise; await new Promise(resolve => setImmediate(resolve));
+  await boardRoom.cancelNano({ runId: cancelled.run.id, email }); await app.settle();
+  assert.equal(boardRoom.document.getMap('runs').get(cancelled.run.id).status, 'cancelled');
+  assert.equal((await status()).teamSpentUsd, 3.64);
+  outOfCredits = true;
+  assert.ok((await start()).run); await app.settle(); await app.settle();
+  const pause = directory.keyPaused('tripo');
+  assert.match(pause.reason, /out of credits/); assert.equal(directory.keyPaused('fal'), undefined);
+  assert.equal((await start()).status, 503); assert.equal((await status()).tripoPaused.reason, pause.reason);
+  assert.equal((await status()).usedToday, 2); assert.equal((await status()).teamSpentUsd, 3.64);
 });
 
 runtimeTest('a 3D thumbnail that fails to store falls back to the source poster', async t => {

@@ -59,21 +59,26 @@ const wait = (milliseconds, signal) => new Promise((resolve, reject) => {
 
 // Queue API read 2026-11-14: https://fal.ai/docs/documentation/model-apis/inference/queue.
 // onQueued marks the point where a call may be billed; cancellation also cancels the accepted job.
-export async function falQueue({ key, endpoint = falHost, model, input, signal, onQueued = () => {}, fetcher = fetch, name = 'upscaler', maxStreams = streamTries }) {
+export async function falQueue({ key, endpoint = falHost, model, input, submit = send => send(input), waitForSlot, signal, onQueued = () => {}, fetcher = fetch, name = 'upscaler', maxStreams = streamTries }) {
   endpoint = safeFalEndpoint(endpoint);
   const error = (status, detail) => falError(status, detail, name);
   const headers = { Authorization: `Key ${key}`, 'Content-Type': 'application/json' };
-  const submitted = await fetcher(`${endpoint}/${model}`, { method: 'POST', headers, redirect: 'manual', body: JSON.stringify(input), signal });
-  const queued = await json(submitted);
-  if (!submitted.ok) throw error(submitted.status, detailOf(queued));
   const own = url => typeof url === 'string' && url.startsWith(`${endpoint}/`) ? url : null;
-  const statusUrl = own(queued?.status_url), responseUrl = own(queued?.response_url), cancelUrl = own(queued?.cancel_url);
-  if (!statusUrl || !responseUrl) throw new NanoError('upstream', `The ${name} returned an unreadable response. Try again.`);
-  onQueued();
-  const cancel = () => { if (cancelUrl) fetcher(cancelUrl, { method: 'PUT', headers, redirect: 'manual' }).catch(() => {}); };
+  const { statusUrl, responseUrl, cancelUrl } = await submit(async payload => {
+    const submitted = await fetcher(`${endpoint}/${model}`, { method: 'POST', headers, redirect: 'manual', body: JSON.stringify(payload), signal });
+    const response = await json(submitted);
+    if (!submitted.ok) throw error(submitted.status, detailOf(response));
+    const statusUrl = own(response?.status_url), responseUrl = own(response?.response_url), cancelUrl = own(response?.cancel_url);
+    if (!statusUrl || !responseUrl) throw new NanoError('upstream', `The ${name} returned an unreadable response. Try again.`);
+    onQueued();
+    return { statusUrl, responseUrl, cancelUrl };
+  });
+  const cancel = () => { if (cancelUrl) fetcher(cancelUrl, { method: 'PUT', headers, redirect: 'manual' }).then(response => response.body?.cancel()).catch(() => {}); };
   signal?.addEventListener('abort', cancel, { once: true });
   if (signal?.aborted) { signal.removeEventListener('abort', cancel); cancel(); throw signal.reason || new DOMException('Aborted', 'AbortError'); }
+  let slot;
   try {
+    if (waitForSlot) slot = await waitForSlot(signal);
     let done = null;
     for (let attempt = 0; !done; attempt++) {
       if (attempt === maxStreams) throw new NanoError('busy', `The ${name} is taking too long. Try again.`);
@@ -91,5 +96,5 @@ export async function falQueue({ key, endpoint = falHost, model, input, signal, 
     const response = await fetcher(responseUrl, { headers, signal, redirect: 'manual' }), result = await json(response);
     if (!response.ok) throw error(response.status, detailOf(result));
     return result;
-  } finally { signal?.removeEventListener('abort', cancel); }
+  } finally { slot?.release(); signal?.removeEventListener('abort', cancel); }
 }

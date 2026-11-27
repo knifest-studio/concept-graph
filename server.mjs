@@ -827,7 +827,7 @@ const server = http.createServer(async (request, response) => {
     let filename;
     if (url.pathname.startsWith('/assets/')) {
       const asset = url.pathname.slice('/assets/'.length);
-      if (!/^[\da-f-]{36}\.(png|jpg|webp|gif|glb|mp4)$/.test(asset)) return json(response, { error: 'Not found.' }, 404);
+      if (!/^[\da-f-]{36}\.(png|jpg|webp|gif|glb|fbx|mp4)$/.test(asset)) return json(response, { error: 'Not found.' }, 404);
       filename = path.join(assetsDir, asset);
     } else {
       const relative = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
@@ -835,7 +835,7 @@ const server = http.createServer(async (request, response) => {
       if (!filename.startsWith(path.join(root, 'dist') + path.sep)) return json(response, { error: 'Not found.' }, 404);
     }
     const bytes = await readFile(filename);
-    response.writeHead(200, { 'Content-Type': mime[path.extname(filename)] || 'application/octet-stream', 'Content-Length': bytes.length, 'Cache-Control': helperSite ? 'no-store' : url.pathname.startsWith('/assets/') ? 'private, max-age=31536000, immutable' : 'no-cache' });
+    response.writeHead(200, { 'Content-Type': mime[path.extname(filename)] || 'application/octet-stream', 'Content-Length': bytes.length, ...(url.pathname.startsWith('/assets/') && filename.endsWith('.fbx') ? { 'Content-Disposition': `attachment; filename="${path.basename(filename)}"`, 'X-Content-Type-Options': 'nosniff' } : {}), 'Cache-Control': helperSite ? 'no-store' : url.pathname.startsWith('/assets/') ? 'private, max-age=31536000, immutable' : 'no-cache' });
     response.end(request.method === 'HEAD' ? undefined : bytes);
   } catch (error) {
     if (!response.headersSent) json(response, { error: error.code === 'ENOENT' ? 'File not found.' : error.message, ...(error.graph ? { graph: error.graph } : {}) }, error.status || (error.code === 'ENOENT' ? 404 : 400));

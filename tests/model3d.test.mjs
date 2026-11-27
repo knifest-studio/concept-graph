@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { validateGraph, runInputs, collectInputs, modelerOf, model3dModels, modelNames, duplicateNodes } from '../graph.mjs';
 import { cubeGlb } from './fixtures/cube-glb.mjs';
-import { glbLength, validateGlb, maxModelBytes } from '../src/model-assets.mjs';
-import { model3dInput, falModel3d, model3dPrices, model3dPoster, storeModelGlb } from '../cloud/model3d.mjs';
+import { glbLength, validateFbx, validateGlb, maxModelBytes } from '../src/model-assets.mjs';
+import { falModel3d, model3dPoster, storeGeneratedModel, storeModelGlb } from '../cloud/model3d.mjs';
+import { model3dInput, model3dNames, resolveModel3d } from '../src/model3d-generation.mjs';
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { falQueue } from '../cloud/fal-queue.mjs';
 import { falUpscale } from '../cloud/upscale.mjs';
 import { imageAssets } from '../src/image-edits.mjs';
@@ -24,6 +26,8 @@ import { nanoState } from '../src/generator.mjs';
 import { setLanguage, t as translate } from '../src/i18n.mjs';
 
 const image = '11111111-1111-1111-1111-111111111111.png', asset = '22222222-2222-2222-2222-222222222222.glb';
+const fixtureFbx = () => readFile(new URL('./fixtures/quad-cube.fbx', import.meta.url));
+const fbxAsset = asset.replace(/glb$/, 'fbx');
 const poster = '33333333-3333-3333-3333-333333333333.png';
 const node = (id, type, data) => ({ id, type, position: { x: 0, y: 0 }, data });
 const model = () => node('model', 'model', { asset, poster, name: 'Cube 3D' });
@@ -86,6 +90,25 @@ test('model facts are optional, bounded and survive copies without changing gene
   assert.deepEqual(cloneSelection(clip).nodes[0].data, g.nodes.at(-1).data);
 });
 
+test('3D settings validate and copying remaps multiview roles for the copied input IDs', () => {
+  const g = graph(2, 'tripo');
+  Object.assign(g.nodes[0].data, { meshInputs: 'views', meshCount: 4, meshViews: { i0: 'back', i1: 'front' } });
+  const meshSettings = { version: 'h3.1', texture: 'none', pbr: false, geometry: 'detailed', quad: true, faces: 1000, views: 2, seed: 0 };
+  g.nodes.push(node('fbx', 'model', { asset: fbxAsset, name: 'Quad', meshSettings }));
+  validateGraph(g);
+  for (const change of [{ meshCount: 3 }, { meshVersion: ['p2'] }, { meshViews: { i0: 'side' } }, { meshInputs: 'single' }, { meshFaces: 0 }]) {
+    const bad = structuredClone(g); Object.assign(bad.nodes[0].data, change); assert.throws(() => validateGraph(bad), /Invalid .*3D/);
+  }
+  for (const change of [{ version: 'h3.5' }, { texture: '8k' }, { pbr: 0 }, { geometry: 'high' }, { quad: 'true' }, { faces: 5000001 }, { views: 1 }, { seed: 65536 }, { extra: 1 }]) {
+    const bad = structuredClone(g); Object.assign(bad.nodes.at(-1).data.meshSettings, change); assert.throws(() => validateGraph(bad), /Invalid 3D mesh settings/);
+  }
+  const copy = duplicateNodes(g, ['g', 'i0'], { ids: new Map([['g', 'copy'], ['i0', 'new-image']]) });
+  assert.deepEqual(copy.nodes.find(node => node.id === 'copy').data.meshViews, { 'new-image': 'back', i1: 'front' });
+  const clip = readNodeClipboard(JSON.stringify(selectedGraph(g.nodes.slice(0, 3).map(node => ({ ...node, selected: true })), g.edges)));
+  const paste = cloneSelection(clip), prompt = paste.nodes.find(node => node.type === 'text');
+  assert.deepEqual(prompt.data.meshViews, Object.fromEntries(paste.nodes.filter(node => node.type === 'image').map((node, index) => [node.id, index ? 'front' : 'back'])));
+});
+
 test('GLB validation rejects magic, version, declared length and oversize, and fixture has a real cube mesh', () => {
   const bytes = cubeGlb(); assert.equal(validateGlb(bytes), bytes); assert.equal(glbLength(bytes), bytes.length);
   const document = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + new DataView(bytes.buffer).getUint32(12, true))));
@@ -109,23 +132,25 @@ function fakeFetch(result, { status = 200, error, onCall = () => {} } = {}) {
     throw new Error('Unexpected URL: ' + address);
   };
 }
-test('all four fal requests use exact inputs/prices and parse model outputs with or without a thumbnail', async () => {
-  const uri = 'data:image/png;base64,AQID';
-  assert.deepEqual(model3dInput('hunyuan', uri), { input_image_url: uri, generate_type: 'Normal', enable_pbr: false });
-  assert.deepEqual(model3dInput('trellis', uri), { image_url: uri, resolution: 1024 });
-  assert.deepEqual(model3dInput('rodin', uri), { image_urls: [uri], geometry_file_format: 'glb', material: 'PBR' });
-  assert.deepEqual(model3dInput('tripo', uri), { image_url: uri, texture: true, pbr: true, texture_quality: 'standard', geometry_quality: 'standard', quad: false });
-  assert.deepEqual(model3dPrices, { hunyuan: .375, trellis: .3, rodin: .4, tripo: .3 });
+const resolve = (modeler, options = {}) => resolveModel3d({ data: { modeler, ...options } }, [{ nodeId: 'i' }]);
+test('fal uses the resolved endpoints and selects the preferred Tripo asset and poster', async () => {
+  const uri = 'data:image/png;base64,AQID', thumbnail = 'https://media.example/thumb.png', fbx = 'https://media.example/cube.fbx';
   for (const modeler of Object.keys(model3dModels)) {
-    const calls = [], thumbnail = modeler === 'hunyuan' ? 'https://media.example/thumb.png' : undefined;
+    const resolved = resolve(modeler), calls = [], shape = ['tripo', 'tripoSmart'].includes(modeler) ? { model_urls: { glb: { url }, fbx: { url: fbx } }, model_mesh: { url: fbx }, rendered_image: { url: thumbnail } }
+      : modeler === 'rodin' ? { model_mesh: { url } } : { model_glb: { url }, thumbnail: { url: thumbnail } };
     let queued = 0;
-    const result = await falModel3d({ key: 'secret', modeler, input: model3dInput(modeler, uri), onQueued: () => queued++, fetcher: fakeFetch({ [['rodin', 'tripo'].includes(modeler) ? 'model_mesh' : 'model_glb']: { url }, ...(thumbnail ? { thumbnail: { url: thumbnail } } : {}) }, { onCall: (url, init) => calls.push({ url, init }) }) });
-    assert.deepEqual(result, { url, ...(thumbnail ? { thumbnail } : {}) }); assert.equal(queued, 1);
-    assert.equal(calls[0].url, 'https://queue.fal.run/' + model3dModels[modeler]); assert.ok(calls.every(call => call.init.headers.Authorization === 'Key secret' && call.init.redirect === 'manual'));
-    if (thumbnail) assert.equal((await model3dPoster(thumbnail, { fetcher: fakeFetch({}) })).format, 'png');
+    const input = model3dInput(resolved, [uri]);
+    const result = await falModel3d({ key: 'secret', resolved, input, onQueued: () => queued++, fetcher: fakeFetch(shape, { onCall: (url, init) => calls.push({ url, init }) }) });
+    assert.deepEqual(result, { url, ...(modeler === 'rodin' ? {} : { thumbnail }) }); assert.equal(queued, 1);
+    assert.equal(calls[0].url, 'https://queue.fal.run/' + model3dModels[modeler]);
+    assert.deepEqual(JSON.parse(calls[0].init.body), input);
+    assert.ok(calls.every(call => call.init.headers.Authorization === 'Key secret' && call.init.redirect === 'manual'));
   }
-  assert.deepEqual(await falModel3d({ modeler: 'tripo', fetcher: fakeFetch({ model_mesh: { url }, rendered_image: { url: 'https://media.example/tripo.png' } }) }), { url, thumbnail: 'https://media.example/tripo.png' });
-  await assert.rejects(falModel3d({ modeler: 'tripo', fetcher: fakeFetch({ model_mesh: { url }, rendered_image: { url: 'file:///secret' } }) }), /unreadable/);
+  const quad = resolve('tripo', { meshQuad: true });
+  assert.deepEqual(await falModel3d({ resolved: quad, fetcher: fakeFetch({ model_mesh: { url }, model_urls: { fbx: { url: fbx } }, rendered_image: { url: thumbnail } }) }), { url: fbx, thumbnail });
+  assert.deepEqual(await falModel3d({ resolved: quad, fetcher: fakeFetch({ model_mesh: { url: fbx } }) }), { url: fbx });
+  assert.equal((await model3dPoster(thumbnail, { fetcher: fakeFetch({}) })).format, 'png');
+  await assert.rejects(falModel3d({ resolved: quad, fetcher: fakeFetch({ model_mesh: { url }, rendered_image: { url: 'file:///secret' } }) }), /unreadable/);
   // Existing upscale still returns the downloaded image, with no key on the result download.
   const calls = [];
   assert.equal((await falUpscale({ key: 'secret', model: 'fal-ai/topaz/upscale/image', input: {}, fetcher: fakeFetch({ image: { url: 'https://media.example/out.png' } }, { onCall: (url, init) => calls.push({ url, init }) }) })).format, 'png');
@@ -133,8 +158,8 @@ test('all four fal requests use exact inputs/prices and parse model outputs with
 });
 
 test('queue errors, unsafe hosts and result URLs fail without exposing the key; abort cancels the accepted job', async () => {
-  for (const status of [400, 401, 402, 403, 422, 429, 500]) await assert.rejects(falModel3d({ key: 'secret', modeler: 'hunyuan', input: {}, fetcher: fakeFetch({}, { status }) }), /fal.ai|3D generator/);
-  for (const result of [{}, { model_glb: { url: 'http://evil.example/cube.glb' } }, { model_glb: { url }, thumbnail: { url: 'file:///secret' } }]) await assert.rejects(falModel3d({ modeler: 'hunyuan', fetcher: fakeFetch(result) }), /unreadable/);
+  for (const status of [400, 401, 402, 403, 422, 429, 500]) await assert.rejects(falModel3d({ key: 'secret', resolved: resolve('hunyuan'), input: {}, fetcher: fakeFetch({}, { status }) }), /fal.ai|3D generator/);
+  for (const result of [{}, { model_glb: { url: 'http://evil.example/cube.glb' } }, { model_glb: { url }, thumbnail: { url: 'file:///secret' } }]) await assert.rejects(falModel3d({ resolved: resolve('hunyuan'), fetcher: fakeFetch(result) }), /unreadable/);
   const calls = [];
   await assert.rejects(falQueue({ key: 'secret', endpoint: 'https://evil.example', model: 'test', input: {}, fetcher: async (url, init) => { calls.push(url); return Response.json({ status_url: 'https://evil.example/status', response_url: 'https://evil.example/result' }); } }), /unreadable/);
   assert.deepEqual(calls, ['https://queue.fal.run/test']);
@@ -145,7 +170,7 @@ test('queue errors, unsafe hosts and result URLs fail without exposing the key; 
   } }), /abort/i);
   assert.deepEqual(cancelled, [queue + '/cancel']);
   const endpoint = 'http://127.0.0.1:8790', local = endpoint + '/model.glb';
-  assert.equal((await falModel3d({ endpoint, modeler: 'trellis', fetcher: async (url, init) => init.method === 'POST' ? Response.json({ status_url: endpoint + '/status', response_url: endpoint + '/result' }) : url.endsWith('/status') ? Response.json({ status: 'COMPLETED' }) : Response.json({ model_glb: { url: local } }) })).url, local);
+  assert.equal((await falModel3d({ endpoint, resolved: resolve('trellis'), fetcher: async (url, init) => init.method === 'POST' ? Response.json({ status_url: endpoint + '/status', response_url: endpoint + '/result' }) : url.endsWith('/status') ? Response.json({ status: 'COMPLETED' }) : Response.json({ model_glb: { url: local } }) })).url, local);
 });
 
 test('a status stream that ends early costs one status check and a reopen, not a poll every few seconds', async () => {
@@ -175,10 +200,32 @@ test('R2 stores small valid GLB with its type and streams large GLBs in bounded 
   for (const value of [new Uint8Array(12), bytes.subarray(0, bytes.length - 1)]) { const files = bucket(); await assert.rejects(storeModelGlb(new Response(value), files, asset), /GLB/); assert.equal(files.writes.length, 0); }
   const files = bucket(); await assert.rejects(storeModelGlb(new Response(bytes, { headers: { 'Content-Length': String(maxModelBytes + 1) } }), files, asset), /80 MB/); assert.equal(files.writes.length, 0);
   const length = 11 * 1024 * 1024, header = bytes.slice(0, 12); new DataView(header.buffer).setUint32(8, length, true);
-  const response = extra => { let sent = 0; return new Response(new ReadableStream({ pull(controller) { if (sent >= length + extra) { controller.close(); return; } const chunk = new Uint8Array(Math.min(64 * 1024, length + extra - sent)); if (!sent) chunk.set(header); sent += chunk.length; controller.enqueue(chunk); } })); };
+  const response = (extra, prefix = header) => { let sent = 0; return new Response(new ReadableStream({ pull(controller) { if (sent >= length + extra) { controller.close(); return; } const chunk = new Uint8Array(Math.min(64 * 1024, length + extra - sent)); if (!sent) chunk.set(prefix); sent += chunk.length; controller.enqueue(chunk); } })); };
   const large = bucket(); assert.equal(await storeModelGlb(response(0), large, asset), length); assert.equal(large.state.complete, true); assert.deepEqual(large.parts, [5*1024*1024, 5*1024*1024, 1024*1024]);
   const bad = bucket(); await assert.rejects(storeModelGlb(response(-1), bad, asset), /length/); assert.equal(bad.state.aborted, true); assert.equal(bad.state.complete, false);
+  const fbx = bucket();
+  assert.deepEqual(await storeGeneratedModel(response(0, await fixtureFbx()), fbx, asset.slice(0, -4)), { asset: fbxAsset, bytes: length });
+  assert.deepEqual(fbx.parts, large.parts); assert.equal(fbx.state.complete, true);
   const aborted = bucket(), controller = new AbortController(); controller.abort(); await assert.rejects(storeModelGlb(new Response(bytes), aborted, asset, controller.signal), /abort/i); assert.equal(aborted.writes.length, 0);
+});
+
+test('generated assets sniff split GLB and ASCII/binary FBX headers; the ASCII quad fixture parses headless', async () => {
+  const fbx = await fixtureFbx();
+  const scene = new FBXLoader().parse(fbx.buffer.slice(fbx.byteOffset, fbx.byteOffset + fbx.byteLength), '');
+  const polygons = /PolygonVertexIndex: \*24 \{\s*a: ([\d,-]+)/.exec(fbx.toString())[1].split(',').map(Number);
+  assert.deepEqual(polygons.flatMap((index, offset) => index < 0 ? [offset] : []), [3, 7, 11, 15, 19, 23]);
+  const mesh = scene.children.find(item => item.isMesh);
+  assert.equal(mesh.geometry.attributes.position.count, 36);
+  const stem = asset.slice(0, -4);
+  for (const [data, extension, mime] of [[fbx, 'fbx', 'application/octet-stream'], [Buffer.from('Kaydara FBX Binary  \0\x1a\0fixture'), 'fbx', 'application/octet-stream'], [cubeGlb(), 'glb', 'model/gltf-binary']]) {
+    const files = bucket(), body = new ReadableStream({ start(controller) { for (const chunk of [data.subarray(0, 3), data.subarray(3, 12), data.subarray(12)]) controller.enqueue(chunk); controller.close(); } });
+    const stored = await storeGeneratedModel(new Response(body), files, stem);
+    assert.deepEqual(stored, { asset: `${stem}.${extension}`, bytes: data.length });
+    assert.deepEqual(Buffer.from(files.writes[0].bytes), Buffer.from(data)); assert.equal(files.writes[0].metadata.httpMetadata.contentType, mime);
+  }
+  await assert.rejects(storeGeneratedModel(new Response(new Uint8Array(30)), bucket(), stem), /GLB or FBX magic/);
+  await assert.rejects(storeModelGlb(new Response(fbx), bucket(), asset), /GLB magic/);
+  assert.deepEqual(await createCanvasThumbnail('/assets/' + fbxAsset), { src: '' });
 });
 
 test('3D placement, history, placeholders, plain groups, covers and undo preserve model identity and posters', async () => {
@@ -202,12 +249,21 @@ test('MCP adds one 3D generator connected only to image nodes and describes mode
   Object.assign(generated.data, { modeler: 'rodin', source: { nodeId: 'i0', name: 'Cube' }, bytes: cubeGlb().length, usd: .4 }); g.nodes.push(generated);
   const args = { boardId: '11111111-1111-1111-1111-111111111111', imageIds: ['i0'] }; checkArgs(args, tool.inputSchema);
   const ctx = { graph: g, args, prepared: { fal: true }, templates: [], user: { name: 'Lead' } };
-  const { graph: next, result } = runBoardTool(tool, ctx); assert.equal(next.nodes.find(n => n.id === result.nodeId).data.modeler, 'hunyuan'); assert.ok(next.edges.some(e => e.source === 'i0' && e.target === result.nodeId));
+  const { graph: next, result } = runBoardTool(tool, ctx); assert.equal(next.nodes.find(n => n.id === result.nodeId).data.modeler, 'tripo'); assert.ok(next.edges.some(e => e.source === 'i0' && e.target === result.nodeId));
   assert.throws(() => runBoardTool(tool, { ...ctx, prepared: { fal: false } }), /fal.ai key/);
   assert.throws(() => runBoardTool(tool, { ...ctx, args: { imageIds: ['model'] } }), /image nodes/);
   const shown = runBoardTool(toolByName.get('get_board'), { ...ctx, args: {} }).result.nodes.find(n => n.type === 'model'); assert.equal(shown.data.asset, asset); assert.equal(shown.data.poster, poster);
   assert.deepEqual(shown.data, generated.data);
   checkArgs({ boardId: args.boardId, nodeId: 'model' }, toolByName.get('get_image').inputSchema);
+  checkArgs({ assets: [fbxAsset] }, toolByName.get('get_file_links').inputSchema);
+  const settings = { version: 'p1', texture: 'none', pbr: false, geometry: 'detailed', quad: true, faces: 500, count: 2, inputs: 'separate', views: { i0: 'front' } };
+  const smart = { ...args, modeler: 'tripoSmart', settings };
+  checkArgs(smart, tool.inputSchema);
+  const added = runBoardTool(tool, { ...ctx, args: smart });
+  const shownPrompt = runBoardTool(toolByName.get('get_board'), { ...ctx, graph: added.graph, args: {} }).result.nodes.find(node => node.id === added.result.nodeId);
+  assert.deepEqual(shownPrompt.data, { text: '', task: 'model3d', modeler: 'tripoSmart', meshVersion: 'p1', meshTexture: 'none', meshPbr: false, meshGeometry: 'detailed', meshQuad: true, meshFaces: 500, meshCount: 2, meshViews: { i0: 'front' }, createdAt: shownPrompt.data.createdAt });
+  for (const invalid of [{ count: 3 }, { views: { i0: 'top' } }]) assert.throws(() => checkArgs({ ...args, settings: invalid }, tool.inputSchema), /invalid|valid number/);
+  assert.throws(() => runBoardTool(tool, { ...ctx, args: { ...args, settings: { views: { other: 'front' } } } }), /connected image nodes/);
 });
 
 test('new viewer code parses without installing packages and package versions stay pinned', async () => {
@@ -219,7 +275,7 @@ test('new viewer code parses without installing packages and package versions st
 
 test('fake fal queue serves every documented shape and supports pending/cancel without opening a port', async t => {
   const { fakeFalHandler } = await import('../scripts/fake-fal.mjs'), { Readable } = await import('node:stream');
-  t.mock.method(console, 'log', () => {});
+  const log = t.mock.method(console, 'log', () => {});
   const handler = fakeFalHandler({ delay: 5 }), origin = 'http://127.0.0.1:8790';
   const call = async (url, method = 'GET', input) => {
     const request = Readable.from(input ? [Buffer.from(JSON.stringify(input))] : []); Object.assign(request, { url, method, headers: { host: '127.0.0.1:8790', authorization: 'Key fake' } });
@@ -227,18 +283,23 @@ test('fake fal queue serves every documented shape and supports pending/cancel w
     await handler(request, { writeHead: (s, h) => { status = s; headers = h; }, end: bytes => { body = bytes; } });
     return { status, headers, body, json: () => JSON.parse(body) };
   };
-  for (const model of ['fal-ai/topaz/upscale/image', 'fal-ai/seedvr/upscale/image', ...Object.values(model3dModels)]) {
-    const queued = (await call('/' + model, 'POST', { image_url: 'data:image/png;base64,AQID' })).json();
+  for (const model of ['fal-ai/topaz/upscale/image', 'fal-ai/seedvr/upscale/image', ...Object.keys(model3dNames).filter(model => !model.startsWith('tripo/'))]) {
+    const tripo = model.startsWith('tripo3d/'), quad = tripo && !model.includes('/p1/'), image = 'data:image/png;base64,AQID';
+    const input = model.includes('multiview') ? { image_urls: [image, '', image], quad } : { image_url: image, ...(quad ? { quad } : {}) };
+    const queued = (await call('/' + model, 'POST', input)).json();
+    assert.ok(log.mock.calls.at(-1).arguments[0].endsWith(JSON.stringify(input)));
     assert.equal((await call(queued.status_url.slice(origin.length))).json().status, 'IN_PROGRESS');
     await new Promise(resolve => setTimeout(resolve, 8));
     assert.equal((await call(queued.status_url.slice(origin.length))).json().status, 'COMPLETED');
     const result = (await call(queued.response_url.slice(origin.length))).json();
-    assert.ok(result[model.includes('upscale') ? 'image' : [model3dModels.rodin, model3dModels.tripo].includes(model) ? 'model_mesh' : 'model_glb'].url);
+    assert.ok(result[model.includes('upscale') ? 'image' : (tripo || model === model3dModels.rodin) ? 'model_mesh' : 'model_glb'].url);
     assert.equal(!!result.thumbnail, model === model3dModels.hunyuan);
-    assert.equal(!!result.rendered_image, model === model3dModels.tripo);
+    assert.equal(!!result.rendered_image, tripo);
+    if (tripo) assert.deepEqual(result.model_urls, { [quad ? 'fbx' : 'glb']: { url: origin + (quad ? '/quad-cube.fbx' : '/cube.glb') } });
     await call(queued.cancel_url.slice(origin.length), 'PUT'); assert.equal((await call(queued.status_url.slice(origin.length))).status, 422);
   }
   const cube = await call('/cube.glb'); assert.equal(cube.headers['Content-Type'], 'model/gltf-binary'); validateGlb(cube.body);
+  const fbx = await call('/quad-cube.fbx'); assert.equal(fbx.headers['Content-Type'], 'application/octet-stream'); validateFbx(fbx.body);
   assert.equal((await call('/thumbnail.png')).headers['Content-Type'], 'image/png');
 });
 

@@ -169,6 +169,7 @@ async function signedAsset(request, env, asset) {
   const object = await env.FILES.get(`assets/${asset}`, ranged ? { range: request.headers } : undefined);
   if (!object) return error('Asset not found.', 404);
   const headers = { 'Content-Type': assetTypes[asset.split('.').pop()], 'Content-Length': String(object.size), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+  if (asset.endsWith('.fbx')) headers['Content-Disposition'] = `attachment; filename="${asset}"`;
   if (asset.endsWith('.mp4')) {
     headers['Accept-Ranges'] = 'bytes';
     if (ranged && object.range) { const range = object.range, offset = Number.isFinite(range.suffix) ? object.size - range.suffix : Number.isFinite(range.offset) ? range.offset : 0, length = Number.isFinite(range.length) ? range.length : object.size - offset; headers['Content-Range'] = `bytes ${offset}-${offset + length - 1}/${object.size}`; headers['Content-Length'] = String(length); }
@@ -473,6 +474,7 @@ async function route(request, env) {
     if (request.headers.get('If-None-Match')?.split(',').some(tag => ['*', object.httpEtag, `W/${object.httpEtag}`].includes(tag.trim()))) return new Response(null, { status: 304, headers });
     // R2 range: Headers and R2Object.range, read 2026-11-18:
     // https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#ranged-reads
+    if (asset.endsWith('.fbx')) headers['Content-Disposition'] = `attachment; filename="${asset}"`;
     if (asset.endsWith('.mp4')) {
       headers['Accept-Ranges'] = 'bytes';
       if (ranged && object.range) { const range = object.range, offset = Number.isFinite(range.suffix) ? object.size - range.suffix : Number.isFinite(range.offset) ? range.offset : 0, length = Number.isFinite(range.length) ? range.length : object.size - offset; headers['Content-Range'] = `bytes ${offset}-${offset + length - 1}/${object.size}`; return new Response(method === 'HEAD' ? null : object.body, { status: 206, headers: { ...headers, 'Content-Length': String(length) } }); }

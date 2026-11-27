@@ -301,6 +301,26 @@ test('format 9 round trips model GLBs and posters, including historical snapshot
   await assert.rejects(importBoardArchive(await pack(files), destination), /GLB magic/);
 });
 
+test('FBX archives remap the model and poster, retain mesh settings and reject invalid FBX on either end', async t => {
+  const { createHash } = await import('node:crypto');
+  const { source, destination } = await fixture(t), saved = structuredClone(board), asset = '44444444-4444-4444-4444-444444444444.fbx';
+  const bytes = await readFile(new URL('./fixtures/quad-cube.fbx', import.meta.url));
+  const meshSettings = { version: 'p2', quad: true, texture: 'none', faces: 500, seed: 0 };
+  const model = { id: 'model', type: 'model', position: { x: 700, y: 200 }, data: { asset, poster: historical, name: 'Robot 3D', meshSettings } };
+  saved.graph.nodes.push(model); saved.graph.runs[0].snapshot.push(structuredClone(model));
+  await writeFile(path.join(source, asset), bytes);
+  const archive = await collect(await exportBoardArchive(saved, source));
+  const imported = await importBoardArchive(archive, destination), data = imported.graph.nodes.at(-1).data;
+  assert.match(data.asset, /\.fbx$/); assert.notEqual(data.asset, asset); assert.notEqual(data.poster, historical); assert.deepEqual(data.meshSettings, meshSettings);
+  assert.deepEqual(imported.graph.runs[0].snapshot.at(-1).data, data);
+  assert.deepEqual(await readFile(path.join(destination, data.asset)), bytes);
+  const bad = Buffer.from(bytes); bad[0] = 0;
+  await writeFile(path.join(source, asset), bad); await assert.rejects(exportBoardArchive(saved, source), /Invalid FBX magic/);
+  const files = await unpack(archive), manifest = JSON.parse(files.get('board.json'));
+  manifest.assets[asset].sha256 = createHash('sha256').update(bad).digest('hex'); files.set('assets/' + asset, bad); files.set('board.json', Buffer.from(JSON.stringify(manifest)));
+  await assert.rejects(importBoardArchive(await pack(files), destination), /Invalid FBX magic/);
+});
+
 test('format 10 round trips the images a run lists, remapped with the board, and refuses malformed or older-format lists', async t => {
   const { source, destination } = await fixture(t), saved = structuredClone(board), run = saved.graph.runs[0];
   run.inputs = [{ nodeId: 'reference', asset: current, label: 'Current reference', mask: true }, { asset: unused, template: 'Style' }];

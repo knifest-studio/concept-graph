@@ -19,10 +19,12 @@ export const geminiReferenceBytes = Math.floor((geminiRequestBytes - promptRoom)
 // Gemini bills a fixed number of tokens per image whatever its size, so pixels past 3K buy nothing; GPT Image takes
 // edits up to 16,777,216 px. 3D keeps its rule: over 6 MB or 4096 px, a 2048 px JPEG (Hunyuan takes up to 5000 px, 8 MB).
 const nano = Object.freeze({ side: 3072, totalBytes: geminiReferenceBytes });
+const model3d = Object.freeze({ over: 4096, side: 2048, prepBytes: 6 * 1024 * 1024, format: 'image/jpeg' });
+const model3dViews = Object.freeze({ ...model3d, over: model3d.side, totalBytes: 8 * 1024 * 1024 });
 export const referenceLimits = Object.freeze({
   nanoBanana: nano, describe: nano,
   gptImage: Object.freeze({ side: 4096, pixels: 16777216, totalBytes: referenceTotalBytes, maxBytes: gptImageBytes }),
-  model3d: Object.freeze({ over: 4096, side: 2048, prepBytes: 6 * 1024 * 1024, format: 'image/jpeg' }),
+  model3d, model3dViews, tripoViews: Object.freeze({ ...model3dViews, formats: ['png', 'jpg'] }),
   // Upscales go in at full size: they exist to add detail.
   upscale: Object.freeze({ totalBytes: referenceTotalBytes, untouched: true }),
 });
@@ -87,7 +89,7 @@ const longest = size => Math.max(size.width, size.height);
 // `share` is the image's part of the set's byte budget: one image may use it all, ten get a tenth each.
 export function needsPrep(info, limits, share = Infinity) {
   if (!limits || limits.untouched) return false;
-  if (info.format === 'gif' || !info.size) return true;
+  if (info.format === 'gif' || !info.size || (limits.formats && !limits.formats.includes(info.format))) return true;
   return longest(info.size) > (limits.over ?? limits.side ?? Infinity) || info.size.width * info.size.height > (limits.pixels ?? Infinity)
     || info.bytes > Math.min(share, limits.prepBytes ?? limits.maxBytes ?? Infinity);
 }
@@ -144,7 +146,12 @@ export function referenceProblem(infos, images, limits, { binding = false, name 
     const index = infos.findIndex(info => info.bytes > transformInputBytes && needsPrep(info, limits, share));
     return index < 0 ? null : tooLargeToReduce(images[index], infos[index].bytes);
   }
-  if (model3d) return plan.some(step => step.prep) ? 'This image needs resizing. Ask the site owner to enable Cloudflare Images, or connect a smaller PNG, JPEG or WebP.' : null;
+  if (model3d) {
+    if (limits.formats && infos.some(info => !limits.formats.includes(info.format))) return 'Smart Mesh multiview needs PNG or JPEG images. Convert the images or ask the site owner to enable Cloudflare Images.';
+    if (plan.some(step => step.prep) || !fitsLimits(infos.map(info => info.bytes), limits)) return limits.formats ? 'This image needs resizing. Ask the site owner to enable Cloudflare Images, or connect a smaller PNG or JPEG.'
+      : 'This image needs resizing. Ask the site owner to enable Cloudflare Images, or connect a smaller PNG, JPEG or WebP.';
+    return null;
+  }
   if (limits?.maxBytes && infos.some(info => info.bytes > limits.maxBytes)) return `A reference image is too large for ${name}. Use a smaller image.`;
   return fitsLimits(infos.map(info => info.bytes), limits) ? null : `Reference images are too large for ${name} (${inTotal(limits)}). Use fewer or smaller images.`;
 }

@@ -1,5 +1,6 @@
 import { resolveVideo } from './video-generation.mjs';
-import { codexGenerator, describeModel, gptDescribeModel, describeTask, generationSettings, generatorOf, generators, gptImageModel, isSiteGenerator, model3dModels, model3dTask, modelerOf, nanoModel, promptVariants, runInputList, runInputs, seedvrModel, topazModel, upscalerOf, upscalers, upscaleTask, withGenerator } from '../graph.mjs';
+import { resolveModel3d } from './model3d-generation.mjs';
+import { codexGenerator, describeModel, gptDescribeModel, describeTask, generationSettings, generatorOf, generators, gptImageModel, isSiteGenerator, model3dTask, nanoModel, promptVariants, runInputList, runInputs, seedvrModel, topazModel, upscalerOf, upscalers, upscaleTask, withGenerator } from '../graph.mjs';
 
 // What usage analytics records about a generation: the service and model that ran it, the kind of run, how many images
 // it asked for and how many went in. Never the prompt, names, files or the room's wording of a failure.
@@ -12,16 +13,21 @@ const terminal = status => ['completed', 'failed', 'cancelled'].includes(status)
 // is written in the tab that starts it (its model, a describe's task, the variants its strict count asks for).
 export function recordedKind(run) {
   const task = [describeTask, upscaleTask, model3dTask, 'video'].includes(run.task) ? run.task : 'image';
-  const generator = ['video', model3dTask].includes(task) ? falGenerator : task === upscaleTask ? run.model === nanoModel ? generators.nanoBanana : falGenerator
+  const model = typeof run.model === 'string' ? run.model : undefined;
+  const generator = task === model3dTask && model?.startsWith('tripo/') ? 'tripo' : ['video', model3dTask].includes(task) ? falGenerator : task === upscaleTask ? model === nanoModel ? generators.nanoBanana : falGenerator
     : isSiteGenerator(run.provider) ? run.provider : codexGenerator;
-  return { generator, model: typeof run.model === 'string' ? run.model : undefined, task, variants: task === 'image' && Number.isInteger(run.variants) && run.variants > 1 ? run.variants : 1 };
+  const count = task === model3dTask ? run.outputCount : task === 'image' ? run.variants : undefined;
+  return { generator, model, task, variants: Number.isInteger(count) && count > 1 ? count : 1 };
 }
 // From a prompt the board's site route is starting, read the way the room reads it: any prompt that is not GPT Image runs
 // on Nano Banana there.
 export function siteKind(node, inputs = []) {
   const task = [describeTask, upscaleTask, model3dTask, 'video'].includes(node?.data?.task) ? node.data.task : 'image';
   if (task === 'video') return { generator: falGenerator, model: resolveVideo(node, inputs).endpoint, task, variants: 1 };
-  if (task === model3dTask) return { generator: falGenerator, model: model3dModels[modelerOf(node)], task, variants: 1 };
+  if (task === model3dTask) {
+    const resolved = resolveModel3d(node, inputs);
+    return { generator: resolved.provider, model: resolved.endpoint, task, variants: resolved.blocked ? 1 : resolved.calls.length };
+  }
   if (task === upscaleTask) { const upscaler = upscalerOf(node); return { generator: upscaler === upscalers.nanoBanana ? generators.nanoBanana : falGenerator, model: upscaleModels[upscaler], task, variants: 1 }; }
   const gpt = generatorOf(node) === generators.gptImage;
   return { generator: gpt ? generators.gptImage : generators.nanoBanana, model: task === describeTask ? gpt ? gptDescribeModel : describeModel : gpt ? gptImageModel : nanoModel, task, variants: task === 'image' ? promptVariants(node) : 1 };
@@ -51,7 +57,7 @@ const failureKinds = [
   ['timeout', /took longer than|timed out|timeout|taking too long/i],
   ['refused', /declined|safety|content policy|moderation/i],
   ['region', /region it was sent from/i],
-  ['quota', /daily limit|budget|quota|rate limit|variants fit|images fit/i],
+  ['quota', /daily limit|budget|quota|rate limit|variants fit|images fit|models fit/i],
   ['access', /available for your account|ask a site admin for access|access to the teammate/i],
   ['config', /site owner|site’s|api key|set up on this site|not available to/i],
   ['busy', /busy right now|try again in a minute/i],

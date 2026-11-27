@@ -1,4 +1,5 @@
 import { isVideo, videoTask, videoModels, videoRoles, clipRoles, videoAspects, videoResolutions, resolveVideo } from '../src/video-generation.mjs';
+import { meshInputModes, meshResolutions, meshTextures, meshViews, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, newModeler, resolveModel3d, rodinTiers, tripoVersions } from '../src/model3d-generation.mjs';
 import { nameImageConnections, videoSource } from '../graph.mjs';
 // What an agent connected over MCP may do. It acts as the person who connected it, with that person's role on each
 // board. Board tools run inside the board's room (BoardRoom.mcp), so every edit reaches the people on the board at once.
@@ -32,7 +33,7 @@ const itemId = text('Node, connection, group or section ID from get_board', { mi
 const assetId = text('Image asset ID, as in image nodes or from upload_image', { pattern: '^[\\da-f-]{36}\\.(png|jpg|webp|gif)$' });
 const modelAssetId = text('GLB asset ID from upload_model', { pattern: '^[\\da-f-]{36}\\.glb$' });
 const videoAssetId = text('MP4 asset ID from upload_video', { pattern: '^[\\da-f-]{36}\\.mp4$' });
-const fileAssetId = text('Asset ID of an image, GLB model or MP4 video, as in get_board', { pattern: '^[\\da-f-]{36}\\.(png|jpg|webp|gif|glb|mp4)$' });
+const fileAssetId = text('Asset ID of an image, GLB or FBX model, or MP4 video, as in get_board', { pattern: '^[\\da-f-]{36}\\.(png|jpg|webp|gif|glb|fbx|mp4)$' });
 const runId = text('Run ID from list_runs', { pattern: uuid });
 const templateId = text('Custom node ID from list_templates', { pattern: uuid });
 const position = object({ x: number('Canvas x'), y: number('Canvas y') }, ['x', 'y']);
@@ -81,15 +82,18 @@ export function checkArgs(value, schema, label = 'arguments') {
   if (schema.type === 'object') {
     if (!value || typeof value !== 'object' || Array.isArray(value)) fail(`${label} must be an object.`);
     for (const key of schema.required || []) if (!(key in value)) fail(`${label}.${key} is required.`);
+    if (schema.maxProperties !== undefined && Object.keys(value).length > schema.maxProperties) fail(`${label} has too many properties.`);
     for (const [key, item] of Object.entries(value)) {
-      if (!(key in schema.properties)) { if (!schema.additionalProperties) fail(`${label}.${key} is not supported.`); continue; }
-      checkArgs(item, schema.properties[key], `${label}.${key}`);
+      if (schema.propertyNames) checkArgs(key, schema.propertyNames, `${label} property name`);
+      const field = Object.hasOwn(schema.properties, key) ? schema.properties[key] : schema.additionalProperties;
+      if (!field) fail(`${label}.${key} is not supported.`);
+      if (field !== true) checkArgs(item, field, `${label}.${key}`);
     }
   } else if (schema.type === 'string') {
     if (typeof value !== 'string' || (schema.minLength !== undefined && value.length < schema.minLength) || (schema.maxLength !== undefined && value.length > schema.maxLength)
       || (schema.pattern && !new RegExp(schema.pattern).test(value)) || (schema.enum && !schema.enum.includes(value))) fail(`${label} is invalid.`);
   } else if (schema.type === 'number' || schema.type === 'integer') {
-    if (typeof value !== 'number' || !Number.isFinite(value) || (schema.type === 'integer' && !Number.isSafeInteger(value)) || (schema.minimum !== undefined && value < schema.minimum) || (schema.maximum !== undefined && value > schema.maximum)) fail(`${label} must be a valid number.`);
+    if (typeof value !== 'number' || !Number.isFinite(value) || (schema.type === 'integer' && !Number.isSafeInteger(value)) || (schema.minimum !== undefined && value < schema.minimum) || (schema.maximum !== undefined && value > schema.maximum) || (schema.enum && !schema.enum.includes(value))) fail(`${label} must be a valid number.`);
   } else if (schema.type === 'boolean') {
     if (typeof value !== 'boolean') fail(`${label} must be true or false.`);
   } else if (schema.type === 'array') {
@@ -150,7 +154,7 @@ async function assetsExist(env, assets = []) {
 }
 const templateOf = (ctx, value) => ctx.templates.find(item => item.id === value) || fail('Custom node not found. Use list_templates.');
 
-define('whoami', 'Show who this agent is signed in as, Nano Banana and GPT Image setup and access, and their shared allowance left today.', {}, [], { access: 'view', account: true });
+define('whoami', 'Show who this agent is signed in as, generator setup and access, and the shared allowance left today. model3d.tripo says whether Smart Mesh multiview is configured.', {}, [], { access: 'view', account: true });
 define('list_boards', 'List the cloud boards this person can open, newest first, with their role on each (owner, edit or view).', {}, [], { access: 'view', account: true });
 define('create_board', 'Create an empty private board owned by this person.', { name: text('Board name', { minLength: 1, maxLength: 80 }) }, ['name'], { account: true });
 define('rename_board', 'Rename a board. Only its owner can.', { boardId, name: text('New board name', { minLength: 1, maxLength: 80 }) }, ['boardId', 'name'], { account: true });
@@ -159,10 +163,10 @@ const linkAdvice = 'Leave out data to get a one-time upload link instead: send t
 define('upload_image', `Upload a PNG, JPEG, WebP or GIF and get its asset ID for add_image_node, a custom node or a model poster. ${linkAdvice} Through the link an image can be 30 MB, as base64 20 MB.`, { data: text('The image file, base64-encoded. Leave out to get an upload link', { minLength: 8, maxLength: 28 * 1024 * 1024 }) }, [], { account: true });
 define('upload_model', `Upload a GLB for a cloud board you can edit and get its asset ID for add_model_node. No generator access or cost. ${linkAdvice} Through the link a model can be 80 MB, as base64 20 MB.`, { boardId, data: text('GLB file, base64-encoded. Leave out to get an upload link', { minLength: 8, maxLength: 28 * 1024 * 1024 }) }, ['boardId'], { account: true });
 define('upload_video', 'Get a one-time link to upload an MP4 (at most 128 MB) for a cloud board you can edit: send the file from your shell with the curl command it gives (the link lasts 15 minutes), then place the asset ID from its answer with add_video_clip. No generator access or cost.', { boardId }, ['boardId'], { account: true });
-define('get_file_links', 'Get download links, valid for an hour, for images, GLB models and MP4 videos by asset ID, so your shell can save the files (e.g. curl -o) without their bytes passing through your context. To look at an image yourself, use get_image.', { assets: array('Asset IDs from get_board, get_run or an upload', fileAssetId, { minItems: 1, maxItems: 20, uniqueItems: true }) }, ['assets'], { access: 'view', account: true, writes: false });
+define('get_file_links', 'Get download links, valid for an hour, for images, GLB or FBX models, and MP4 videos by asset ID, so your shell can save the files (e.g. curl -o) without their bytes passing through your context. To look at an image yourself, use get_image.', { assets: array('Asset IDs from get_board, get_run or an upload', fileAssetId, { minItems: 1, maxItems: 20, uniqueItems: true }) }, ['assets'], { access: 'view', account: true, writes: false });
 define('get_image', 'Look at images: returns each as image content. Uses the board preview (at most 1024 px) when one exists; pass original for full size.', { boardId, nodeId: itemId, assets: array('Image asset IDs from image nodes or poster IDs from model nodes', assetId, { minItems: 1, maxItems: 6, uniqueItems: true }), original: boolean('Return the original files instead of previews') }, [], { access: 'view', account: true });
 
-define('get_board', 'Read a board as it is now: pages, nodes (each with its page and estimated size on the canvas), connections, groups, sections, custom nodes and recent generations, plus the revision apply_graph needs. Prompts are text nodes; images are image nodes whose asset get_image shows. Video nodes have an MP4 asset, optional poster, duration and optional width/height/fps. Uploaded videos have uploaded:true and fileName; generated videos have videoModel, videoResolution, endpoint and approximate usd. Connect either to a Video prompt; #n numbers images and videos together. Models have a GLB asset, name, optional poster, modeler (hunyuan/trellis/rodin/tripo), uploaded (boolean), fileName (original upload name), source {nodeId, name}, bytes (GLB size), usd (per-model charged estimate), createdAt and author. Older models may lack these facts; recent runs can supply generator and timing. get_image with boardId and nodeId shows their poster. A section holds whatever lies inside it and stores no member list.',
+define('get_board', 'Read a board as it is now: pages, nodes (each with its page and estimated size on the canvas), connections, groups, sections, custom nodes and recent generations, plus the revision apply_graph needs. Prompts are text nodes; images are image nodes whose asset get_image shows. Video nodes have an MP4 asset, optional poster, duration and optional width/height/fps. Uploaded videos have uploaded:true and fileName; generated videos have videoModel, videoResolution, endpoint and approximate usd. Connect either to a Video prompt; #n numbers images and videos together. A 3D prompt has a modeler (hunyuan/trellis/rodin/tripo/tripoSmart) and any requested mesh settings and views. Models have a GLB or FBX asset, name, optional poster, modeler, applied meshSettings, uploaded (boolean), fileName (original upload name), source {nodeId, name}, bytes (file size), usd (per-model charged estimate), createdAt and author. Older models may lack these facts; recent runs can supply generator and timing. get_image with boardId and nodeId shows their poster. A section holds whatever lies inside it and stores no member list.',
   { pageId: text('Only this page', { minLength: 1, maxLength: 120 }), runs: integer('How many recent generations to include (default 20)', { minimum: 0, maximum: 500 }) }, [], { access: 'view', run: ctx => {
     const { graph, args } = ctx, pages = boardPages(graph);
     if (args.pageId !== undefined && !pages.some(page => page.id === args.pageId)) fail(`Page not found: ${args.pageId}.`);
@@ -205,13 +209,28 @@ define('add_video_node', 'Add one Video generator with a model picker (minimax, 
       for (const source of ids) graph.edges.push({ id: id(), source, target: added.nodeId });
       return { ...added, generation: resolveVideo({ data }, inputs.map((input, index) => ({ ...videoSource(found.get(input.nodeId)), number: index + 1 }))) };
     } });
-define('add_model3d_node', 'Add a 3D model generator fed by 1–4 image nodes on one page. Each image becomes one separate GLB model beside it. Run with start_run. hunyuan (default) costs $0.375, trellis $0.30, rodin $0.40, tripo (Tripo H3.1) $0.30 per model, through fal.ai on the team key and shared daily/monthly limits. No text prompts or multi-view input.',
-  { imageIds: array('Images to turn into separate 3D models', itemId, { minItems: 1, maxItems: maxModel3dImages, uniqueItems: true }), modeler: choice('3D generator', Object.values(modelers)), position: at }, ['imageIds'], { prepare: async (args, env) => ({ fal: upscaleSettings(env).fal }), run: ctx => {
+define('add_model3d_node', 'Add a 3D generator fed by 1–4 image nodes on one page. Generate separately per image or combine 2–4 views with Tripo H3.1, Smart Mesh P2/P1, Hunyuan or Rodin. count repeats each call 1, 2 or 4 times. Run with start_run on shared daily and monthly limits. Only Smart Mesh multiview uses the site’s Tripo API key. Its prices are estimates until actual credits are reported. A quad model can download as FBX. Per model, Tripo H3.1 (default) costs $0.20 without texture, $0.30 standard, $0.40 HD, plus $0.20 detailed geometry and $0.05 quads. Tripo Smart Mesh P2 costs $1.00/$1.10/$1.20/$1.30 for none/standard/HD/8K, with quads included. P1 costs $0.40 without texture or $0.50 with. Hunyuan costs $0.375, plus $0.15 each for PBR, extra views and a custom face count (40,000–1,500,000); no texture is allowed. TRELLIS costs $0.25/$0.30/$0.35 at resolution 512/1024/1536, and faces there means vertices (5,000–2,000,000). Rodin costs $0.40 with tier, PBR or shaded or no texture, and fixed quad or triangle counts.',
+  { imageIds: array('Connected image nodes in order', itemId, { minItems: 1, maxItems: maxModel3dImages, uniqueItems: true }), modeler: choice('3D generator', Object.values(modelers)),
+    settings: object({ version: choice('Tripo model version', Object.keys(tripoVersions)), texture: choice('Texture quality', meshTextures), pbr: boolean('Generate PBR materials'),
+      geometry: choice('Tripo H3.1 geometry quality', ['standard', 'detailed']), quad: boolean('Request quad topology'), faces: integer('Target faces, clamped by model and topology', { minimum: 1, maximum: 5000000 }),
+      count: integer('Models per image or combined set', { enum: model3dCounts }), inputs: choice('Separate models or combined views (Tripo H3.1, Smart Mesh, Hunyuan, Rodin)', meshInputModes),
+      resolution: integer('TRELLIS 2 resolution', { enum: meshResolutions }), tier: choice('Rodin quality tier', Object.keys(rodinTiers)),
+      views: object({}, [], { description: 'View for each connected image ID. Unspecified views follow front, left, back, right in connection order.', maxProperties: maxModel3dImages, propertyNames: itemId, additionalProperties: choice('View of this image', meshViews) }) }),
+    position: at }, ['imageIds'], { prepare: async (args, env) => ({ fal: upscaleSettings(env).fal, tripo: !!env.TRIPO_API_KEY }), run: ctx => {
     const { args, graph } = ctx, found = ensure(graph.nodes, args.imageIds, 'Node');
-    if (!ctx.prepared.fal) fail('3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.');
     if (args.imageIds.some(nodeId => found.get(nodeId).type !== 'image')) fail('Connect image nodes to turn into 3D.');
     const page = targetPage(graph, undefined, args.imageIds), source = found.get(args.imageIds[0]);
-    const added = addNode(ctx, 'text', { text: '', task: model3dTask, modeler: args.modeler || modelers.hunyuan }, page, args.position || { x: Math.round(source.position.x + sizeOf(source).width + 90), y: Math.round(source.position.y) }, { author: false });
+    const modeler = args.modeler || newModeler, data = { text: '', task: model3dTask, modeler };
+    for (const [key, value] of Object.entries(args.settings || {})) {
+      const property = `mesh${key[0].toUpperCase()}${key.slice(1)}`;
+      const defaultValue = key === 'version' ? model3dVersions(modeler)[0] : model3dDefaults[property];
+      if (key === 'views' && Object.keys(value).some(nodeId => !args.imageIds.includes(nodeId))) fail('3D view IDs must be connected image nodes.');
+      if (value !== defaultValue) data[property] = value;
+    }
+    const tripoApi = !!ctx.prepared.tripo, resolved = resolveModel3d({ data }, args.imageIds.map(nodeId => ({ nodeId })), { tripoApi });
+    if (resolved.provider === 'tripo' && !tripoApi) fail(model3dReasons.viewsTripoKey);
+    if (resolved.provider === 'fal' && !ctx.prepared.fal) fail('3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.');
+    const added = addNode(ctx, 'text', data, page, args.position || { x: Math.round(source.position.x + sizeOf(source).width + 90), y: Math.round(source.position.y) }, { author: false });
     for (const nodeId of args.imageIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
     return added;
   } });
@@ -492,7 +511,7 @@ define('clear_node_template', 'Turn a prompt made from a custom node back into a
   ctx.graph.nodes = ctx.graph.nodes.map(value => value.id === item.id ? switchNodeTemplate(value, null) : value);
   return { nodeId: item.id };
 } });
-define('start_run', 'Generate from a prompt, as the person’s Generate button would. Video nodes run through fal.ai with separate per-person Video access, one daily image per video and their estimated cost against the shared budget. 3D nodes run through fal.ai; each model counts as one daily image. Nano Banana and GPT Image run on the team’s API keys with shared access, daily images and monthly budget. Codex runs on the person’s own computer: the board must be open in their browser with the helper connected (and their Codex, or a teammate’s they were granted, ready); that tab starts it. The images (or, for a describe node, the description) appear beside the prompt; poll get_run for the status.', { nodeId: itemId }, ['nodeId']);
+define('start_run', 'Generate from a prompt, as the person’s Generate button would. Video nodes run through fal.ai with separate per-person Video access, one daily image per video and their estimated cost against the shared budget. 3D nodes use fal.ai or the Tripo API for Smart Mesh multiview. Each model counts as one daily image. Nano Banana and GPT Image run on the team’s API keys with shared access, daily images and monthly budget. Codex runs on the person’s own computer: the board must be open in their browser with the helper connected (and their Codex, or a teammate’s they were granted, ready); that tab starts it. The images (or, for a describe node, the description) appear beside the prompt; poll get_run for the status.', { nodeId: itemId }, ['nodeId']);
 define('list_versions', 'List the board’s saved versions, newest first: a copy every ten minutes while it changes, one kept just before any large deletion or restore, and a daily backup. Each says when, why, how many nodes and images it held, and who edited.', { limit: integer('How many (1–500, default 50)', { minimum: 1, maximum: 500 }) }, [], { access: 'view' });
 define('restore_version', 'Put the whole board back as it was in a saved version, for everyone. The board as it is now is saved first, so this can be undone by restoring that copy. Generation history is kept. Ask the user first.', { versionId: text('Version ID from list_versions', { minLength: 1, maxLength: 64 }) }, ['versionId'], { destructive: true });
 define('cancel_run', 'Stop a generation this person started. A Codex run is stopped through their open board. Images that already arrived stay.', { runId }, ['runId'], { destructive: true });

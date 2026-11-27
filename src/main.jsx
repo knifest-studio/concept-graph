@@ -1,8 +1,10 @@
 import { videoFile, videoMetadata, videoPoster } from './video-upload.mjs';
 import { VideoPrompt, VideoNode as VideoCard } from './VideoNode.jsx';
+import { Model3dPrompt } from './Model3dPrompt.jsx';
+import { meshViews, rememberModel3d, rememberedModel3d } from './model3d-generation.mjs';
 import { videoTask, isVideo, videoModels, videoRoles, clipRoles, videoSpeeds, videoSpeedOf } from './video-generation.mjs';
 import { videoState } from './generator.mjs';
-import { connectedSources, videoConnectionInputs } from '../graph.mjs';
+import { connectedSources, imageReference, videoConnectionInputs } from '../graph.mjs';
 import { track, analyticsView, analyticsReady, analyticsViewport, analyticsVia } from './analytics.mjs';
 import { promptAnalytics } from './generation-analytics.mjs';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useContext, useId } from 'react';
@@ -198,7 +200,7 @@ function PromptInputs({ data, light = false }) {
 
 function FullTextNode(props) {
   const working = useCanvasValue(state => state.activeNodes.has(props.id) || nodeStarting(state.starting, props.id));
-  return <NodeFeedback id={props.id} working={working}>{props.data.task === videoTask ? <VideoPrompt {...props} assetUrl={assetUrl} Icon={Icon}/> : props.data.collapsed ? <CollapsedNode {...props} kind="text"/> : props.data.task === model3dTask ? <Model3dNode {...props}/> : props.data.task === upscaleTask ? <UpscaleNode {...props}/> : <ExpandedTextNode {...props}/>}</NodeFeedback>;
+  return <NodeFeedback id={props.id} working={working}>{props.data.task === videoTask ? <VideoPrompt {...props} assetUrl={assetUrl} Icon={Icon}/> : props.data.task === model3dTask ? <Model3dPrompt {...props} assetUrl={assetUrl} Icon={Icon}/> : props.data.collapsed ? <CollapsedNode {...props} kind="text"/> : props.data.task === upscaleTask ? <UpscaleNode {...props}/> : <ExpandedTextNode {...props}/>}</NodeFeedback>;
 }
 
 function ExpandedTextNode({ id, data, selected }) {
@@ -397,37 +399,6 @@ function UpscaleNode({ id, data, selected }) {
   </article></NodeContextMenu>;
 }
 
-const modelerOptions = [[modelers.hunyuan, 'Hunyuan 3D'], [modelers.trellis, 'TRELLIS 2'], [modelers.rodin, 'Rodin'], [modelers.tripo, 'Tripo']];
-const modelerHints = { hunyuan: 'Detailed textures · about $0.38 a model', trellis: '1024p geometry and textures · about $0.30 a model', rodin: 'PBR materials · about $0.40 a model', tripo: 'Clean textures · about $0.30 a model' };
-// What each generator suits, from 2026 hands-on comparisons (read 2026-11-14): a portrait test ranked Tripo first on faces,
-// hair and skin, Hunyuan second (stiffer faces), Rodin soft-skinned and TRELLIS 2 sculpted with holes
-// (https://www.vitalify.asia/en/blog/ai-image-to-3d-generators-comparison); Rodin targets hard-surface props and stylised
-// characters, not photoreal heads, and Hunyuan suits characters and objects you will rig or retopologise
-// (https://fuser.studio/articles/best-ai-3d-model-generators). Tripo H3.1 is Tripo's high-fidelity model
-// (https://developers.tripo3d.com/en/docs/models-and-versions).
-const modelerTips = {
-  hunyuan: 'All-rounder for characters and objects: clean geometry and detailed textures. Faces can look a little stiff.',
-  trellis: 'A quick base mesh from a concept image, to refine later. Weak on faces, hair and thin parts; may leave holes.',
-  rodin: 'Hard-surface props, weapons, vehicles and stylised characters with PBR materials. Not for photoreal people.',
-  tripo: 'Best for people and realistic characters: the most faithful faces, hair and skin in recent tests.',
-};
-function Model3dNode({ id, data, selected }) {
-  const canvas = useCanvas(), view = useCanvasValue(state => ({ ...runView(state, id), userName: state.userName, images: (state.inputs.get(id) || noInputs).images, nanoReady: state.model3dReady, nanoNote: state.model3dNote, falReady: state.falReady, readOnly: state.readOnly, focus: state.focusId === id }), shallowEqual);
-  const pending = view.active || view.starting, canCancel = view.starting || view.byName === view.userName, modeler = modelerOf({ data });
-  const blocked = !view.falReady || !view.nanoReady, canRun = view.images > 0 && view.images <= maxModel3dImages;
-  const note = !view.falReady ? t('3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.') : view.nanoNote;
-  useEffect(() => { if (view.focus) canvas.clearFocus(); }, [view.focus]);
-  return <NodeContextMenu id={id} type="text" actions={canvas}><article className={`node-card text-node describe-node upscale-node model3d-node ${pending ? 'working' : ''}`}>
-    <Handle type="target" position={Position.Left} aria-label={t('Connect images to turn into 3D')}/>
-    <header className="node-drag"><span className="describe-label"><Icon name="cube" size={14}/>{t('3D model')}</span><button className="text-node-collapse nodrag" type="button" aria-label={t('Collapse text node')} data-tooltip={t('Collapse node')} onClick={() => canvas.toggleNodeCollapsed(id)}><Icon name="collapse" size={15}/></button>
-      <div className="run-controls nodrag"><div className="generate-slot">{pending && <span className="generation-label" role="status">{t('Generating 3D')}… {view.timer}</span>}
-        <button className={`run-button nano${pending ? ' run-pending' : ''}`} type="button" aria-label={t('Generate 3D models')} onClick={event => canvas.run(id, null, event)} disabled={pending || !canRun || blocked || view.readOnly} data-tooltip={blocked ? note : !view.images ? t('Connect an image first') : !canRun ? t('Connect at most {count} images', { count: maxModel3dImages }) : t('Generate 3D models')}><Icon name="play" size={12}/><span>{t('Generate')}</span></button></div>
-        {pending && canCancel && view.active && <button className="run-cancel" type="button" onClick={() => canvas.cancel(view.runId)}>{t('Cancel')}</button>}</div></header>
-    <div className="upscale-settings nodrag"><div className="upscale-options" role="radiogroup" aria-label={t('3D generator')}>{modelerOptions.map(([value, label]) => <button type="button" role="radio" key={value} data-analytics-name={`3D generator: ${label}`} aria-checked={modeler === value} data-tooltip={t(modelerTips[value])} disabled={view.readOnly || pending} onClick={() => canvas.setModeler(id, value)}>{label}</button>)}</div><small>{blocked ? note : t(modelerHints[modeler])}</small></div>
-    <div className="node-inputs">{view.images ? plural(view.images, '{count} image to turn into 3D', '{count} images to turn into 3D') : t('Connect images, then click Generate')}</div>
-    {failedRun(view) && <div className="node-error nodrag">{t(view.error)}</div>}<Handle type="source" position={Position.Right}/>
-  </article></NodeContextMenu>;
-}
 const ModelNode = props => <ModelCard {...props} assetUrl={assetUrl} Icon={Icon}/>;
 
 // How large an image is, once known: generated and upscaled images record their pixel size. The badge keeps a readable
@@ -451,6 +422,7 @@ function LightNode({ id, type, data, selected }) {
   }, shallowEqual);
   const template = !isImage && data.template ? { '--template-color': templateColor(data.template) } : undefined, text = String(data.text || ''), sized = textHeight(data);
   if (data.task === videoTask) return <VideoPrompt id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
+  if (data.task === model3dTask) return <Model3dPrompt id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
   if (data.collapsed) return <article data-feel-node={id} className={`collapsed-node lod-node ${isImage ? 'collapsed-node-image-card' : 'collapsed-node-text-card'}${template ? ' custom-node' : ''}`} style={template}>
     {isImage ? (data.runId || fromModel) && <LodHandle type="target"/> : <PromptInputs data={data} light/>}{isImage ? <LightImage id={id} asset={data.asset} create={view.create} collapsed/> : <Icon name="text" size={26}/>}
     {isImage && data.mask && <ImageMask data={data} preview={false}/>} {view.working && <span className="collapsed-run-dot"/>}{view.error && <span className="collapsed-run-dot failed"/>}<LodHandle type="source"/>
@@ -459,11 +431,6 @@ function LightNode({ id, type, data, selected }) {
   if (isImage) return <div data-feel-node={id} className="image-node-wrapper lod-node"><article className="node-card image-node">{(data.runId || fromModel) && <LodHandle type="target"/>}<LightImage id={id} asset={data.asset} aspect={data.aspect} create={view.create}/>{data.mask && <ImageMask data={data} preview={false}/>}<ResolutionBadge pixels={data.pixels}/><LodHandle type="source"/></article></div>;
   // Same rows as the full card, so the card keeps its height (and its links stay put) when zooming in or out.
   if (data.task === videoTask) return <VideoPrompt id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
-  if (data.task === model3dTask) return <article data-feel-node={id} className={`node-card text-node lod-node describe-node upscale-node model3d-node${view.working ? ' working' : ''}`}>
-    <LodHandle type="target"/><header><span className="describe-label"><Icon name="cube" size={14}/>{t('3D model')}</span></header>
-    <div className="upscale-settings" aria-hidden="true"><div className="upscale-options">{modelerOptions.map(([value, label]) => <span key={value} data-on={modelerOf({ data }) === value || undefined}>{label}</span>)}</div><small>{t(modelerHints[modelerOf({ data })])}</small></div>
-    <div className="node-inputs">{view.images ? plural(view.images, '{count} image to turn into 3D', '{count} images to turn into 3D') : t('Connect images, then click Generate')}</div><LodHandle type="source"/>
-  </article>;
   if (data.task === upscaleTask) {
     const upscaler = upscalerOf({ data }), scale = upscaleScale({ data }), sizes = upscaler === upscalers.nanoBanana ? [[2, '2K'], [4, '4K']] : [[2, '×2'], [4, '×4']], unset = upscaler !== upscalers.nanoBanana && !view.falReady;
     return <article data-feel-node={id} className={`node-card text-node lod-node describe-node upscale-node${view.working ? ' working' : ''}`}>
@@ -1653,7 +1620,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const addModel3d = (sourceIds = pageGraph().nodes.filter(node => node.selected && node.type === 'image').map(node => node.id)) => {
     if (!cloud || mcpLocked.current || !loaded || switchingRef.current) return;
     try {
-      const sources = sourceIds.slice(0, maxModel3dImages), node = addText(sources.length ? promptSpot(sources[0]) : undefined, '', null, { task: model3dTask, modeler: modelers.hunyuan });
+      const sources = sourceIds.slice(0, maxModel3dImages), node = addText(sources.length ? promptSpot(sources[0]) : undefined, '', null, { task: model3dTask, ...rememberedModel3d() });
       if (!sources.length) return;
       const added = sources.map(source => ({ id: id(), source, target: node.id })); effects.createEdges(added.map(edge => edge.id), added.map(edge => edge.target));
       putNodes(current => nameImageConnections(current, edgeRef.current, added)); putEdges(current => [...current, ...added]); markDirty();
@@ -1723,7 +1690,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (value?.kind === 'text') addText(at);
     else if (value?.kind === 'describe') addText(at, '', null, { task: describeTask });
     else if (value?.kind === 'video' && cloud) addText(at, '', null, { task: videoTask, videoModel: Object.hasOwn(videoModels, value.model) ? value.model : 'minimax' });
-    else if (value?.kind === 'model3d' && cloud) addText(at, '', null, { task: model3dTask, modeler: modelers.hunyuan });
+    else if (value?.kind === 'model3d' && cloud) addText(at, '', null, { task: model3dTask, ...rememberedModel3d() });
     else if (value?.kind === 'upload-model' && cloud) { imageDrop.current = point; modelInput.current.click(); }
     else if (value?.kind === 'upscale' && cloud) addText(at, '', null, upscaleData());
     else if (value?.kind === 'template') { const template = templates.find(item => item.id === value.id); if (template) addText(at, '', template, {}, 'drop'); }
@@ -2276,13 +2243,33 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if ((source?.type === 'video' ? clipRoles : videoRoles).includes(role) && edgeRef.current.some(edge => edge.source === imageId && edge.target === nodeId)) setVideo(nodeId, { videoRoles: { ...node.data.videoRoles, [imageId]: role } });
   };
   const disconnectVideo = (nodeId, imageId) => {
-    if (mcpLocked.current || readOnlyRef.current || !isVideo(nodeRef.current.find(item => item.id === nodeId))) return;
+    const node = nodeRef.current.find(item => item.id === nodeId);
+    if (mcpLocked.current || readOnlyRef.current || (!isVideo(node) && node?.data.task !== model3dTask)) return;
     checkpoint(); putEdges(current => current.filter(edge => edge.source !== imageId || edge.target !== nodeId)); markDirty();
   };
   const setModeler = (nodeId, modeler) => {
     const node = nodeRef.current.find(item => item.id === nodeId);
     if (mcpLocked.current || readOnlyRef.current || node?.data.task !== model3dTask || node.data.modeler === modeler) return;
     checkpoint(); putNodes(current => current.map(item => item.id === nodeId ? { ...item, data: { ...item.data, modeler } } : item)); markDirty();
+    rememberModel3d({ ...node.data, modeler });
+  };
+  // A 3D node stores only settings someone chose; undefined removes one, so the model's default applies again.
+  const setModel3d = (nodeId, change) => {
+    const node = nodeRef.current.find(item => item.id === nodeId);
+    if (!cloud || mcpLocked.current || readOnlyRef.current || node?.data.task !== model3dTask || Object.entries(change).every(([key, value]) => node.data[key] === value)) return;
+    checkpoint(); putNodes(current => current.map(item => {
+      if (item.id !== nodeId) return item;
+      const data = { ...item.data, ...change };
+      for (const [key, value] of Object.entries(change)) if (value === undefined) delete data[key];
+      return { ...item, data };
+    })); markDirty();
+    const next = { ...node.data, ...change };
+    for (const [key, value] of Object.entries(change)) if (value === undefined) delete next[key];
+    rememberModel3d(next);
+  };
+  const setMeshView = (nodeId, imageId, view) => {
+    const node = nodeRef.current.find(item => item.id === nodeId);
+    if (meshViews.includes(view) && edgeRef.current.some(edge => edge.source === imageId && edge.target === nodeId)) setModel3d(nodeId, { meshViews: { ...node?.data.meshViews, [imageId]: view } });
   };
   const setGenerator = (nodeId, generator, undo = true) => {
     const node = nodeRef.current.find(item => item.id === nodeId);
@@ -3198,7 +3185,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   // re-renders no card by itself; changing values reach cards through the canvas store below.
   const latest = useRef(null);
   const rename = value => { if (value === null || !readOnlyRef.current) setRenaming(value); };
-  latest.current = { cropImage: nodeId => editImage(nodeId, 'crop'), maskImage: nodeId => editImage(nodeId, 'mask'), resizeImage: nodeId => editImage(nodeId, 'resize'), splitImage, restoreImageSize, removeMask, renameGroup: rename, renameSection: rename, editGroup, editSection, unwrapSection, wrapInSection, sectionResizeStart, sectionResizeEnd, editAnnotation, removeNode: nodeId => removeNodes([nodeId]), fixReadiness, promptFrom, describeImage: imageId => addDescribe([imageId]), upscaleImage: imageId => addUpscale([imageId]), model3dImage: imageId => addModel3d([imageId]), videoImage: imageId => addVideo([imageId]), setVideo, setVideoSpeed, setVideoRole, disconnectVideo, learnVideoMetadata, setModeler, saveModelView, turnModel, focusModelSource: id => { if (nodeRef.current.some(node => node.id === id && node.type === 'image')) { setModelView(null); focusNode(id, 'image'); } }, openModel: (id, orbit) => setModelView({ id, orbit }), setUpscale, openRunDetails, checkpoint, cancelCaption, copyImage, copyNodeId,
+  latest.current = { cropImage: nodeId => editImage(nodeId, 'crop'), maskImage: nodeId => editImage(nodeId, 'mask'), resizeImage: nodeId => editImage(nodeId, 'resize'), splitImage, restoreImageSize, removeMask, renameGroup: rename, renameSection: rename, editGroup, editSection, unwrapSection, wrapInSection, sectionResizeStart, sectionResizeEnd, editAnnotation, removeNode: nodeId => removeNodes([nodeId]), fixReadiness, promptFrom, describeImage: imageId => addDescribe([imageId]), upscaleImage: imageId => addUpscale([imageId]), model3dImage: imageId => addModel3d([imageId]), videoImage: imageId => addVideo([imageId]), setVideo, setVideoSpeed, setVideoRole, disconnectVideo, learnVideoMetadata, setModeler, setModel3d, setMeshView, disconnectModel3d: disconnectVideo, saveModelView, turnModel, focusModelSource: id => { if (nodeRef.current.some(node => node.id === id && node.type === 'image')) { setModelView(null); focusNode(id, 'image'); } }, openModel: (id, orbit) => setModelView({ id, orbit }), setUpscale, openRunDetails, checkpoint, cancelCaption, copyImage, copyNodeId,
     // The card's Download saves the image as shown, at full size: a resized copy's original, never the smaller copy.
     downloadNodeImage: nodeId => { const node = nodeRef.current.find(item => item.id === nodeId && item.type === 'image'); if (node?.data.asset) downloadImage(downloadAsset(node), imageName(node)); },
     downloadImages, downloadCount: id => imagesToDownload(id).length, arrange, duplicateNode, saveTemplateFromNode, switchTemplate, setGenerator, requestAccess, setGenerationSettings, clearFocus: () => setFocusId(null), followPeer, returnTo, setVariants, setPromptHeight, setArrowEnd, learnAspect: (asset, aspect) => setLearnedAspects(current => Math.abs((current.get(asset) || 0) - aspect) < .005 ? current : new Map(current).set(asset, aspect)), toggleNodeCollapsed, toggleGroup, ungroup, toggleSlideshow, showSlide,
@@ -3209,8 +3196,14 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     nodesChanged, edgesChanged, connect, connectStart, connectEnd, nodeDragStart, nodeDrag, nodeDragStopped, moveStart, moveEnd, paneClick: () => setViewId(null),
     marqueeDown, shiftTextClick, nodeClick, marqueeEnd: () => { marquee.current = null; } };
   const videoInputs = useMemo(() => new Map(nodes.filter(isVideo).map(node => [node.id, videoConnectionInputs(nodes, edges, node.id)])), [nodes, edges]);
-  const canvasState = { videoInputs, videoReady: video.ready, videoNote: video.note, imageIds, modelViewIds, latestRun: lookups.latestRun, modelRuns: lookups.modelRuns, activeNodes: lookups.activeNodes, nanoKnown: !!cloudSession?.nano, codexReady: codexReadiness.key === 'ready', runById: lookups.runById, now, starting, focusId, focusControl, highlight, renaming, readinessKey: readiness.key, readinessAction: readiness.action,
-    nanoSelectable: nano.selectable, nanoReady: nano.ready, nanoNote: nano.note, nanoShort: nano.short, nanoRequestable: nano.requestable, nanoBudget: nano.budget, falReady: nano.fal, model3dReady: model3d.ready, model3dNote: model3d.note, gptSelectable: gpt.selectable, gptReady: gpt.ready, gptNote: gpt.note, gptShort: gpt.short, gptBudget: gpt.budget, userName: cloudSession?.user?.name, inputs: inputs.counts, templates, readOnly, effectNodes: effects.nodes, pending: effects.pending, pendingIds: [...effects.pending.keys()].join(' '), crowded, waitingVideos: waiting.enabled, reducedMotion: waiting.reducedMotion };
+  // Images feeding each 3D node, in the order the run numbers them (graph.mjs runInputs).
+  const model3dInputs = useMemo(() => {
+    const byId = new Map(nodes.map(node => [node.id, node]));
+    return new Map(nodes.filter(node => node.type === 'text' && node.data?.task === model3dTask).map(node => [node.id, connectedSources(edges, node.id).map(source => byId.get(source)).filter(source => source?.type === 'image')
+      .map((source, index) => { const { mask, ...image } = imageReference(source); return { ...image, number: index + 1 }; })]));
+  }, [nodes, edges]);
+  const canvasState = { videoInputs, model3dInputs, videoReady: video.ready, videoNote: video.note, imageIds, modelViewIds, latestRun: lookups.latestRun, modelRuns: lookups.modelRuns, activeNodes: lookups.activeNodes, nanoKnown: !!cloudSession?.nano, codexReady: codexReadiness.key === 'ready', runById: lookups.runById, now, starting, focusId, focusControl, highlight, renaming, readinessKey: readiness.key, readinessAction: readiness.action,
+    nanoSelectable: nano.selectable, nanoReady: nano.ready, nanoNote: nano.note, nanoShort: nano.short, nanoRequestable: nano.requestable, nanoBudget: nano.budget, falReady: nano.fal, model3dReady: model3d.ready, model3dNote: model3d.note, model3dTripo: cloudSession?.nano?.model3d?.tripo === true, gptSelectable: gpt.selectable, gptReady: gpt.ready, gptNote: gpt.note, gptShort: gpt.short, gptBudget: gpt.budget, userName: cloudSession?.user?.name, inputs: inputs.counts, templates, readOnly, effectNodes: effects.nodes, pending: effects.pending, pendingIds: [...effects.pending.keys()].join(' '), crowded, waitingVideos: waiting.enabled, reducedMotion: waiting.reducedMotion };
   const [canvasStore] = useState(() => createCanvasStore({ detail: 'full', ...canvasState }));
   const [canvas] = useState(() => ({ ...latestCommands(latest), store: canvasStore, dictationLanguage, upscale: cloud, imageEditing: cloud, model3d: cloud, video: cloud, nodeLinks: !!cloudSession }));
   useLayoutEffect(() => { canvasStore.update(canvasState); });

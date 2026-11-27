@@ -33,6 +33,10 @@ export function t(text, values) {
     if (match) return t('The video generator failed ({status}). Try again.', { status: match[1] });
     match = /^Could not store the generated video: (.*)$/s.exec(text);
     if (match) return t('Could not store the generated video: {error}', { error: t(match[1]) });
+    match = /^Tripo API: (.*)$/s.exec(text);
+    if (match) return t('Tripo API: {error}', { error: t(match[1]) });
+    match = /^The task ended with status (failed|cancelled|banned|expired)\.$/.exec(text);
+    if (match) return t('The task ended with status {status}.', { status: t(match[1]) });
   }
   if (!values && typeof text === 'string' && text.startsWith('The mask on “')) {
     const match = /^The mask on “(.*)” no longer matches the image\. Paint it again\.$/s.exec(text);
@@ -45,10 +49,15 @@ export function t(text, values) {
     if (match) return t('The 3D generator failed ({status}). Try again.', { status: match[1] });
     match = /^(\d+) of (\d+) images failed: (.*)$/s.exec(text);
     if (match) return t('{count} of {total} images failed: {error}', { count: match[1], total: match[2], error: t(match[3]) });
+    match = /^(\d+) of (\d+) models failed: (.*)$/s.exec(text);
+    if (match) return t('{count} of {total} models failed: {error}', { count: match[1], total: match[2], error: t(match[3]) });
+    match = /^The 3D generator returned a model the board can’t store: (.*)$/s.exec(text);
+    if (match) return t('The 3D generator returned a model the board can’t store: {error}', { error: t(match[1]) });
     // Site generator errors with counts; the cheap checks keep the patterns off every other label.
     if (text.includes(' variants failed: ') && (match = /^(\d+) of (\d+) variants failed: (.*)$/s.exec(text))) return t('{count} of {total} variants failed: {error}', { count: match[1], total: match[2], error: t(match[3]) });
     if (text.endsWith(' fewer.')) {
       if ((match = /^(.*) Only (\d+) of (\d+) variants fit; choose fewer\.$/s.exec(text))) return t('{reason} Only {count} of {total} variants fit; choose fewer.', { reason: t(match[1]), count: match[2], total: match[3] });
+      if ((match = /^(.*) Only (\d+) of (\d+) models fit; choose fewer\.$/s.exec(text))) return t('{reason} Only {count} of {total} models fit; choose fewer.', { reason: t(match[1]), count: match[2], total: match[3] });
       if ((match = /^(.*) Only (\d+) of (\d+) images fit; connect fewer\.$/s.exec(text))) return t('{reason} Only {count} of {total} images fit; connect fewer.', { reason: t(match[1]), count: match[2], total: match[3] });
     }
     if (text.startsWith('Daily limit reached (') && (match = /^Daily limit reached \((\d+)\/(\d+)\)\.$/.exec(text))) return t('Daily limit reached ({used}/{limit}).', { used: match[1], limit: match[2] });

@@ -37,6 +37,15 @@ test('sizes, counts and durations handle unknowns, boundaries and Ukrainian', ()
   } finally { setLanguage('en'); }
 });
 
+test('generated FBX shows actual Tripo endpoint, file type and applied mesh settings without history', () => {
+  const info = rows({ asset: 'quad.fbx', bytes: 1400, modeler: 'tripo', meshSettings: { version: 'h3.1', texture: 'detailed', pbr: false, geometry: 'detailed', quad: true, faces: 150000, views: 2, seed: 0 } });
+  assert.deepEqual(['model', 'file', 'version', 'texture', 'pbr', 'geometry', 'topology', 'faces', 'views', 'seed'].map(key => info[key].value),
+    ['Tripo H3.1 multiview', 'FBX · 1.4 KB', 'H3.1', 'HD', 'Off', 'Detailed', 'Quad', '150,000', '2', '0']);
+  assert.equal(rows({ modeler: 'tripoSmart', meshSettings: { version: 'p1', quad: false } }).model.value, 'Tripo Smart Mesh P1');
+  assert.equal(rows({ modeler: 'tripoSmart', meshSettings: { version: 'p1', views: 2 } }).model.value, 'Tripo Smart Mesh P1 multiview');
+  assert.equal(rows({ modeler: 'tripoSmart', meshSettings: { version: 'p2', texture: 'extreme' } }).texture.value, '8K');
+});
+
 const sceneOf = model => ({ model, renders: 0, queueRender() { this.renders++; } });
 test('real GLB scene reports geometry and restores wireframe materials exactly over repeated cycles', async () => {
   const bytes = cubeGlb(), gltf = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');

@@ -7,6 +7,8 @@ import { validateSections } from './src/sections.mjs';
 import { validateImageEdits, generationReferences, maskInstruction, imageTitle } from './src/image-edits.mjs';
 export { imageTitle };
 import { maxModelBytes } from './src/model-assets.mjs';
+import { modelers, maxModel3dImages, model3dNames, validateModel3d, validateMeshSettings, model3dCardHeight } from './src/model3d-generation.mjs';
+export { modelers, modelerOf, maxModel3dImages, model3dModels } from './src/model3d-generation.mjs';
 
 const assetPattern = /^[\da-f-]{36}\.(png|jpg|webp|gif)$/;
 export const generationSettings = Object.freeze({ model: 'gpt-6-luna', effort: 'low' });
@@ -22,10 +24,6 @@ export const upscaleTask = 'upscale';
 export const isUpscale = node => node?.type === 'text' && node.data?.task === upscaleTask;
 export const model3dTask = 'model3d';
 export const isModel3d = node => node?.type === 'text' && node.data?.task === model3dTask;
-export const modelers = Object.freeze({ hunyuan: 'hunyuan', trellis: 'trellis', rodin: 'rodin', tripo: 'tripo' });
-export const modelerOf = node => Object.values(modelers).includes(node?.data?.modeler) ? node.data.modeler : modelers.hunyuan;
-export const maxModel3dImages = 4;
-export const model3dModels = Object.freeze({ hunyuan: 'fal-ai/hunyuan-3d/v3.1/pro/image-to-3d', trellis: 'fal-ai/trellis-2', rodin: 'fal-ai/hyper3d/rodin/v2.5', tripo: 'tripo3d/h3.1/image-to-3d' });
 export const isGptImage = node => node?.type === 'text' && node.data?.generator === generators.gptImage && !isDescribe(node) && !isUpscale(node) && !isModel3d(node) && !isVideo(node);
 // A prompt switched to GPT Image keeps a connected main image, or takes the first image connected to it.
 export function mainImageFor(nodes, edges, node) {
@@ -179,7 +177,7 @@ export const codexSettingLines = applied => [
 // Describe nodes without Codex use Gemini or GPT with image input on the respective site key.
 export const describeModel = 'gemini-3.5-flash-lite', gptDescribeModel = 'gpt-6.1-terra';
 export const topazModel = 'fal-ai/topaz/upscale/image', seedvrModel = 'fal-ai/seedvr/upscale/image';
-export const modelNames = Object.freeze({ ...Object.fromEntries(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => [`${model.path}/${mode}-to-video`, model.name]))), ['minimax/h3-max/reference-to-video']: 'MiniMax H3 Max', [nanoModel]: 'Nano Banana 2.1', [gptImageModel]: 'GPT Image', [describeModel]: 'Gemini 3.5 Flash-Lite', [gptDescribeModel]: 'GPT-6.1 Terra', [topazModel]: 'Topaz', [seedvrModel]: 'SeedVR2', [model3dModels.hunyuan]: 'Hunyuan 3D 3.1 Pro', [model3dModels.trellis]: 'TRELLIS 2', [model3dModels.rodin]: 'Rodin Gen-2.5', [model3dModels.tripo]: 'Tripo H3.1' });
+export const modelNames = Object.freeze({ ...Object.fromEntries(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => [`${model.path}/${mode}-to-video`, model.name]))), ['minimax/h3-max/reference-to-video']: 'MiniMax H3 Max', [nanoModel]: 'Nano Banana 2.1', [gptImageModel]: 'GPT Image', [describeModel]: 'Gemini 3.5 Flash-Lite', [gptDescribeModel]: 'GPT-6.1 Terra', [topazModel]: 'Topaz', [seedvrModel]: 'SeedVR2', ...model3dNames });
 export const templatePalette = Object.freeze(['#7c3aed', '#2563eb', '#0f766e', '#b45309', '#be185d', '#b91c1c', '#4d7c0f', '#4338ca', '#0369a1', '#9a3412']);
 
 export function templateColor(template) {
@@ -240,6 +238,7 @@ export function validateGraph(value) {
     if (node.type === 'text' && node.data.upscaler !== undefined && !Object.values(upscalers).includes(node.data.upscaler)) throw new Error('Invalid upscaler.');
     if (node.type === 'text' && node.data.modeler !== undefined && !Object.values(modelers).includes(node.data.modeler)) throw new Error('Invalid 3D modeler.');
     if (isVideo(node)) validateVideo(node.data);
+    if (isModel3d(node)) validateModel3d(node.data);
     if (node.type === 'video') {
       if (!/^[\da-f-]{36}\.mp4$/.test(node.data.asset || '')) throw new Error('Invalid video asset.');
       if (node.data.poster !== undefined && !assetPattern.test(node.data.poster)) throw new Error('Invalid video poster.');
@@ -253,7 +252,8 @@ export function validateGraph(value) {
       if (node.data.playbackRate !== undefined && !videoSpeeds.includes(node.data.playbackRate)) throw new Error('Invalid video speed.');
       validateVideo(node.data, true);
     }
-    if (node.type === 'model' && !/^[\da-f-]{36}\.glb$/.test(node.data.asset || '')) throw new Error('Invalid model asset.');
+    if (node.type === 'model' && !/^[\da-f-]{36}\.(glb|fbx)$/.test(node.data.asset || '')) throw new Error('Invalid model asset.');
+    if (node.type === 'model' && node.data.meshSettings !== undefined) validateMeshSettings(node.data.meshSettings);
     if (node.type === 'model' && node.data.poster !== undefined && !/^[\da-f-]{36}\.(png|jpg|webp|gif)$/.test(node.data.poster)) throw new Error('Invalid model poster.');
     if (node.type === 'model' && (typeof node.data.name !== 'string' || !node.data.name.trim() || node.data.name.length > 120)) throw new Error('Invalid model name.');
     if (node.type === 'model' && node.data.modeler !== undefined && !Object.values(modelers).includes(node.data.modeler)) throw new Error('Invalid 3D modeler.');
@@ -345,6 +345,7 @@ export function duplicateNodes(graph, nodeIds, { offset = { x: 40, y: 40 }, ids 
     const data = { ...structuredClone(node.data), ...(['model', 'video'].includes(node.type) ? {} : { createdAt }) };
     if (node.type === 'model' && data.source && ids.has(data.source.nodeId)) data.source.nodeId = ids.get(data.source.nodeId);
     if (isVideo(node) && data.videoRoles) data.videoRoles = Object.fromEntries(Object.entries(data.videoRoles).map(([source, role]) => [ids.get(source) || source, role]));
+    if (isModel3d(node) && data.meshViews) data.meshViews = Object.fromEntries(Object.entries(data.meshViews).map(([source, view]) => [ids.get(source) || source, view]));
     if (node.type === 'text' && data.mainImage !== undefined) {
       if (graph.edges.some(edge => edge.source === data.mainImage && edge.target === id)) data.mainImage = ids.get(data.mainImage) || data.mainImage;
       else delete data.mainImage;
@@ -669,7 +670,7 @@ export const promptRowHeight = node => (takesGenerationSettings(node) ? 28 : 0) 
 // Shared with the canvas, so a server can reserve a prompt's text, settings row and Inputs row without browser measurements.
 export function textNodeSize(node, inputs = false) {
   if (isVideo(node)) return { width: 310, height: 440 };
-  if (isModel3d(node)) return { width: 310, height: 180 };
+  if (isModel3d(node)) return { width: 310, height: model3dCardHeight(node.data) };
   if (node.data?.height) return { width: 310, height: node.data.height };
   const lines = String(node.data?.text || '').split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 44)), 0);
   return { width: 310, height: Math.min(310, Math.round(58 + 22.1 * Math.min(lines, 400) + promptRowHeight({ type: 'text', ...node }) + (inputs ? 21.4 : 0))) };

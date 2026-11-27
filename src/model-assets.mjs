@@ -1,4 +1,13 @@
 export const maxModelBytes = 80 * 1024 * 1024;
+const binaryFbx = 'Kaydara FBX Binary  \0';
+export const modelHeaderBytes = binaryFbx.length;
+const startsWith = (bytes, prefix) => prefix.split('').every((char, index) => bytes[index] === char.charCodeAt(0));
+export const isFbx = bytes => bytes.byteLength >= 20 && (startsWith(bytes, binaryFbx) || startsWith(bytes, '; FBX'));
+export function validateFbx(bytes) {
+  if (bytes.byteLength > maxModelBytes) throw new Error('3D models can be at most 80 MB.');
+  if (!isFbx(bytes)) throw new Error('Invalid FBX magic.');
+  return bytes;
+}
 // GLB 2 header (https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#binary-gltf-layout, read 2026-11-14); the declared length includes the header and all chunks.
 export function glbLength(bytes) {
   if (bytes.byteLength < 12 || bytes[0] !== 103 || bytes[1] !== 108 || bytes[2] !== 84 || bytes[3] !== 70) throw new Error('Invalid GLB magic.');

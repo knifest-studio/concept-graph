@@ -1,0 +1,251 @@
+// What a 3D generator node runs: model, version, per-model settings, inputs and price, shared by the card, the board
+// room and MCP so all three agree. Schemas and prices read 2026-11-27:
+// https://fal.ai/models/tripo3d/h3.1/image-to-3d/llms.txt ($0.20 no texture, $0.30 standard, $0.40 HD; +$0.20 detailed
+//   geometry, +$0.05 quad; face_limit 1000–2,000,000; quad output may come back as FBX)
+// https://fal.ai/models/tripo3d/h3.1/multiview-to-3d/llms.txt (2–4 image_urls in the order [front, left, back, right])
+// https://fal.ai/models/tripo3d/p2/image-to-3d/llms.txt ($1.00 / $1.10 / $1.20 / $1.30 for none / standard / detailed /
+//   extreme; quad free; face_limit 48–50,000, quads at most 25,000)
+// https://fal.ai/models/tripo3d/p1/image-to-3d/llms.txt ($0.40 without texture, $0.50 with; face_limit 48–20,000)
+// Tripo's own API caps H-series quads at 150,000 faces: https://developers.tripo3d.ai/en/docs/generation-image-to-model/standard
+// Multiview Smart Mesh goes to Tripo's API with TRIPO_API_KEY. Reserve at fal's estimates and settle at reported credits:
+// https://developers.tripo3d.ai/en/docs/generation-multiview-to-model/p, https://developers.tripo3d.ai/en/pricing
+// H3.5 exists only on Tripo's own API, and only on its China-mainland platform
+// (https://developers.tripo3d.com/en/docs/models-and-versions vs https://developers.tripo3d.ai/en/docs/models-and-versions).
+// The other fal models, read 2026-11-27:
+// https://fal.ai/models/fal-ai/hunyuan-3d/v3.1/pro/image-to-3d/llms.txt ($0.375; +$0.15 each for PBR, extra views and a custom
+//   face count; generate_type Geometry = no texture; face_count 40,000–1,500,000; front plus back/left/right views)
+// https://fal.ai/models/fal-ai/trellis-2/llms.txt ($0.25 / $0.30 / $0.35 at 512 / 1024 / 1536; decimation_target is a vertex
+//   count, 5,000–2,000,000)
+// https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5/llms.txt ($0.40; tier, material PBR / Shaded / None, quality_mesh_option
+//   from fixed quad and triangle counts, up to 1M triangles on Extreme-Low–Medium and 20K–2M on High–Extreme-High; up to 5
+//   images of one object)
+
+export const modelers = Object.freeze({ hunyuan: 'hunyuan', trellis: 'trellis', rodin: 'rodin', tripo: 'tripo', tripoSmart: 'tripoSmart' });
+// Nodes saved before a model was stored meant Hunyuan; new nodes store their choice.
+export const modelerOf = node => Object.values(modelers).includes(node?.data?.modeler) ? node.data.modeler : modelers.hunyuan;
+export const newModeler = modelers.tripo;
+export const maxModel3dImages = 4;
+export const model3dCounts = Object.freeze([1, 2, 4]);
+export const meshViews = Object.freeze(['front', 'left', 'back', 'right']);
+export const meshTextures = Object.freeze(['none', 'standard', 'detailed', 'extreme']);
+export const meshInputModes = Object.freeze(['separate', 'views']);
+export const tripoVersions = Object.freeze({
+  'h3.1': { name: 'H3.1', path: 'tripo3d/h3.1', textures: ['none', 'standard', 'detailed'], pbr: true, geometry: true, quad: true, faces: [1000, 2000000], quadFaces: [1000, 150000], views: 'roles' },
+  p2: { name: 'P2', path: 'tripo3d/p2', textures: ['none', 'standard', 'detailed', 'extreme'], pbr: true, quad: true, faces: [48, 50000], quadFaces: [48, 25000], views: 'roles', tripoModel: 'P2-20260801' },
+  p1: { name: 'P1', path: 'tripo3d/p1', textures: ['none', 'standard'], faces: [48, 20000], views: 'roles', tripoModel: 'P1-20260311' },
+});
+const versionsOf = { tripo: ['h3.1'], tripoSmart: ['p2', 'p1'] };
+export const model3dVersions = modeler => versionsOf[modeler] || [];
+// The run's endpoint for the plain one-image call; a resolved node names its real endpoint.
+export const model3dModels = Object.freeze({ hunyuan: 'fal-ai/hunyuan-3d/v3.1/pro/image-to-3d', trellis: 'fal-ai/trellis-2', rodin: 'fal-ai/hyper3d/rodin/v2.5', tripo: 'tripo3d/h3.1/image-to-3d', tripoSmart: 'tripo3d/p2/image-to-3d' });
+export const model3dNames = Object.freeze({
+  [model3dModels.hunyuan]: 'Hunyuan 3D 3.1 Pro', [model3dModels.trellis]: 'TRELLIS 2', [model3dModels.rodin]: 'Rodin Gen-2.5',
+  'tripo3d/h3.1/image-to-3d': 'Tripo H3.1', 'tripo3d/h3.1/multiview-to-3d': 'Tripo H3.1 multiview',
+  'tripo3d/p2/image-to-3d': 'Tripo Smart Mesh P2', 'tripo3d/p1/image-to-3d': 'Tripo Smart Mesh P1',
+  'tripo/P2-20260801/multiview-to-model': 'Tripo Smart Mesh P2 multiview', 'tripo/P1-20260311/multiview-to-model': 'Tripo Smart Mesh P1 multiview',
+});
+// What each non-Tripo model offers. `views` 'roles' means each image is a named side; 'images' means several pictures of one
+// object in any order. `facesLabel` names what the polycount counts; `faceOptions` are the only counts a model takes.
+export const meshResolutions = Object.freeze([512, 1024, 1536]);
+export const rodinTiers = Object.freeze({ 'extreme-low': 'Gen-2.5-Extreme-Low', low: 'Gen-2.5-Low', medium: 'Gen-2.5-Medium', high: 'Gen-2.5-High', 'extreme-high': 'Gen-2.5-Extreme-High' });
+export const modelSpecs = Object.freeze({
+  hunyuan: { textures: ['none', 'standard'], pbr: true, pbrOff: true, faces: [40000, 1500000], views: 'roles' },
+  trellis: { resolutions: meshResolutions, faces: [5000, 2000000], facesLabel: 'Vertices' },
+  rodin: { textures: ['none', 'standard'], pbr: true, quad: true, tiers: Object.keys(rodinTiers), faceOptions: { quad: [4000, 8000, 18000, 50000, 100000, 200000], triangle: [2000, 20000, 50000, 150000, 500000, 1000000, 2000000] }, views: 'images' },
+});
+// Rodin's lower tiers stop at 1M triangles; its two highest start at 20K.
+const rodinFaces = (tier, quad) => modelSpecs.rodin.faceOptions[quad ? 'quad' : 'triangle'].filter(count => quad || (['high', 'extreme-high'].includes(tier) ? count >= 20000 : count <= 1000000));
+export const model3dDefaults = Object.freeze({ meshTexture: 'standard', meshPbr: true, meshGeometry: 'standard', meshQuad: false, meshCount: 1, meshInputs: 'separate', meshResolution: 1024, meshTier: 'high' });
+export const model3dSettingsKeys = Object.freeze(['meshVersion', 'meshTexture', 'meshPbr', 'meshGeometry', 'meshQuad', 'meshFaces', 'meshCount', 'meshInputs', 'meshResolution', 'meshTier']);
+const maxFaces = 5000000;
+const geometryQualities = ['standard', 'detailed'];
+const isVersion = value => typeof value === 'string' && Object.hasOwn(tripoVersions, value);
+const integerIn = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
+
+// The card grows with its rows (measured on the board, Nov 27 2026: hidden settings 86 px, Tripo with one image ≈530 px,
+// each further image row ≈43 px). A server without the browser's measurement reserves this much for a new card.
+export function model3dCardHeight(data = {}, images = 1) {
+  if (data.settingsHidden === true) return 86;
+  return 500 + 43 * Math.max(0, images - 1);
+}
+
+// Per browser, like the last image generator (src/generator.mjs): the model and settings this person last chose, so a
+// new 3D node starts the way they left the previous one. Views and the hidden-settings view belong to one node only.
+export const lastModel3dKey = 'concept-graph-last-model3d';
+export function rememberModel3d(data, storage = globalThis.localStorage) {
+  const value = Object.fromEntries(['modeler', ...model3dSettingsKeys].filter(key => data?.[key] !== undefined).map(key => [key, data[key]]));
+  try { storage.setItem(lastModel3dKey, JSON.stringify(value)); } catch {}
+}
+export function rememberedModel3d(storage = globalThis.localStorage) {
+  try {
+    const value = JSON.parse(storage.getItem(lastModel3dKey)), settings = {};
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return { modeler: newModeler };
+    for (const key of model3dSettingsKeys) if (value[key] !== undefined) try { validateModel3d({ [key]: value[key] }); settings[key] = value[key]; } catch {}
+    return { modeler: Object.values(modelers).includes(value.modeler) ? value.modeler : newModeler, ...settings };
+  } catch { return { modeler: newModeler }; }
+}
+
+export function validateModel3d(data) {
+  if (data.meshVersion !== undefined && !isVersion(data.meshVersion)) throw new Error('Invalid 3D model version.');
+  if (data.meshTexture !== undefined && !meshTextures.includes(data.meshTexture)) throw new Error('Invalid 3D texture setting.');
+  for (const key of ['meshPbr', 'meshQuad', 'settingsHidden']) if (data[key] !== undefined && typeof data[key] !== 'boolean') throw new Error('Invalid 3D setting.');
+  if (data.meshGeometry !== undefined && !geometryQualities.includes(data.meshGeometry)) throw new Error('Invalid 3D geometry setting.');
+  if (data.meshFaces !== undefined && !integerIn(data.meshFaces, 1, maxFaces)) throw new Error('Invalid 3D polycount.');
+  if (data.meshCount !== undefined && !model3dCounts.includes(data.meshCount)) throw new Error('Invalid number of 3D models.');
+  if (data.meshInputs !== undefined && !meshInputModes.includes(data.meshInputs)) throw new Error('Invalid 3D input mode.');
+  if (data.meshResolution !== undefined && !meshResolutions.includes(data.meshResolution)) throw new Error('Invalid 3D resolution.');
+  if (data.meshTier !== undefined && !Object.hasOwn(rodinTiers, data.meshTier)) throw new Error('Invalid 3D quality tier.');
+  if (data.meshViews !== undefined && (!data.meshViews || typeof data.meshViews !== 'object' || Array.isArray(data.meshViews) || Object.keys(data.meshViews).length > 1000
+    || Object.entries(data.meshViews).some(([id, view]) => !id || id.length > 120 || !meshViews.includes(view)))) throw new Error('Invalid 3D views.');
+}
+
+const meshSettingChecks = {
+  version: isVersion, texture: value => meshTextures.includes(value), pbr: value => typeof value === 'boolean',
+  geometry: value => geometryQualities.includes(value), quad: value => typeof value === 'boolean',
+  faces: value => integerIn(value, 1, maxFaces), views: value => integerIn(value, 2, 4), seed: value => integerIn(value, 0, 65535),
+  resolution: value => meshResolutions.includes(value), tier: value => typeof value === 'string' && Object.hasOwn(rodinTiers, value),
+};
+export function validateMeshSettings(settings) {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)
+    || Object.entries(settings).some(([key, value]) => !Object.hasOwn(meshSettingChecks, key) || !meshSettingChecks[key](value))) throw new Error('Invalid 3D mesh settings.');
+}
+
+export const model3dReasons = Object.freeze({
+  viewsModel: 'This model makes one model per image. Choose Tripo HD, Hunyuan or Rodin to combine views, or switch to Each image.',
+  viewsCount: 'Views need 2–4 images of the same object.',
+  viewsFront: 'Choose which image is the Front view.',
+  viewsTripoKey: 'Smart Mesh views run on Tripo’s own API, and this site has no Tripo API key yet.',
+  viewsDuplicate: 'Each view can be used only once.',
+  none: 'Connect an image to turn into 3D.',
+  many: 'Connect at most 4 images to one 3D node.',
+});
+
+// Price of one model with these applied settings.
+export function model3dCallUsd(modeler, applied) {
+  const texture = applied.meshTexture;
+  if (modeler === modelers.tripo) return ((texture === 'none' ? 20 : texture === 'detailed' ? 40 : 30) + (applied.meshGeometry === 'detailed' ? 20 : 0) + (applied.meshQuad ? 5 : 0)) / 100;
+  if (modeler === modelers.tripoSmart && applied.meshVersion === 'p1') return texture === 'none' ? .40 : .50;
+  if (modeler === modelers.tripoSmart) return { none: 1, standard: 1.1, detailed: 1.2, extreme: 1.3 }[texture];
+  if (modeler === modelers.hunyuan) return (375 + (applied.meshPbr ? 150 : 0) + (applied.meshViews ? 150 : 0) + (applied.meshFaces !== 'auto' ? 150 : 0)) / 1000;
+  if (modeler === modelers.trellis) return { 512: .25, 1024: .30, 1536: .35 }[applied.meshResolution];
+  return .40;
+}
+
+// Images in connection order. Unset views follow Tripo's order (front, left, back, right) by position.
+export function viewInputs(node, images) {
+  const assigned = node.data.meshViews || {};
+  return images.map((image, index) => ({ ...image, view: Object.hasOwn(assigned, image.nodeId) ? assigned[image.nodeId] : meshViews[index] || 'right' }));
+}
+
+// `tripoApi`: whether the site has a Tripo API key; multiview Smart Mesh needs it.
+export function resolveModel3d(node, images = [], { tripoApi = true } = {}) {
+  const modeler = modelerOf(node), tripo = modeler === modelers.tripo || modeler === modelers.tripoSmart, data = node.data;
+  const requested = { ...model3dDefaults, ...Object.fromEntries(model3dSettingsKeys.filter(key => data[key] !== undefined).map(key => [key, data[key]])) };
+  if (data.meshViews !== undefined) requested.meshViews = data.meshViews;
+  const versions = model3dVersions(modeler), version = versions.includes(requested.meshVersion) ? requested.meshVersion : versions[0];
+  const spec = tripo ? tripoVersions[version] : modelSpecs[modeler], views = requested.meshInputs === 'views';
+  const provider = views && spec.tripoModel ? 'tripo' : 'fal';
+  const applied = { meshCount: model3dCounts.includes(requested.meshCount) ? requested.meshCount : 1, meshInputs: requested.meshInputs };
+  if (tripo) applied.meshVersion = version;
+  if (spec.textures) applied.meshTexture = spec.textures.includes(requested.meshTexture) ? requested.meshTexture
+    : requested.meshTexture === 'none' ? 'none' : spec.textures.includes('detailed') ? 'detailed' : 'standard';
+  // Hunyuan's PBR is a paid add-on that fal leaves off, so it starts off there; elsewhere PBR comes with the texture.
+  if (spec.pbr) applied.meshPbr = applied.meshTexture !== 'none' && (data.meshPbr !== undefined ? data.meshPbr : !spec.pbrOff);
+  if (spec.geometry) applied.meshGeometry = requested.meshGeometry === 'detailed' ? 'detailed' : 'standard';
+  if (spec.resolutions) applied.meshResolution = spec.resolutions.includes(requested.meshResolution) ? requested.meshResolution : 1024;
+  if (spec.tiers) applied.meshTier = spec.tiers.includes(requested.meshTier) ? requested.meshTier : 'high';
+  applied.meshQuad = !!spec.quad && requested.meshQuad === true;
+  if (spec.faceOptions) {
+    // The nearest count the tier and topology allow, measured on a log scale (12,000 lands on 8K or 18K, not 50K).
+    const options = rodinFaces(applied.meshTier, applied.meshQuad);
+    applied.meshFaces = requested.meshFaces === undefined ? 'auto' : options.reduce((best, count) => Math.abs(Math.log(count / requested.meshFaces)) < Math.abs(Math.log(best / requested.meshFaces)) ? count : best);
+  } else if (spec.faces) {
+    const [low, high] = provider === 'tripo' && version === 'p1' ? [50, 20000] : applied.meshQuad ? spec.quadFaces : spec.faces;
+    applied.meshFaces = requested.meshFaces === undefined ? 'auto' : Math.min(high, Math.max(low, requested.meshFaces));
+  }
+  // A setting someone chose that this model changes or ignores; defaults never show.
+  const unsupported = {};
+  for (const key of model3dSettingsKeys) {
+    if (data[key] === undefined || key === 'meshInputs') continue;
+    if (key === 'meshPbr' && applied.meshTexture === 'none') continue;
+    if (applied[key] === undefined) unsupported[key] = 'unsupported';
+    else if (applied[key] !== requested[key]) unsupported[key] = 'clamped';
+  }
+  const issues = [], issue = (reason, list = []) => issues.push({ reason, nodeIds: list.map(image => image.nodeId) });
+  const roles = spec.views === 'roles', inputs = views && roles ? viewInputs(node, images) : images;
+  if (!inputs.length) issue(model3dReasons.none);
+  if (inputs.length > maxModel3dImages) issue(model3dReasons.many, inputs);
+  if (views) {
+    if (!spec.views) issue(model3dReasons.viewsModel);
+    else if (spec.tripoModel && !tripoApi) issue(model3dReasons.viewsTripoKey);
+    if (inputs.length && (inputs.length < 2 || inputs.length > maxModel3dImages)) issue(model3dReasons.viewsCount, inputs);
+    if (roles) {
+      if (inputs.length >= 2 && !inputs.some(input => input.view === 'front')) issue(model3dReasons.viewsFront, inputs);
+      const taken = new Map();
+      for (const input of inputs) taken.set(input.view, [...taken.get(input.view) || [], input]);
+      const repeated = [...taken.values()].filter(list => list.length > 1).flat();
+      if (repeated.length) issue(model3dReasons.viewsDuplicate, repeated);
+      applied.meshViews = Object.fromEntries(inputs.map(input => [input.nodeId, input.view]));
+    } else if (spec.views) applied.meshViews = Object.fromEntries(inputs.map((input, index) => [input.nodeId, meshViews[index] || 'right']));
+  }
+  // One call per image (or one for all views), repeated for the number of models.
+  const groups = views ? (inputs.length ? [roles ? [...inputs].sort((a, b) => meshViews.indexOf(a.view) - meshViews.indexOf(b.view)) : inputs] : []) : inputs.map(input => [input]);
+  const calls = Array.from({ length: applied.meshCount }, () => groups).flat();
+  // Multiview Smart Mesh is the one call that goes to Tripo itself rather than fal.
+  const endpoint = provider === 'tripo' ? `tripo/${spec.tripoModel}/multiview-to-model` : tripo ? `${spec.path}/${views && spec.views ? 'multiview' : 'image'}-to-3d` : model3dModels[modeler];
+  const callUsd = model3dCallUsd(modeler, applied), usd = Math.round(calls.length * callUsd * 10000) / 10000;
+  return { modeler, tripo, provider, version: applied.meshVersion, spec, endpoint, requested, applied, unsupported, inputs, views, calls, issues, blocked: !!issues.length, callUsd, usd };
+}
+
+// The counts Rodin offers for the node's tier and topology, for its polycount list.
+export const rodinFaceOptions = applied => rodinFaces(applied.meshTier, applied.meshQuad);
+const countLabel = count => count >= 1000000 ? `${count / 1000000}M` : `${count / 1000}K`;
+
+// Provider input for one call, with image URLs for fal or file tokens for Tripo.
+export function model3dInput(resolved, urls, seed) {
+  const { modeler, applied: a, spec } = resolved, views = resolved.views && spec.views;
+  if (resolved.blocked) throw new Error(resolved.issues[0].reason);
+  const byView = view => urls[resolved.calls[0].findIndex(input => input.view === view)];
+  if (resolved.provider === 'tripo') {
+    // Tripo's multiview-to-model body; `urls` here are the file tokens of the call's images, keyed by side.
+    const input = { model: spec.tripoModel, inputs: resolved.calls[0].map((image, index) => ({ [image.view]: urls[index] })), texture: a.meshTexture !== 'none' };
+    // Tripo forces texture back on when PBR is true, including the API's default for P1.
+    if (!input.texture || spec.pbr) input.pbr = input.texture && a.meshPbr;
+    if (a.meshTexture !== 'none' && a.meshVersion !== 'p1') input.texture_quality = a.meshTexture;
+    if (spec.quad) input.quad = a.meshQuad;
+    if (a.meshFaces !== 'auto') input.face_limit = a.meshFaces;
+    if (seed !== undefined) { input.model_seed = seed; if (a.meshTexture !== 'none') input.texture_seed = seed; }
+    return input;
+  }
+  if (resolved.tripo) {
+    const input = { texture: a.meshTexture !== 'none' };
+    if (spec.pbr) input.pbr = a.meshPbr;
+    if (a.meshTexture !== 'none' && a.meshVersion !== 'p1') input.texture_quality = a.meshTexture;
+    if (spec.geometry) input.geometry_quality = a.meshGeometry;
+    if (spec.quad) input.quad = a.meshQuad;
+    if (a.meshFaces !== 'auto') input.face_limit = a.meshFaces;
+    if (seed !== undefined) { input.model_seed = seed; if (a.meshTexture !== 'none' && a.meshVersion !== 'p1') input.texture_seed = seed; }
+    if (views) {
+      // Positional [front, left, back, right]; a skipped view is an empty slot, trailing ones are left out.
+      const slots = meshViews.map(view => byView(view) || '');
+      while (slots.length && !slots.at(-1)) slots.pop();
+      input.image_urls = slots;
+    } else input.image_url = urls[0];
+    return input;
+  }
+  if (modeler === modelers.trellis) return { image_url: urls[0], resolution: a.meshResolution, ...(a.meshFaces !== 'auto' ? { decimation_target: a.meshFaces } : {}), ...(seed !== undefined ? { seed } : {}) };
+  if (modeler === modelers.rodin) return { image_urls: views ? urls : [urls[0]], geometry_file_format: 'glb', material: a.meshTexture === 'none' ? 'None' : a.meshPbr ? 'PBR' : 'Shaded', tier: rodinTiers[a.meshTier],
+    ...(a.meshFaces !== 'auto' ? { quality_mesh_option: `${countLabel(a.meshFaces)} ${a.meshQuad ? 'Quad' : 'Triangle'}` } : {}), ...(seed !== undefined ? { seed } : {}) };
+  const input = { input_image_url: views ? byView('front') : urls[0], generate_type: a.meshTexture === 'none' ? 'Geometry' : 'Normal', enable_pbr: !!a.meshPbr };
+  if (views) for (const view of ['left', 'back', 'right']) if (byView(view)) input[`${view}_image_url`] = byView(view);
+  if (a.meshFaces !== 'auto') input.face_count = a.meshFaces;
+  return input;
+}
+
+// The applied settings an output model keeps, for its Info panel.
+export function model3dOutputSettings(resolved, seed) {
+  const { applied } = resolved;
+  return Object.fromEntries(Object.entries({ version: applied.meshVersion, texture: applied.meshTexture, pbr: applied.meshPbr, geometry: applied.meshGeometry, quad: resolved.spec.quad || resolved.tripo ? applied.meshQuad : undefined,
+    faces: applied.meshFaces === 'auto' ? undefined : applied.meshFaces, views: resolved.views && resolved.spec.views ? resolved.inputs.length : undefined,
+    resolution: applied.meshResolution, tier: applied.meshTier, seed }).filter(([, value]) => value !== undefined));
+}

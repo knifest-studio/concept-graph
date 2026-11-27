@@ -738,6 +738,21 @@ runtimeTest('GLB assets are authenticated and served as model/gltf-binary for GE
   assert.equal((await app.request('/assets/' + asset)).status, 401);
 });
 
+runtimeTest('FBX assets are available as authenticated and signed downloads', async t => {
+  const { signMcpFile } = await import('../cloud/auth.mjs'), app = setup(t), asset = '11111111-1111-1111-1111-111111111111.fbx';
+  const body = await readFile(new URL('./fixtures/quad-cube.fbx', import.meta.url));
+  app.files.set('assets/' + asset, { body, size: body.length, httpEtag: '"quad"' });
+  const cookie = `cg_session=${await signSession({ name: 'Artist', email: 'artist@example.com' }, app.env.SESSION_SECRET)}`;
+  const token = await signMcpFile(asset, app.env.SESSION_SECRET);
+  for (const response of [await app.request('/assets/' + asset, { cookie }), await app.request(`/api/mcp-files/${asset}?token=${token}`)]) {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Content-Type'), 'application/octet-stream');
+    assert.equal(response.headers.get('Content-Disposition'), `attachment; filename="${asset}"`);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), body);
+  }
+  assert.equal((await app.request('/assets/' + asset)).status, 401);
+});
+
 runtimeTest('GLB asset upload streams valid models, rejects malformed/oversize inputs and enforces board edit access without fal', async t => {
   const { cubeGlb } = await import('./fixtures/cube-glb.mjs');
   const { maxModelBytes } = await import('../src/model-assets.mjs');

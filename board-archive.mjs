@@ -1,20 +1,20 @@
 import { maxVideoBytes, validateMp4Header } from './src/video-assets.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, constants } from 'node:fs';
-import { writeFile, stat, mkdtemp, copyFile, rm } from 'node:fs/promises';
+import { writeFile, stat, mkdtemp, copyFile, open, rm } from 'node:fs/promises';
 import path from 'node:path';
 import yauzl from 'yauzl';
 import yazl from 'yazl';
 import { validateGraph, validateRunInputs, imageFormat } from './graph.mjs';
 import { boardName } from './workspace.mjs';
 import { hasPageData, validPageId } from './src/pages.mjs';
-import { maxModelBytes, validateGlb } from './src/model-assets.mjs';
+import { maxModelBytes, modelHeaderBytes, validateFbx, validateGlb } from './src/model-assets.mjs';
 import { imageAssets } from './src/image-edits.mjs';
 
 export const maxBoardArchiveBytes = 512 * 1024 * 1024;
 const maxManifestBytes = 32 * 1024 * 1024, maxImageBytes = 30 * 1024 * 1024, maxEntries = 5000;
 const assetPattern = /^[\da-f-]{36}\.(png|jpg|webp|gif)$/;
-const assetLimit = asset => asset.endsWith('.mp4') ? maxVideoBytes : asset.endsWith('.glb') ? maxModelBytes : maxImageBytes;
+const assetLimit = asset => asset.endsWith('.mp4') ? maxVideoBytes : /\.(glb|fbx)$/.test(asset) ? maxModelBytes : maxImageBytes;
 const format = 'concept-graph-board';
 const fail = message => { throw new Error(message); };
 const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 120;
@@ -144,6 +144,13 @@ export async function exportBoardArchive(board, assetsDir) {
   for (const asset of needed) {
     const filename = path.join(assetsDir, asset), info = await stat(filename);
     if (!info.isFile() || info.size > assetLimit(asset)) fail('An asset exceeds its file size limit (images 30 MB, models 80 MB, videos 128 MB).');
+    if (asset.endsWith('.fbx')) {
+      const file = await open(filename);
+      try {
+        const header = new Uint8Array(modelHeaderBytes), { bytesRead } = await file.read(header);
+        validateFbx(header.subarray(0, bytesRead));
+      } finally { await file.close(); }
+    }
     total += info.size;
     if (total > maxBoardArchiveBytes) fail('This board exceeds the 512 MB export limit.');
     assets[asset] = { size: info.size, sha256: await fileHash(filename) };
@@ -180,7 +187,7 @@ export async function importBoardArchive(bytes, assetsDir) {
     for await (const entry of zip.eachEntry()) {
       const name = entry.fileName;
       if (entries.size >= maxEntries || entries.has(name)) fail('The archive has too many entries or duplicate filenames.');
-      if (name !== 'board.json' && !/^assets\/[\da-f-]{36}\.(png|jpg|webp|gif|glb|mp4)$/.test(name)) fail('The archive contains an unexpected file path.');
+      if (name !== 'board.json' && !/^assets\/[\da-f-]{36}\.(png|jpg|webp|gif|glb|fbx|mp4)$/.test(name)) fail('The archive contains an unexpected file path.');
       if (!entry.canDecodeFileData() || ((entry.externalFileAttributes >>> 16) & 0o170000) === 0o120000) fail('Encrypted files, links, or unsupported compression are not allowed.');
       const limit = name === 'board.json' ? maxManifestBytes : assetLimit(name);
       if (!Number.isSafeInteger(entry.uncompressedSize) || entry.uncompressedSize < 0 || entry.uncompressedSize > limit) fail('An archive entry exceeds its size limit.');
@@ -224,6 +231,7 @@ export async function importBoardArchive(bytes, assetsDir) {
       if (createHash('sha256').update(image).digest('hex') !== inventory[asset].sha256) fail('An image checksum does not match; the archive may be damaged.');
       if (asset.endsWith('.mp4')) validateMp4Header(image);
       else if (asset.endsWith('.glb')) validateGlb(image);
+      else if (asset.endsWith('.fbx')) validateFbx(image);
       else if ('.' + imageFormat(image) !== path.extname(asset)) fail('An image format does not match its filename.');
       const name = randomUUID() + path.extname(asset);
       await writeFile(path.join(staging, name), image, { flag: 'wx' });

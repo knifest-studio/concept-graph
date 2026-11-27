@@ -157,7 +157,7 @@ test('pending cards take the shape the run asked for and its generator uses', ()
 
 test('the settings row is part of an image prompt’s predicted height', () => {
   assert.equal(textNodeSize(prompt({ text: '' })).height - textNodeSize({ type: 'text', data: { text: '', task: 'describe' } }).height, 28);
-  assert.equal(textNodeSize({ type: 'text', data: { text: '', task: 'model3d' } }).height, 180);
+  assert.equal(textNodeSize({ type: 'text', data: { text: '', task: 'model3d' } }).height, 500);
 });
 
 test('agents set, clear and are refused settings like the board does', () => {

@@ -15,29 +15,53 @@ import './model-node.css';
 // Pictures of each card's last angle in this browser, so a card zoomed out shows the side it was turned to even before
 // (or without, for viewers) the board saves a new poster.
 const shots = new Map();
+// Tripo's quad models come as FBX, which model-viewer can't open: each browser converts one to a GLB for viewing, once per
+// session (src/model-convert.mjs, three.js FBXLoader). The FBX itself stays the download, so its quads survive.
+const fbxPreviews = new Map();
+export const modelFormat = data => /\.fbx$/i.test(data.asset || '') ? 'fbx' : 'glb';
+function previewSource(asset, assetUrl) {
+  if (!/\.fbx$/i.test(asset)) return Promise.resolve(assetUrl(asset));
+  let preview = fbxPreviews.get(asset);
+  if (!preview) {
+    preview = (async () => {
+      const response = await fetch(assetUrl(asset));
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const [{ convertModel }, blob] = await Promise.all([import('./model-convert.mjs'), response.blob()]);
+      return URL.createObjectURL(await convertModel(new File([blob], 'model.fbx'), new Map()));
+    })();
+    fbxPreviews.set(asset, preview);
+    preview.catch(() => fbxPreviews.delete(asset));
+  }
+  return preview;
+}
 
 function ModelViewer({ data, assetUrl, viewer, onReady, onError, modal = false, orbit, onView, children }) {
-  const [ready, setReady] = useState(false), area = useRef(null), viewChanged = useRef(onView);
+  const [ready, setReady] = useState(false), [src, setSrc] = useState(null), area = useRef(null), viewChanged = useRef(onView), fbx = modelFormat(data) === 'fbx';
   viewChanged.current = onView;
   useEffect(() => { let live = true; loadViewer().then(() => { if (live) setReady(true); }).catch(() => { if (live) onError(t('Could not load the 3D viewer. Reload and try again.')); }); return () => { live = false; }; }, []);
   useEffect(() => {
+    let live = true; setSrc(null);
+    previewSource(data.asset, assetUrl).then(url => { if (live) setSrc(url); }).catch(() => { if (live) onError(t('Could not convert this FBX for viewing. Download the FBX to inspect it.')); });
+    return () => { live = false; };
+  }, [data.asset]);
+  useEffect(() => {
     const element = viewer.current;
-    if (!ready || !element) return;
-    const loaded = () => onReady(element), failed = () => { onReady(false); onError(t('Could not display this 3D model. Download the GLB to inspect it.')); };
+    if (!ready || !src || !element) return;
+    const loaded = () => onReady(element), failed = () => { onReady(false); onError(fbx ? t('Could not display this 3D model. Download the FBX to inspect it.') : t('Could not display this 3D model. Download the GLB to inspect it.')); };
     element.addEventListener('load', loaded); element.addEventListener('error', failed);
     if (element.loaded) loaded();
     return () => { element.removeEventListener('load', loaded); element.removeEventListener('error', failed); onReady(false); };
-  }, [ready, data.asset]);
+  }, [ready, src]);
   // A turn ends once the camera has been still for a moment (inertia included); only people's own turns count, not the
   // camera following a teammate's saved angle.
   useEffect(() => {
     const element = viewer.current;
-    if (!ready || !element || modal) return;
+    if (!ready || !src || !element || modal) return;
     let timer;
     const changed = event => { if (event.detail?.source !== 'user-interaction') return; clearTimeout(timer); timer = setTimeout(() => viewChanged.current?.(element), 700); };
     element.addEventListener('camera-change', changed);
     return () => { clearTimeout(timer); element.removeEventListener('camera-change', changed); };
-  }, [ready, data.asset, modal]);
+  }, [ready, src, modal]);
   // disable-zoom leaves the wheel alone (https://modelviewer.dev/docs/#entrydocs-stagingandcameras-attributes-disable-zoom, read 2026-11-14). Forward past React Flow's nowheel area
   // to its pane, so the same scroll/zoom gesture keeps working over a card as everywhere else on the canvas.
   const wheel = event => {
@@ -49,9 +73,34 @@ function ModelViewer({ data, assetUrl, viewer, onReady, onError, modal = false, 
   };
   useEffect(() => { const element = area.current; if (modal || !element) return; element.addEventListener('wheel', wheel, { passive: false }); return () => element.removeEventListener('wheel', wheel); }, [modal]);
   return <div ref={area} className="model-viewer-area nodrag nowheel nopan" onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-    {ready ? <model-viewer ref={viewer} src={assetUrl(data.asset)} poster={data.poster ? assetUrl(data.poster) : undefined} alt={data.name} camera-controls="" disable-zoom={modal ? undefined : ''} camera-orbit={orbit || data.view?.orbit} camera-target={data.view?.target} loading="lazy" interaction-prompt="none"/> : data.poster ? <img src={assetUrl(data.poster)} alt={data.name} loading="lazy" draggable="false"/> : <span>{t('Loading 3D viewer…')}</span>}
+    {ready && src ? <model-viewer ref={viewer} src={src} poster={data.poster ? assetUrl(data.poster) : undefined} alt={data.name} camera-controls="" disable-zoom={modal ? undefined : ''} camera-orbit={orbit || data.view?.orbit} camera-target={data.view?.target} loading="lazy" interaction-prompt="none"/> : data.poster ? <img src={assetUrl(data.poster)} alt={data.name} loading="lazy" draggable="false"/> : <span>{t('Loading 3D viewer…')}</span>}
     {children}
   </div>;
+}
+
+// The stored file downloads as it is; the other format is made in this browser from it (src/fbx-export.mjs for FBX, the
+// viewer's FBX → GLB preview for GLB), so a quad FBX from Tripo keeps its quads and any GLB can go to Unity as FBX.
+function saveFile(url, name) {
+  const link = document.createElement('a');
+  link.href = url; link.download = name; document.body.append(link); link.click(); link.remove();
+}
+async function convertedModel(data, assetUrl, format) {
+  if (format === 'glb') return previewSource(data.asset, assetUrl);
+  const response = await fetch(assetUrl(data.asset));
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const [{ glbToFbx }, bytes] = await Promise.all([import('./fbx-export.mjs'), response.arrayBuffer()]);
+  return URL.createObjectURL(new Blob([await glbToFbx(bytes, { name: data.name })], { type: 'application/octet-stream' }));
+}
+function ModelDownload({ data, assetUrl, format, modal, Icon, setError }) {
+  const [busy, setBusy] = useState(false), label = format === 'fbx' ? t('Download FBX') : t('Download GLB'), name = `${data.name}.${format}`;
+  if (modelFormat(data) === format) return <a className="model-download" href={assetUrl(data.asset)} download={name} title={label} aria-label={label}><Icon name="download" size={14}/>{modal ? label : format.toUpperCase()}</a>;
+  const convert = async () => {
+    setBusy(true); setError('');
+    try { const url = await convertedModel(data, assetUrl, format); saveFile(url, name); if (format === 'fbx') setTimeout(() => URL.revokeObjectURL(url), 60000); }
+    catch (cause) { console.error('Could not convert the model:', cause); setError(format === 'fbx' ? t('Could not make an FBX from this model. Download the GLB instead.') : t('Could not make a GLB from this model. Download the FBX instead.')); }
+    finally { setBusy(false); }
+  };
+  return <button className="model-download" type="button" title={busy ? t('Converting…') : label} aria-label={busy ? t('Converting…') : label} aria-busy={busy || undefined} disabled={busy} onClick={convert}><Icon name="download" size={14}/>{busy ? t('Converting…') : modal ? label : format.toUpperCase()}</button>;
 }
 
 function ModelActions({ data, assetUrl, viewer, loaded, readOnly, save, open, Icon, info, infoId, toggleInfo, wireframe, toggleWireframe, canWireframe, infoButton, modal }) {
@@ -63,7 +112,7 @@ function ModelActions({ data, assetUrl, viewer, loaded, readOnly, save, open, Ic
     finally { setSaving(false); }
   };
   return <><div className="model-actions nodrag nopan">
-    <a href={assetUrl(data.asset)} download={`${data.name}.glb`} title={t('Download GLB')} aria-label={t('Download GLB')}><Icon name="download" size={14}/>{modal && t('Download GLB')}</a>
+    {['glb', 'fbx'].map(format => <ModelDownload key={format} data={data} assetUrl={assetUrl} format={format} modal={modal} Icon={Icon} setError={setError}/>)}
     <button type="button" title={saving ? t('Saving…') : t('Save view as image')} aria-label={saving ? t('Saving…') : t('Save view as image')} disabled={!loaded || readOnly || saving} onClick={capture}><Icon name="image" size={14}/>{modal && (saving ? t('Saving…') : t('Save view as image'))}</button>
     <button ref={infoButton} type="button" aria-expanded={info} aria-controls={infoId} onClick={toggleInfo}><Icon name="info" size={14}/>{t('Info')}</button>
     {canWireframe && <button type="button" aria-pressed={wireframe} onClick={toggleWireframe}>{t('Wireframe')}</button>}
