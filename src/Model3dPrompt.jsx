@@ -105,7 +105,7 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
     <div className="upscale-settings mesh-models">{chips}{settingsToggle}</div>
     {types.length > 1 && <Segments label={t('Type')} value={modeler} disabled={disabled} onChange={key => canvas.setModeler(id, key)}
       options={types.map(key => [key, typeLabels[key], t(modelerTips[key]), `3D generator: ${modelerAnalytics[key]}`])}/>}
-    {versions.length > 0 && <Segments label={t('Model')} value={applied.meshVersion} disabled={disabled} onChange={value => set({ meshVersion: value })} options={versions.map(key => [key, model3dVersionSpecs[key].name])}/>}
+    {versions.length > 0 && <Segments label={t('Model')} value={applied.meshVersion} disabled={disabled} onChange={value => set({ meshVersion: value })} options={versions.map(key => [key, model3dVersionSpecs[key].name, model3dVersionSpecs[key].tip && t(model3dVersionSpecs[key].tip)])}/>}
     <section className="mesh-inputs" aria-label={t('Inputs')}>
       <Segments label={t('Images')} value={views ? 'views' : 'separate'} disabled={disabled} onChange={value => set({ meshInputs: value === 'views' ? 'views' : undefined })}
         options={[['separate', t('Each image'), t('Every image becomes its own model.')], ...spec.views ? [['views', t('Multiview'), t('2–4 images of the same object from different sides make one model.')]] : []]}/>

@@ -39,16 +39,18 @@ export const meshTextures = Object.freeze(['none', 'standard', 'detailed', 'extr
 export const meshInputModes = Object.freeze(['separate', 'views']);
 export const tripoVersions = Object.freeze({
   'h3.1': { name: 'H3.1', path: 'tripo3d/h3.1', textures: ['none', 'standard', 'detailed'], pbr: true, geometry: true, quad: true, faces: [1000, 2000000], quadFaces: [1000, 150000], views: 'roles' },
-  p2: { name: 'P2', path: 'tripo3d/p2', textures: ['none', 'standard', 'detailed', 'extreme'], pbr: true, quad: true, faces: [48, 50000], quadFaces: [48, 25000], views: 'roles', tripoModel: 'P2-20260801' },
-  p1: { name: 'P1', path: 'tripo3d/p1', textures: ['none', 'standard'], faces: [48, 20000], views: 'roles', tripoModel: 'P1-20260311' },
+  p2: { name: 'P2', tip: 'P2: quads or triangles up to 50,000 faces, textures up to 8K.', path: 'tripo3d/p2', textures: ['none', 'standard', 'detailed', 'extreme'], pbr: true, quad: true, faces: [48, 50000], quadFaces: [48, 25000], views: 'roles', tripoModel: 'P2-20260801' },
+  p1: { name: 'P1', tip: 'P1: cheaper, triangles up to 20,000, standard texture.', path: 'tripo3d/p1', textures: ['none', 'standard'], faces: [48, 20000], views: 'roles', tripoModel: 'P1-20260311' },
 });
 export const meshyVersions = Object.freeze({
   // Meshy 7.1 reads the first image as the front and the rest in any order (https://docs.meshy.ai/en/api/multi-image-to-3d, read 2026-11-27).
   'v7.1': { name: '7.1', endpoint: 'meshy/v7.1/image-to-3d', viewsEndpoint: 'meshy/v7.1/multi-image-to-3d', textures: ['none', 'standard'], pbr: true, quad: true, faces: [100, 300000], quadFaces: [100, 300000], views: 'front', poses: true },
-  't2.5': { name: 'T2.5', endpoint: 'meshy/t2.5/image-to-3d', textures: ['none', 'standard'], pbr: true, faces: [100, 30000], poses: true },
-  t2: { name: 'T2', endpoint: 'meshy/t2/image-to-3d', textures: ['none', 'standard'], pbr: true, faces: [100, 15000], poses: true },
+  't2.5': { name: 'T2.5', tip: 'T2.5: newer, sharper detail, up to 30,000 triangles. Same price as T2.', endpoint: 'meshy/t2.5/image-to-3d', textures: ['none', 'standard'], pbr: true, faces: [100, 30000], poses: true },
+  t2: { name: 'T2', tip: 'T2: much faster, up to 15,000 triangles, for quick tries and light assets. Same price as T2.5.', endpoint: 'meshy/t2/image-to-3d', textures: ['none', 'standard'], pbr: true, faces: [100, 15000], poses: true },
 });
-// Every model that comes in versions, by version key (keys are unique across models).
+// Every model that comes in versions, by version key (keys are unique across models). `tip` is the Model button's tooltip,
+// from Tripo's model table (https://developers.tripo3d.ai/en/docs/models-and-versions) and Meshy's Smart Topology notes
+// (https://docs.meshy.ai/en/webapp/image-to-3d), read 2026-11-27.
 export const model3dVersionSpecs = Object.freeze({ ...tripoVersions, ...meshyVersions });
 const versionsOf = { tripo: ['h3.1'], tripoSmart: ['p2', 'p1'], meshy: ['v7.1'], meshySmart: ['t2.5', 't2'] };
 export const model3dVersions = modeler => versionsOf[modeler] || [];
