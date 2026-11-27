@@ -41,3 +41,11 @@
 .split-node-collapsed{color:var(--upscale,#b45309);--upscale:#b45309}
 :root[data-theme=dark] .split-node-collapsed{--upscale:#f2a541}
 .split-node-collapsed .collapsed-node-expand{position:absolute;right:4px;top:4px}
+/* Extract: what to find, and each connected image as a small row. */
+.extract-what-row{display:flex}
+.extract-what{flex:1;min-width:0;height:30px;box-sizing:border-box;padding:0 9px;border:1px solid var(--border);border-radius:7px;background:var(--bg);color:var(--text);font:inherit;font-size:12px;display:flex;align-items:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.extract-what:focus{outline:0;border-color:var(--upscale)}
+.extract-what em{font-style:normal;color:var(--muted)}
+.extract-what::placeholder{color:var(--muted)}
+.extract-input{display:grid;grid-template-columns:38px auto minmax(0,1fr) 22px;align-items:center;gap:7px;padding:4px;border:1px solid var(--border);border-radius:8px;background:var(--card)}
+.extract-input img,.extract-thumb-empty{width:38px;height:28px;object-fit:cover;border-radius:5px;background:var(--bg);display:block}

@@ -1,7 +1,7 @@
 import { isVideo, videoTask, videoModels, videoRoles, clipRoles, videoAspects, videoResolutions, videoSpeeds, rolesForVideoInput, roleVideoInputs, resolveVideo } from '../src/video-generation.mjs';
 import { meshInputModes, meshPoses, meshResolutions, meshTextures, meshViews, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, modelerOf, modelSpecs, newModeler, resolveModel3d, rodinTiers, model3dVersionSpecs } from '../src/model3d-generation.mjs';
 import { isRetopo, retopoTask, retopoDefaults, retopoProviders, retopoVersions, retopoTopologies, retopoResolutions, maxRetopoModels, resolveRetopo } from '../src/retopo-generation.mjs';
-import { connectedSources, modelSource, nameImageConnections, videoConnectionInputs, videoSource, isSplit, maxSplitImages, splitGrid, splitTask } from '../graph.mjs';
+import { connectedSources, modelSource, nameImageConnections, videoConnectionInputs, videoSource, isSplit, maxSplitImages, splitGrid, splitTask, extractModes, extractTask, extractUsd, isExtract, maxExtractImages, extractModeOf } from '../graph.mjs';
 // What an agent connected over MCP may do. It acts as the person who connected it, with that person's role on each
 // board. Board tools run inside the board's room (BoardRoom.mcp), so every edit reaches the people on the board at once.
 import { alignNodes, captureSections, detachArrows, estimatedSize, moveCaptured, moveGroup, pruneGroups, sectionContents, wrapBounds } from '../src/canvas.mjs';
@@ -376,6 +376,17 @@ define('add_split_node', `Add a Split grid node: it cuts each connected image, s
     for (const nodeId of imageIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
     return { ...added, split: splitSummary(graph, node(ctx, added.nodeId)) };
   } });
+const extractMode = choice('cutout (default): each thing on a transparent background by its outline; box: the rectangle round it', extractModes);
+define('add_extract_node', `Add an Extract node: SAM 3 on fal.ai finds every instance of what you name (text, e.g. "characters" or "swords") in each connected image and cuts each one out of the original pixels into its own image node, nothing redrawn. Connect up to ${maxExtractImages} images now with imageIds or later with connect_nodes; change text or mode with update_node. Run it with start_run and poll get_run: the cut-outs appear beside the node, connected from it, folded into a slideshow in reading order. Each image is one request (USD ${extractUsd}) on the team's fal.ai key with shared access, and counts as one daily image when something is found in it.`,
+  { text: text('What to find and cut out', { minLength: 1, maxLength: 200 }), imageIds: array('Images to extract from, on one page, in order', itemId, { maxItems: maxExtractImages, uniqueItems: true }), mode: extractMode, position: at, pageId }, ['text'], { run: ctx => {
+    const { args, graph } = ctx, imageIds = args.imageIds || [], found = ensure(graph.nodes, imageIds, 'Node');
+    if (imageIds.some(nodeId => found.get(nodeId).type !== 'image')) fail('Extract from images only.');
+    const page = targetPage(graph, args.pageId, imageIds), source = found.get(imageIds[0]);
+    const where = args.position || (source && { x: Math.round(source.position.x + sizeOf(source).width + 90), y: Math.round(source.position.y) });
+    const added = addNode(ctx, 'text', { text: args.text.trim(), task: extractTask, ...(args.mode === 'box' ? { extractMode: 'box' } : {}) }, page, where, { author: false });
+    for (const nodeId of imageIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
+    return { ...added, mode: args.mode || 'cutout', imageIds };
+  } });
 define('add_template_node', 'Add a prompt made from one of the board’s custom nodes, optionally with extra text.', { templateId, text: text('Extra prompt text', { maxLength: 100000 }), position: at, pageId, generator, ...generationArgs }, ['templateId'], { run: ctx => {
   const { args } = ctx, data = { text: args.text || '', template: templateSnapshot(templateOf(ctx, args.templateId)) };
   setGenerator(data, args.generator); setGeneration(data, args);
@@ -413,7 +424,7 @@ define('add_drawing', 'Draw a freehand line through points on the canvas.', { po
 
 define('update_node', 'Edit, move, restack or fold a node. For 3D, Retopology and Video nodes, generation shows the resolved run, including prices and issues.',
   { nodeId: itemId, pageId, position, z: layer, collapsed: boolean('Folded'), text: text('Prompt, sticky or shape text', { maxLength: 100000 }), generator, variants, ...generationArgs, describe: boolean('Prompt describes its images instead of making new ones'),
-    ...model3dArgs, ...splitArgs, provider: retopoProvider, retopoSettings, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
+    ...model3dArgs, ...splitArgs, extractMode, provider: retopoProvider, retopoSettings, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
     playbackRate: number('On-board video speed; 1 clears the override', { enum: videoSpeeds }),
     caption: text('Image caption; empty clears it', { maxLength: 120 }), label: text('Image label', { maxLength: 100000 }), color: hex('Sticky, shape, arrow or drawing colour'), shape: choice('Shape', shapeKinds),
     width: number('Shape width', { minimum: 20, maximum: 4000 }), height: number('Shape height', { minimum: 20, maximum: 4000 }), dashed: boolean('Dashed arrow'), startArrow: boolean('Arrowhead at the start'), endArrow: boolean('Arrowhead at the end'), kind: choice('Stamp', Object.keys(stamps)) }, ['nodeId'], { prepare: model3dSetup, run: ctx => {
@@ -425,6 +436,10 @@ define('update_node', 'Edit, move, restack or fold a node. For 3D, Retopology an
     if (!mesh && !retopo && args.settingsHidden !== undefined) fail('settingsHidden applies to 3D generator and Retopology nodes only.');
     if (!retopo && (args.provider !== undefined || args.retopoSettings !== undefined)) fail('provider and retopoSettings apply to Retopology nodes only.');
     if (!split && Object.keys(splitArgs).some(key => args[key] !== undefined)) fail('rows, columns and trim apply to Split grid nodes only.');
+    if (args.extractMode !== undefined) {
+      if (!isExtract(item)) fail('extractMode applies to Extract nodes only.');
+      if (args.extractMode === 'box') data.extractMode = 'box'; else delete data.extractMode;
+    }
     if (!video && ['videoModel', 'videoSettings', 'videoRoles'].some(key => args[key] !== undefined)) fail('videoModel, videoSettings and videoRoles apply to video generator nodes only.');
     if (args.position) {
       if (type === 'arrow') item.data = shiftArrow(data, args.position.x - item.position.x, args.position.y - item.position.y);
@@ -477,6 +492,7 @@ define('update_node', 'Edit, move, restack or fold a node. For 3D, Retopology an
       }
       return { nodeId: item.id, generation: resolveVideo(item, roleVideoInputs(item, inputs)) };
     }
+    if (isExtract(item)) return { nodeId: item.id, text: item.data.text, mode: extractModeOf(item), imageIds: connectedSources(graph.edges, item.id).filter(source => graph.nodes.some(node => node.id === source && node.type === 'image')) };
     return { nodeId: item.id };
   } });
 define('delete_nodes', 'Delete nodes with their connections and attached stamps. Images stay in storage and generation history.', { nodeIds: ids('Node IDs'), pageId }, ['nodeIds'], { destructive: true, run: ctx => {
@@ -645,7 +661,7 @@ define('clear_node_template', 'Turn a prompt made from a custom node back into a
   ctx.graph.nodes = ctx.graph.nodes.map(value => value.id === item.id ? switchNodeTemplate(value, null) : value);
   return { nodeId: item.id };
 } });
-define('start_run', 'Generate as the person’s Generate button would. Video nodes use fal.ai with separate Video access. 3D and Retopology nodes use fal.ai or the Tripo API with shared per-person 3D access. Each video or model uses one daily image and counts toward the team budget. Nano Banana and GPT Image use the team’s API keys and the same daily and monthly limits. Codex runs through the person’s open board with their helper and Codex, or a teammate’s Codex they can use. Results appear beside the node. Poll get_run for status. A Split grid node instead cuts its connected images at once, free, and returns the panels it placed (per image: its slideshow group and each panel’s node, file and size) with no runId.', { nodeId: itemId }, ['nodeId'], {
+define('start_run', 'Generate as the person’s Generate button would. Video nodes use fal.ai with separate Video access. 3D and Retopology nodes use fal.ai or the Tripo API with shared per-person 3D access. Each video or model uses one daily image and counts toward the team budget. Nano Banana and GPT Image use the team’s API keys and the same daily and monthly limits. Codex runs through the person’s open board with their helper and Codex, or a teammate’s Codex they can use. Results appear beside the node. Poll get_run for status. An Extract node runs SAM 3 on fal.ai like an upscale, one request per connected image (USD 0.005 each). A Split grid node instead cuts its connected images at once, free, and returns the panels it placed (per image: its slideshow group and each panel’s node, file and size) with no runId.', { nodeId: itemId }, ['nodeId'], {
   // Only a split node has work here: its images are cut in the Worker before the room places them. Other nodes start a run.
   work: async (env, args, target, room) => {
     if (!isSplit(target)) return undefined;

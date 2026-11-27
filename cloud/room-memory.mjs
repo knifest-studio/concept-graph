@@ -25,6 +25,8 @@ export const answerMemoryFactor = 3;
 export const callMemoryBytes = (requestBytes, outputBytes) => Math.ceil(requestBytes + answerMemoryFactor * outputBytes);
 export const upscaleOutputBytes = ({ nano = false, scale, source } = {}) => nano ? expectedOutputBytes({ imageSize: scale === 4 ? '4K' : '2K' })
   : source ? source.width * source.height * Math.min(scale, 8192 / Math.max(source.width, source.height)) ** 2 * 3 : 8192 ** 2 * 3;
+// An extract cut holds the original as a PNG, a mask and one cut-out being written: rows stream, files do not.
+export const extractCallBytes = 48 * mb;
 export const model3dMemoryBytes = imageBytes => 4 * Math.min(imageBytes, 8 * mb) + 12 * mb;
 export const queueWaitTimeout = runLimit => Math.max(60 * 1000, 14 * 60 * 1000 - runLimit);
 export const roomBusy = 'The board is busy with other generations. Run the prompt again in a minute.';

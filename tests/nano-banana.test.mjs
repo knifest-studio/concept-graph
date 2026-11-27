@@ -14,6 +14,9 @@ import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
 import { CloudGeneration } from '../src/cloud-generation.mjs';
 import { nanoState } from '../src/generator.mjs';
 import { placeRunOutput } from '../src/run-outputs.mjs';
+import { pngPixels } from '../cloud/png-frame.mjs';
+import { findThings } from '../scripts/fake-sam3.mjs';
+import { crc32 as zlibCrc32, deflateSync as zlibDeflate } from 'node:zlib';
 
 // Only the Cloudflare base class is replaced; routing, Yjs, SQL and the rooms run for real. Google is a fake fetch.
 let DatabaseSync, worker, BoardRoom, Directory;
@@ -1023,6 +1026,117 @@ runtimeTest('Topaz upscales through fal.ai’s queue with the site key, and the 
   // The Spending chart knows the upscale ran on the fal.ai key, not Gemini's.
   assert.deepEqual(directory.ctx.storage.sql.exec('SELECT kind, provider FROM nano_usage').toArray().map(row => ({ ...row })), [{ kind: 'upscale', provider: 'fal' }]);
 });
+
+// A 300 × 200 sheet on white with three separate things: a red square, a green circle and a blue bar below them.
+function shapesSheet() {
+  const width = 300, height = 200, rows = Buffer.alloc((width * 3 + 1) * height);
+  const colour = (x, y) => x >= 20 && x < 80 && y >= 30 && y < 90 ? [220, 30, 30] : (x - 170) ** 2 + (y - 60) ** 2 <= 900 ? [30, 170, 60] : x >= 40 && x < 260 && y >= 140 && y < 170 ? [30, 60, 200] : [255, 255, 255];
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) rows.set(colour(x, y), y * (width * 3 + 1) + 1 + x * 3);
+  const chunk = (type, data) => { const head = Buffer.alloc(8), tail = Buffer.alloc(4); head.writeUInt32BE(data.length); head.write(type, 4, 'latin1'); tail.writeUInt32BE(zlibCrc32(Buffer.concat([head.subarray(4), data])) >>> 0); return Buffer.concat([head, data, tail]); };
+  const header = Buffer.alloc(13); header.writeUInt32BE(width); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 2;
+  return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', zlibDeflate(rows)), chunk('IEND', Buffer.alloc(0))]));
+}
+const extractBoard = data => ({ nodes: [{ id: 'x', type: 'text', position: { x: 0, y: 400 }, data: { text: 'shapes', task: 'extract', ...data } }], edges: [{ id: 'ix', source: 'i', target: 'x' }], groups: [], runs: [] });
+function addExtract(boardRoom, data) {
+  const before = readCloudGraph(boardRoom.document), extra = extractBoard(data);
+  applyLocalGraph(boardRoom.document, { ...before, nodes: [...before.nodes, ...extra.nodes], edges: [...before.edges, ...extra.edges] }, before, 'seed');
+}
+// SAM 3 on fal.ai's queue, answering with what the local fake finds on the image sent.
+async function fakeSam3(t, sheet, { boxes = true, empty = false } = {}) {
+  const found = await findThings(sheet, 16), masks = new Map(found.masks.map((mask, index) => [`https://v3.fal.media/files/mask-${index}.png`, mask.png]));
+  const queue = 'https://queue.fal.run/fal-ai/sam-3/requests/job-1', calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    calls.push({ url: String(url), auth: init.headers?.Authorization, body: init.body && JSON.parse(init.body) });
+    if (String(url) === 'https://queue.fal.run/fal-ai/sam-3/image') return Response.json({ request_id: 'job-1', status_url: `${queue}/status`, response_url: queue, cancel_url: `${queue}/cancel` });
+    if (String(url) === `${queue}/status/stream`) return new Response('data: {"status":"COMPLETED"}\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+    if (String(url) === `${queue}/status`) return Response.json({ status: 'COMPLETED' });
+    if (String(url) === queue) return Response.json(empty ? { masks: [] } : { masks: [...masks.keys()].map(url => ({ url, content_type: 'image/png' })), ...(boxes ? { boxes: found.boxes, scores: found.scores } : {}) });
+    if (masks.has(String(url))) return new Response(masks.get(String(url)));
+    return new Response('unexpected', { status: 500 });
+  });
+  return calls;
+}
+
+runtimeTest('Extract cuts every thing SAM 3 finds out of the original pixels, each into its own image node beside the node', async t => {
+  const { boardRoom, board, directory, files, settle } = cloudSetup(t, { FAL_KEY: 'fal-test-key' });
+  await boardRoom.setName(board.id);
+  const sheet = shapesSheet();
+  files.set(`assets/${reference}`, { bytes: sheet, size: sheet.length });
+  addExtract(boardRoom);
+  const calls = await fakeSam3(t, sheet);
+  const result = await boardRoom.startNano({ nodeId: 'x', requester: { name: 'Lead', email: 'lead@studio.example', color: user.color } });
+  assert.ok(result.run.id, JSON.stringify(result));
+  await settle();
+  const [submit] = calls;
+  assert.equal(submit.auth, 'Key fal-test-key');
+  assert.deepEqual({ ...submit.body, image_url: submit.body.image_url.slice(0, 22) }, { image_url: 'data:image/png;base64,', prompt: 'shapes', apply_mask: false, return_multiple_masks: true, max_masks: 16, include_boxes: true, include_scores: true, output_format: 'png' });
+  const graph = readCloudGraph(boardRoom.document), run = graph.runs.find(item => item.id === result.run.id);
+  assert.deepEqual({ status: run.status, task: run.task, model: run.model }, { status: 'completed', task: 'extract', model: 'fal-ai/sam-3/image' });
+  // Three things, three image nodes, in reading order: the square and the circle on top, left to right, then the bar.
+  const outputs = run.outputIds.map(id => graph.nodes.find(node => node.id === id));
+  assert.deepEqual(outputs.map(node => [node.type, node.data.caption]), [['image', 'shapes 1'], ['image', 'shapes 2'], ['image', 'shapes 3']]);
+  // Each is the box round the thing with a small margin (a pixel either way for rounding).
+  const near = (size, [width, height]) => Math.abs(size.width - width) <= 1 && Math.abs(size.height - height) <= 1;
+  assert.ok([[62, 62], [62, 62], [226, 36]].every((size, index) => near(outputs[index].data.pixels, size)), JSON.stringify(outputs.map(node => node.data.pixels)));
+  assert.ok(outputs.every(node => graph.edges.some(edge => edge.source === 'x' && edge.target === node.id)));
+  const group = graph.groups.find(item => item.nodeIds.includes(outputs[0].id));
+  assert.deepEqual([group.nodeIds, group.collapsed, group.slideshow], [outputs.map(node => node.id), true, true]);
+  // Cut-outs: the thing in its own pixels, everything else transparent, even inside the box round the circle.
+  const pixel = (image, x, y) => [...image.data.subarray((y * image.width + x) * 4, (y * image.width + x) * 4 + 4)];
+  const [square, circle, bar] = await Promise.all(outputs.map(async node => pngPixels(files.get(`assets/${node.data.asset}`).bytes)));
+  assert.deepEqual([pixel(square, 31, 31), pixel(square, 0, 0)], [[220, 30, 30, 255], [0, 0, 0, 0]]);
+  assert.deepEqual([pixel(circle, 31, 31), pixel(circle, 4, 4)], [[30, 170, 60, 255], [0, 0, 0, 0]]);
+  assert.deepEqual(pixel(bar, 100, 15), [30, 60, 200, 255]);
+  assert.ok(outputs.every(node => /\.png$/.test(node.data.asset) && files.get(`assets/${node.data.asset}`).httpMetadata.contentType === 'image/png'));
+  // One request: one daily image and $0.005 on the fal.ai key, shown as Extract in Spending.
+  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 1, teamSpentUsd: .005 });
+  assert.deepEqual(directory.ctx.storage.sql.exec('SELECT kind, provider FROM nano_usage').toArray().map(row => ({ ...row })), [{ kind: 'extract', provider: 'fal' }]);
+});
+
+runtimeTest('Extract as rectangles keeps what is behind each thing; masks without boxes are measured; finding nothing fails without a daily image', async t => {
+  const { boardRoom, board, directory, files, settle } = cloudSetup(t, { FAL_KEY: 'fal-test-key' });
+  await boardRoom.setName(board.id);
+  const sheet = shapesSheet();
+  files.set(`assets/${reference}`, { bytes: sheet, size: sheet.length });
+  addExtract(boardRoom, { extractMode: 'box' });
+  await fakeSam3(t, sheet, { boxes: false });
+  const first = await boardRoom.startNano({ nodeId: 'x', requester: { name: 'Lead', email: 'lead@studio.example', color: user.color } });
+  await settle();
+  let graph = readCloudGraph(boardRoom.document);
+  const run = graph.runs.find(item => item.id === first.run.id), outputs = run.outputIds.map(id => graph.nodes.find(node => node.id === id));
+  assert.deepEqual([run.status, run.extractMode, outputs.length], ['completed', 'box', 3]);
+  const circle = await pngPixels(files.get(`assets/${outputs[1].data.asset}`).bytes);
+  // The corner of the rectangle round the circle keeps the white sheet behind it.
+  assert.deepEqual([...circle.data.subarray(0, 4)], [255, 255, 255, 255]);
+  t.mock.restoreAll();
+  await fakeSam3(t, sheet, { empty: true });
+  const second = await boardRoom.startNano({ nodeId: 'x', requester: { name: 'Lead', email: 'lead@studio.example', color: user.color } });
+  await settle();
+  graph = readCloudGraph(boardRoom.document);
+  const failed = graph.runs.find(item => item.id === second.run.id);
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.error, /Found no “shapes”/);
+  // The empty answer was still a paid request, but it uses no daily image.
+  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 1, teamSpentUsd: .01 });
+  // Without text there is nothing to run.
+  addExtract(boardRoom, { text: '' });
+  assert.match((await boardRoom.startNano({ nodeId: 'x', requester: { name: 'Lead', email: 'lead@studio.example', color: user.color } })).error, /what to extract/);
+});
+
+test('agents add an Extract node with what to find, switch it to rectangles, and only Extract nodes take extractMode', async () => {
+  const { toolByName, runBoardTool } = await import('../cloud/mcp-tools.mjs');
+  const graph = { nodes: [{ id: 'i', type: 'image', position: { x: 0, y: 0 }, data: { asset: reference, aspect: 1 } }, { id: 'p', type: 'text', position: { x: 0, y: 500 }, data: { text: 'A shot' } }], edges: [], groups: [], runs: [] };
+  const run = (name, args, from = graph) => runBoardTool(toolByName.get(name), { graph: from, args, user: { name: 'Lead', email: 'lead@studio.example' }, prepared: {}, templates: [] });
+  const added = run('add_extract_node', { text: ' characters ', imageIds: ['i'] });
+  const node = added.graph.nodes.find(item => item.id === added.result.nodeId);
+  assert.deepEqual([node.data.task, node.data.text, node.data.extractMode, added.result.mode], ['extract', 'characters', undefined, 'cutout']);
+  assert.ok(added.graph.edges.some(edge => edge.source === 'i' && edge.target === node.id));
+  const boxed = run('update_node', { nodeId: node.id, extractMode: 'box', text: 'swords' }, added.graph);
+  assert.deepEqual(boxed.result, { nodeId: node.id, text: 'swords', mode: 'box', imageIds: ['i'] });
+  assert.throws(() => run('update_node', { nodeId: 'p', extractMode: 'box' }, added.graph), /Extract nodes only/);
+  assert.throws(() => run('add_extract_node', { text: 'x', imageIds: ['p'] }), /images only/);
+});
+
 
 runtimeTest('a fal.ai answer pointing elsewhere is refused, and Topaz without the fal.ai key is not offered', async t => {
   const { boardRoom, board, settle, directory } = cloudSetup(t, { FAL_KEY: 'fal-test-key' });

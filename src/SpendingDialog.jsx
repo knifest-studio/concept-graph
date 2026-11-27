@@ -20,6 +20,7 @@ const kindLabel = (item, splitSince) => {
   if (item.kind === 'upscale') return plural(count, '{count} upscale', '{count} upscales');
   if (item.kind === 'model3d') return plural(count, '{count} 3D model', '{count} 3D models');
   if (item.kind === 'video') return plural(count, '{count} video', '{count} videos');
+  if (item.kind === 'extract') return plural(item.made, '{count} image cut up', '{count} images cut up');
   if (item.kind === 'earlier') return splitSince ? plural(item.made, '{count} generation before {date}', '{count} generations before {date}', { date: dayName(splitSince) })
     : plural(item.made, '{count} generation, not split by type', '{count} generations, not split by type');
   return item.kind;
@@ -27,7 +28,7 @@ const kindLabel = (item, splitSince) => {
 const percent = share => `${share > 0 && share < 0.01 ? '<1' : Math.round(share * 100)}%`;
 // The chart's series names: what was made, or whose key paid for it (its bill is at that provider).
 const seriesLabels = {
-  nano: 'Nano Banana', gpt: 'GPT Image', describe: 'Descriptions', upscale: 'Upscales', model3d: '3D models', video: 'Videos', earlier: 'Not split by type',
+  nano: 'Nano Banana', gpt: 'GPT Image', describe: 'Descriptions', upscale: 'Upscales', model3d: '3D models', video: 'Videos', extract: 'Extract', earlier: 'Not split by type',
   google: 'Google (Gemini)', openai: 'OpenAI', fal: 'fal.ai', unknown: 'Provider not recorded',
 };
 const seriesNotes = {

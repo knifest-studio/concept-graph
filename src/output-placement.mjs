@@ -33,7 +33,7 @@ const runOrder = (a, b) => runKey(a) < runKey(b) ? -1 : runKey(a) > runKey(b) ? 
  * carries the shape it is expected to have.
  */
 export function expectedOutputs(graph, run, prompt = graph.nodes.find(node => node.id === run.nodeId)) {
-  const task = run.task || prompt?.data?.task, describe = task === 'describe', video = task === 'video', model3d = task === model3dTask || task === retopoTask, upscale = task === 'upscale' || model3d, outputIds = run.outputIds || [];
+  const task = run.task || prompt?.data?.task, describe = task === 'describe', video = task === 'video', model3d = task === model3dTask || task === retopoTask, upscale = task === 'upscale' || task === 'extract' || model3d, outputIds = run.outputIds || [];
   let connected;
   const sources = () => connected ||= [...new Set(graph.edges.filter(edge => edge.target === run.nodeId).map(edge => edge.source))]
     .map(id => graph.nodes.find(node => node.id === id)).filter(node => node?.type === (task === retopoTask ? 'model' : 'image'));

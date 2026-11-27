@@ -83,6 +83,7 @@ export function NodeContextMenu({ children, id, type, actions, slideshow, masked
       {type === 'image' && <button type="button" role="menuitem" onClick={() => choose(actions.splitImage)}>{t('Split into panels…')}</button>}
       {type === 'model' && actions.model3d && <button type="button" role="menuitem" onClick={() => choose(actions.retopoModel)}>{t('Retopology')}</button>}
       {type === 'image' && <button type="button" role="menuitem" onClick={() => choose(actions.splitGridImage)}>{t('Split grid')}</button>}
+      {type === 'image' && actions.extract && <button type="button" role="menuitem" onClick={() => choose(actions.extractImage)}>{t('Extract')}</button>}
       {['model', 'video'].includes(type) && <button type="button" role="menuitem" onClick={() => choose(actions.duplicateNode)}>{t('Duplicate')}</button>}
       {type === 'text' && <><button type="button" role="menuitem" onClick={() => choose(actions.duplicateNode)}>{t('Duplicate')}</button><button type="button" role="menuitem" onClick={() => choose(actions.saveTemplateFromNode)}>{t('Save as custom node')}</button></>}
       {type === 'group' && <button type="button" role="menuitem" onClick={() => choose(actions.renameGroup)}>{t('Rename')}</button>}

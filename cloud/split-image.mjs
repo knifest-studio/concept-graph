@@ -10,9 +10,20 @@ const analysisSide = 1600, bindingBytes = 20 * 1024 * 1024;
 const expected = message => Object.assign(new Error(message), { expected: true });
 const outputs = { jpg: 'image/jpeg', webp: 'image/webp' };
 
-async function encoded(env, bytes, format, still = false) {
+export async function encoded(env, bytes, format, still = false) {
   const result = await env.IMAGES.input(new Blob([bytes]).stream()).output({ format, ...(still ? { anim: false } : {}), ...(format === 'image/jpeg' ? { quality: 95 } : {}) });
   return new Uint8Array(await result.response().arrayBuffer());
+}
+
+// An image as a PNG this module can read row by row: a PNG as it is, anything else through the IMAGES binding once (a GIF's
+// first frame). `format` is the original's, for saving cuts back in it.
+export async function pngSheet(env, original, { verb = 'split', fallback = 'try a smaller image' } = {}) {
+  let format;
+  try { format = imageFormat(original); } catch { throw expected(`Only PNG, JPEG, WebP and GIF images can be ${verb === 'split' ? 'split' : 'used'}.`); }
+  if (format === 'png' && readPng(original)) return { format, sheet: original };
+  if (!env.IMAGES) throw expected(`Only PNG images can be ${verb === 'split' ? 'split' : 'used'} on this site.`);
+  if (original.length > bindingBytes) throw expected(`This image is over 20 MB; ${fallback}.`);
+  return { format, sheet: await encoded(env, original, 'image/png', format === 'gif') };
 }
 
 export const discardPanels = (env, panels = []) => panels.length ? env.FILES.delete(panels.map(panel => `assets/${panel.asset}`)).catch(cause => console.error('Could not remove unused panels:', cause)) : null;
@@ -22,15 +33,7 @@ export async function splitStoredImage(env, asset, { rows, columns, trim = true 
   if (!validSplit(rows, columns)) throw expected('Choose 1 to 8 rows and columns, at least two panels.');
   const object = await env.FILES.get(`assets/${asset}`);
   if (!object) throw expected('This image’s file is missing.');
-  const original = new Uint8Array(await object.arrayBuffer());
-  let format;
-  try { format = imageFormat(original); } catch { throw expected('Only PNG, JPEG, WebP and GIF images can be split.'); }
-  let sheet = original;
-  if (format !== 'png' || !readPng(original)) {
-    if (!env.IMAGES) throw expected('Only PNG images can be split on this site.');
-    if (original.length > bindingBytes) throw expected('This image is over 20 MB; split it on the board instead.');
-    sheet = await encoded(env, original, 'image/png', format === 'gif');
-  }
+  const { format, sheet } = await pngSheet(env, new Uint8Array(await object.arrayBuffer()), { verb: 'split', fallback: 'split it on the board instead' });
   const analysed = await pngPixels(sheet, analysisSide);
   if (!analysed) throw expected('This image could not be read.');
   const rects = scaleRects(splitRects(analysed, rows, columns, trim), analysed, analysed.source);

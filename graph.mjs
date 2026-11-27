@@ -31,6 +31,18 @@ export const isModel3d = node => node?.type === 'text' && node.data?.task === mo
 // Worker, for agents), with no generator and no cost (src/split-node.mjs).
 export const splitTask = 'split';
 export const isSplit = node => node?.type === 'text' && node.data?.task === splitTask;
+// An extract node is a text node whose run finds each thing its text names (say "characters") in every connected image
+// with SAM 3 on fal.ai and cuts it out of the original pixels into its own image: by the found mask on a transparent
+// background, or as the rectangle round it (cloud/extract.mjs). Nothing is redrawn.
+export const extractTask = 'extract';
+export const isExtract = node => node?.type === 'text' && node.data?.task === extractTask;
+export const extractModes = Object.freeze(['cutout', 'box']);
+export const extractModeOf = node => node?.data?.extractMode === 'box' ? 'box' : 'cutout';
+export const maxExtractImages = 10;
+// fal.ai prices SAM 3 per request, one per image (read 2026-11-27: https://fal.ai/models/fal-ai/sam-3/image/llms.txt).
+export const extractModel = 'fal-ai/sam-3/image', extractUsd = .005;
+// The card's height for a server without the browser's measurement (measured on the board, Nov 27 2026).
+export const extractCardHeight = (data, images = 1) => 214 + 48 * Math.max(0, images - 1);
 export const maxSplitImages = 10;
 // What a split node cuts: its stored grid, or 3 × 3 with trimming until someone chooses.
 export function splitGrid(data = {}) {
@@ -45,7 +57,7 @@ function validateSplit(data) {
 // The card's height for a server without the browser's measurement: 347px with one 5:3 sheet, each further one 205px
 // (measured on the board, Nov 27 2026; a sheet's preview is as tall as its shape makes it, at most 200px).
 export const splitCardHeight = (data, images = 1) => 142 + 205 * Math.max(1, images);
-export const isGptImage = node => node?.type === 'text' && node.data?.generator === generators.gptImage && !isDescribe(node) && !isUpscale(node) && !isModel3d(node) && !isRetopo(node) && !isVideo(node) && !isSplit(node);
+export const isGptImage = node => node?.type === 'text' && node.data?.generator === generators.gptImage && !isDescribe(node) && !isUpscale(node) && !isModel3d(node) && !isRetopo(node) && !isVideo(node) && !isSplit(node) && !isExtract(node);
 export const upscalers = Object.freeze({ topaz: 'topaz', seedvr: 'seedvr', nanoBanana: 'nano-banana' });
 export const upscalerOf = node => Object.values(upscalers).includes(node?.data?.upscaler) ? node.data.upscaler : upscalers.topaz;
 export const upscaleScale = node => node?.data?.scale === 4 ? 4 : 2;
@@ -250,7 +262,7 @@ export const codexSettingLines = applied => [
 // Describe nodes without Codex use Gemini or GPT with image input on the respective site key.
 export const describeModel = 'gemini-3.5-flash-lite', gptDescribeModel = 'gpt-6.1-terra';
 export const topazModel = 'fal-ai/topaz/upscale/image', seedvrModel = 'fal-ai/seedvr/upscale/image';
-export const modelNames = Object.freeze({ ...Object.fromEntries(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => [`${model.path}/${mode}-to-video`, model.name]))), ['minimax/h3-max/reference-to-video']: 'MiniMax H3 Max', [nanoModel]: 'Nano Banana 2.1', [gptImageModel]: 'GPT Image', [describeModel]: 'Gemini 3.5 Flash-Lite', [gptDescribeModel]: 'GPT-6.1 Terra', [topazModel]: 'Topaz', [seedvrModel]: 'SeedVR2', ...model3dNames, ...retopoNames });
+export const modelNames = Object.freeze({ ...Object.fromEntries(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => [`${model.path}/${mode}-to-video`, model.name]))), ['minimax/h3-max/reference-to-video']: 'MiniMax H3 Max', [nanoModel]: 'Nano Banana 2.1', [gptImageModel]: 'GPT Image', [describeModel]: 'Gemini 3.5 Flash-Lite', [gptDescribeModel]: 'GPT-6.1 Terra', [topazModel]: 'Topaz', [seedvrModel]: 'SeedVR2', [extractModel]: 'SAM 3', ...model3dNames, ...retopoNames });
 export const templatePalette = Object.freeze(['#7c3aed', '#2563eb', '#0f766e', '#b45309', '#be185d', '#b91c1c', '#4d7c0f', '#4338ca', '#0369a1', '#9a3412']);
 
 export function templateColor(template) {
@@ -306,8 +318,9 @@ export function validateGraph(value) {
     if (node.type === 'text' && node.data.labelOutputs !== undefined && typeof node.data.labelOutputs !== 'boolean') throw new Error('Invalid image caption setting.');
     if (node.type === 'text' && node.data.generator !== undefined && !isSiteGenerator(node.data.generator)) throw new Error('Invalid image generator.');
     if (node.type === 'text' && node.data.mainImage !== undefined && (typeof node.data.mainImage !== 'string' || node.data.mainImage.length > 120)) throw new Error('Invalid main image.');
-    if (node.type === 'text' && node.data.generator === generators.gptImage && [upscaleTask, model3dTask, retopoTask, videoTask, splitTask].includes(node.data.task)) throw new Error('GPT Image only generates images.');
-    if (node.type === 'text' && node.data.task !== undefined && ![describeTask, upscaleTask, model3dTask, retopoTask, videoTask, splitTask].includes(node.data.task)) throw new Error('Invalid node task.');
+    if (node.type === 'text' && node.data.generator === generators.gptImage && [upscaleTask, model3dTask, retopoTask, videoTask, splitTask, extractTask].includes(node.data.task)) throw new Error('GPT Image only generates images.');
+    if (node.type === 'text' && node.data.task !== undefined && ![describeTask, upscaleTask, model3dTask, retopoTask, videoTask, splitTask, extractTask].includes(node.data.task)) throw new Error('Invalid node task.');
+    if (node.type === 'text' && node.data.extractMode !== undefined && (!isExtract(node) || node.data.extractMode !== 'box')) throw new Error('Invalid extract mode.');
     if (isSplit(node)) validateSplit(node.data);
     if (node.type === 'text' && node.data.upscaler !== undefined && !Object.values(upscalers).includes(node.data.upscaler)) throw new Error('Invalid upscaler.');
     if (node.type === 'text' && node.data.modeler !== undefined && !Object.values(modelers).includes(node.data.modeler)) throw new Error('Invalid 3D modeler.');
@@ -549,13 +562,14 @@ export function runInputs(graph, nodeId) {
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
   const target = nodes.get(nodeId);
   if (isSplit(target)) throw new Error('Press Split on the node to cut its images.');
+  if (isExtract(target) && !target.data.text.trim()) throw new Error('Write what to extract, such as “characters”.');
   if (target?.type !== 'text' || (!isDescribe(target) && !isUpscale(target) && !isModel3d(target) && !isRetopo(target) && !target.data.text.trim() && !target.data.template?.instructions.trim())) throw new Error('Write an image prompt first.');
   const ordered = connectedSources(graph.edges, nodeId).map(id => nodes.get(id)).concat(target);
   if (isRetopo(target)) return { target, ordered, images: [], models: ordered.filter(node => node.type === 'model').map(modelSource), context: [] };
   let number = 0;
   let images = ordered.flatMap(node => node.type === 'image' ? [{ ...imageReference(node), number: ++number }]
     : (node.type === 'text' ? node.data.template?.assets || [] : []).map((asset, index) => ({ asset, label: `${node.data.template.name} reference ${index + 1}` })));
-  if (isDescribe(target) || isUpscale(target) || isModel3d(target) || isVideo(target)) images = images.map(({ mask, ...image }) => image);
+  if (isDescribe(target) || isUpscale(target) || isModel3d(target) || isVideo(target) || isExtract(target)) images = images.map(({ mask, ...image }) => image);
   else {
     if (images.filter(image => image.mask).length > 1) throw new Error('Only one masked image per prompt. Remove the mask from the others or duplicate the node.');
     const stale = images.find(image => image.mask && image.mask.source !== image.asset);
@@ -565,11 +579,11 @@ export function runInputs(graph, nodeId) {
     const context = ordered.filter(node => node.type === 'text' && node.id !== nodeId && !isDescribe(node));
     return { target, ordered, images: roleVideoInputs(target, videoConnectionInputs(graph.nodes, graph.edges, nodeId)), context };
   }
-  if (isUpscale(target) || isModel3d(target)) {
-    const model3d = isModel3d(target), limit = model3d ? maxModel3dImages : maxUpscaleImages;
+  if (isUpscale(target) || isModel3d(target) || isExtract(target)) {
+    const model3d = isModel3d(target), extract = isExtract(target), limit = model3d ? maxModel3dImages : extract ? maxExtractImages : maxUpscaleImages;
     const pictures = ordered.filter(node => node.type === 'image').map(node => { const { mask, ...image } = imageReference(node); return image; });
-    if (!pictures.length) throw new Error(model3d ? 'Connect an image to turn into 3D.' : 'Connect an image to upscale.');
-    if (pictures.length > limit) throw new Error(`Connect at most ${limit} images to one ${model3d ? '3D' : 'upscale'} node.`);
+    if (!pictures.length) throw new Error(model3d ? 'Connect an image to turn into 3D.' : extract ? 'Connect an image to extract from.' : 'Connect an image to upscale.');
+    if (pictures.length > limit) throw new Error(`Connect at most ${limit} images to one ${model3d ? '3D' : extract ? 'extract' : 'upscale'} node.`);
     return { target, ordered, images: pictures, context: [] };
   }
   const [cap, tooMany] = referenceCap(target);
@@ -604,7 +618,7 @@ const validRunInput = input => !!input && typeof input === 'object' && !Array.is
   && (input.template === undefined || (typeof input.template === 'string' && !!input.template.trim() && input.template.length <= 80));
 export function runInputRecord(graph, nodeId) {
   if (isVideo(graph.nodes.find(node => node.id === nodeId))) return runInputs(graph, nodeId).images.map(input => Object.fromEntries(['nodeId', 'asset', 'label', 'number', 'role', 'kind', 'duration'].filter(key => input[key] !== undefined).map(key => [key, input[key]]))).slice(0, maxRunInputs);
-  const { target, ordered, mainImage, models } = runInputs(graph, nodeId), picturesOnly = isUpscale(target) || isModel3d(target), masks = !picturesOnly && !isDescribe(target) && !isVideo(target);
+  const { target, ordered, mainImage, models } = runInputs(graph, nodeId), picturesOnly = isUpscale(target) || isModel3d(target) || isExtract(target), masks = !picturesOnly && !isDescribe(target) && !isVideo(target);
   if (models) return models.map(({ nodeId, asset, label, kind }) => ({ nodeId, asset, label, kind })).slice(0, maxRunInputs);
   // Mirrors runInputs: connected image nodes, with the numbers the prompt used, and, except for an upscale or 3D model,
   // the references of custom nodes.
@@ -629,7 +643,7 @@ export function collectInputs(graph, nodeId, { maskInput = false } = {}) {
   const { target, ordered, images, context } = runInputs(graph, nodeId);
   if (isRetopo(target)) return { prompt: '', images: [], snapshot: structuredClone(ordered), target: structuredClone(target), task: retopoTask };
   // An upscale has no prompt; this shape only lets the editor notice changed inputs. Codex never runs it.
-  if (isUpscale(target) || isModel3d(target) || isVideo(target)) return { prompt: '', images: images.map(image => image.asset), snapshot: structuredClone(ordered), target: structuredClone(target), task: target.data.task };
+  if (isUpscale(target) || isModel3d(target) || isVideo(target) || isExtract(target)) return { prompt: '', images: images.map(image => image.asset), snapshot: structuredClone(ordered), target: structuredClone(target), task: target.data.task };
   if (isDescribe(target)) return { prompt: describePrompt(target, images, context), images: images.map(image => image.asset), snapshot: structuredClone(ordered), target: structuredClone(target), task: describeTask };
   const attachments = generationReferences(images, maskInput), variants = promptVariants(target);
   if (attachments.length > referenceCap(target)[0]) throw new Error(referenceCap(target)[1]);
@@ -749,11 +763,12 @@ export const nodeSize = node => isAnnotation(node) ? annotationSize(node) : node
   : { width: node.measured?.width || 310, height: node.measured?.height || (node.type === 'text' ? node.data?.height || 80 : 310 * (node.data?.aspect || 1)) };
 
 // Prompt buttons sit below settings; describe nodes have the same model row, while upscale/3D keep their own controls.
-export const promptRowHeight = node => (takesGenerationSettings(node) ? 28 : 0) + (isUpscale(node) || isModel3d(node) || isSplit(node) ? 0 : 39);
+export const promptRowHeight = node => (takesGenerationSettings(node) ? 28 : 0) + (isUpscale(node) || isModel3d(node) || isSplit(node) || isExtract(node) ? 0 : 39);
 // Shared with the canvas, so a server can reserve a prompt's text, settings row and Inputs row without browser measurements.
 export function textNodeSize(node, inputs = false) {
   if (isVideo(node)) return { width: 310, height: 440 };
   if (isSplit(node)) return { width: 310, height: splitCardHeight(node.data) };
+  if (isExtract(node)) return { width: 310, height: extractCardHeight(node.data) };
   if (isModel3d(node)) return { width: 310, height: model3dCardHeight(node.data) };
   if (isRetopo(node)) return { width: 310, height: node.data.settingsHidden ? 86 : 290 };
   if (node.data?.height) return { width: 310, height: node.data.height };

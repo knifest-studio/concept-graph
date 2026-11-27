@@ -2,7 +2,7 @@ import { codexGenerator, describeTask, generators, isSiteGenerator, referenceCap
 import { t } from './i18n.mjs';
 
 // Upscaling always runs on the site, whatever the node's generator says.
-export const usesSiteGenerator = data => isSiteGenerator(data?.generator) || [upscaleTask, model3dTask, retopoTask, 'video'].includes(data?.task);
+export const usesSiteGenerator = data => isSiteGenerator(data?.generator) || [upscaleTask, model3dTask, retopoTask, 'video', 'extract'].includes(data?.task);
 export const dollars = value => `$${value.toFixed(2).replace(/\.00$/, '')}`;
 
 // Exhausted site models stay visible, so limits never masquerade as a missing model. Codex is also the setup fallback.
@@ -70,6 +70,13 @@ export function nanoState(status, generator = generators.nanoBanana, access = st
   if (!left) return { selectable: true, ready: false, note: t('Daily limit reached ({used}/{limit})', { used: Math.min(status.usedToday, status.dailyImages), limit: status.dailyImages }), budget, fal };
   if (status.budgetUsedUp || (team && status.teamSpentUsd >= status.monthlyUsd)) return { selectable: true, ready: false, note: t('Team budget for this month is used up'), budget, fal };
   return { selectable: true, ready: true, note: t('{left} of {limit} left today', { left, limit: status.dailyImages }), budget, fal };
+}
+
+// Extract runs on fal.ai under the team key's access and limits; the site's Gemini key plays no part.
+export function extractState(status, access = status) {
+  if (!status) return { ...nanoState(status), note: t('Extract runs on the site, not in Codex.') };
+  if (status.fal === false) return { selectable: false, ready: false, note: t('Extract isn’t set up on this site. Ask the site owner to add a fal.ai key.'), budget: '', fal: false };
+  return nanoState({ ...status, configured: true }, generators.nanoBanana, access);
 }
 
 export function videoState(status, access) {

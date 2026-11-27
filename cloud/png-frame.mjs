@@ -163,3 +163,81 @@ export async function pngPixels(bytes, longest = Infinity) {
   } finally { rows.close(); }
   return { width, height, data, source: { width: png.width, height: png.height } };
 }
+
+// One decoded row of `png` as RGBA, for any colour type readPng accepts.
+function rgbaRows(png) {
+  const palette = png.before.find(item => item.type === 'PLTE')?.body, clear = png.before.find(item => item.type === 'tRNS')?.body;
+  if (png.color === 3 && !palette) return null;
+  const key = clear && (png.color === 0 || png.color === 2) ? Array.from({ length: clear.length / 2 }, (_, i) => (clear[2 * i] << 8) | clear[2 * i + 1]) : null;
+  const out = new Uint8Array(png.width * 4);
+  return row => {
+    for (let x = 0, at = 0; x < png.width; x++, at += 4) {
+      if (png.color === 6) { out[at] = row[x * 4]; out[at + 1] = row[x * 4 + 1]; out[at + 2] = row[x * 4 + 2]; out[at + 3] = row[x * 4 + 3]; }
+      else if (png.color === 2) { const r = row[x * 3], g = row[x * 3 + 1], b = row[x * 3 + 2]; out[at] = r; out[at + 1] = g; out[at + 2] = b; out[at + 3] = key && r === key[0] && g === key[1] && b === key[2] ? 0 : 255; }
+      else if (png.color === 3) { const index = row[x]; out[at] = palette[index * 3]; out[at + 1] = palette[index * 3 + 1]; out[at + 2] = palette[index * 3 + 2]; out[at + 3] = clear && index < clear.length ? clear[index] : 255; }
+      else if (png.color === 4) { out[at] = out[at + 1] = out[at + 2] = row[x * 2]; out[at + 3] = row[x * 2 + 1]; }
+      else { out[at] = out[at + 1] = out[at + 2] = row[x]; out[at + 3] = key && row[x] === key[0] ? 0 : 255; }
+    }
+    return out;
+  };
+}
+
+/**
+ * The part of a PNG inside `frame` (left, top, width, height, all within it) as an RGBA PNG whose transparency comes from
+ * a mask: `maskFrame` is the same area on the mask, which may be another size; mask pixels are stretched over the frame.
+ * A mask pixel counts by its brightness and its own transparency, so white-on-black and white-on-transparent masks both
+ * work. Rows are read and written one at a time, like reframePngs. Returns null when either PNG cannot be read.
+ */
+export async function maskedPng(bytes, frame, maskBytes, maskFrame) {
+  const png = readPng(bytes), mask = readPng(maskBytes);
+  if (!png || !mask || frame.width < 1 || frame.height < 1 || maskFrame.width < 1 || maskFrame.height < 1) return null;
+  const pixels = rgbaRows(png), shades = rgbaRows(mask);
+  if (!pixels || !shades) return null;
+  const rows = rowReader(png), maskRows = rowReader(mask), compressor = new CompressionStream('deflate'), writer = compressor.writable.getWriter(), compressed = collect(compressor.readable);
+  const width = frame.width, stride = width * 4, row = new Uint8Array(stride), above = new Uint8Array(stride), line = new Uint8Array(stride + 1);
+  const maskColumn = Uint32Array.from({ length: width }, (_, x) => Math.min(mask.width - 1, maskFrame.left + Math.floor((x + .5) * maskFrame.width / width)));
+  let shade = null;
+  try {
+    for (let y = 0; y < frame.height; y++) {
+      const sourceY = Math.min(png.height - 1, frame.top + y), maskY = Math.min(mask.height - 1, maskFrame.top + Math.floor((y + .5) * maskFrame.height / frame.height));
+      while (rows.y < sourceY) await rows.next();
+      while (maskRows.y < maskY) { await maskRows.next(); shade = null; }
+      shade ||= new Uint8Array(shades(maskRows.row));
+      const source = pixels(rows.row);
+      for (let x = 0; x < width; x++) {
+        const from = Math.min(png.width - 1, frame.left + x) * 4, m = maskColumn[x] * 4, to = x * 4;
+        const alpha = Math.min(source[from + 3], shade[m + 3], Math.max(shade[m], shade[m + 1], shade[m + 2]));
+        // Fully transparent pixels keep no colour, which also keeps the file small.
+        row[to] = alpha ? source[from] : 0; row[to + 1] = alpha ? source[from + 1] : 0; row[to + 2] = alpha ? source[from + 2] : 0; row[to + 3] = alpha;
+      }
+      line[0] = 4;
+      for (let i = 0; i < stride; i++) line[i + 1] = (row[i] - paeth(i >= 4 ? row[i - 4] : 0, y ? above[i] : 0, y && i >= 4 ? above[i - 4] : 0)) & 255;
+      await writer.write(line.slice());
+      above.set(row);
+    }
+    await writer.close();
+  } catch (cause) { writer.abort(cause).catch(() => {}); throw cause; }
+  finally { rows.close(); maskRows.close(); }
+  const deflated = await compressed, header = new Uint8Array(13), view = new DataView(header.buffer);
+  view.setUint32(0, width); view.setUint32(4, frame.height); header.set([8, 6, 0, 0, 0], 8);
+  const parts = [new Uint8Array(signature), chunk('IHDR', header)];
+  for (let offset = 0; offset < deflated.length; offset += 1 << 20) parts.push(chunk('IDAT', deflated.subarray(offset, offset + (1 << 20))));
+  parts.push(chunk('IEND', new Uint8Array(0)));
+  return new Uint8Array(await new Blob(parts).arrayBuffer());
+}
+
+// Where a mask is on: the smallest rectangle holding every pixel at least half on, in the mask's own pixels, found on a
+// copy at most `longest` long (null when nothing is on). For a mask that comes without its bounding box.
+export async function maskBounds(maskBytes, longest = 1024) {
+  const seen = await pngPixels(maskBytes, longest);
+  if (!seen) return null;
+  let left = Infinity, top = Infinity, right = -1, bottom = -1;
+  for (let y = 0; y < seen.height; y++) for (let x = 0; x < seen.width; x++) {
+    const at = (y * seen.width + x) * 4;
+    if (Math.min(seen.data[at + 3], Math.max(seen.data[at], seen.data[at + 1], seen.data[at + 2])) < 128) continue;
+    left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x); bottom = Math.max(bottom, y);
+  }
+  if (right < 0) return null;
+  const sx = seen.source.width / seen.width, sy = seen.source.height / seen.height;
+  return { x: left * sx / seen.source.width, y: top * sy / seen.source.height, width: (right - left + 1) * sx / seen.source.width, height: (bottom - top + 1) * sy / seen.source.height };
+}

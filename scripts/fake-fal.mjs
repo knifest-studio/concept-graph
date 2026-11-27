@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { cubeGlb } from '../tests/fixtures/cube-glb.mjs';
 import { picture, send } from './fake-image.mjs';
+import { findThings } from './fake-sam3.mjs';
 import { imageFormat, model3dModels, topazModel, seedvrModel } from '../graph.mjs';
 import { meshViews, model3dCallUsd, model3dNames } from '../src/model3d-generation.mjs';
 import { retopoCallUsd, retopoEndpoints, retopoVersions } from '../src/retopo-generation.mjs';
@@ -34,13 +35,15 @@ async function readInput(request) {
 export function fakeFalHandler({ delay = 2000 } = {}) {
   const videos = new Set(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => `${model.path}/${mode}-to-video`)));
   videos.add('minimax/h3-max/reference-to-video'); videos.delete('minimax/h3/reference-to-video');
-  const jobs = new Map(), tripoJobs = new Map(), tokens = new Set(), endpoints = new Set([...videos, topazModel, seedvrModel, retopoEndpoints.rodin, ...Object.keys(model3dNames).filter(model => !model.startsWith('tripo/'))]);
+  const jobs = new Map(), tripoJobs = new Map(), tokens = new Set(), masks = new Map(), endpoints = new Set([...videos, topazModel, seedvrModel, retopoEndpoints.rodin, 'fal-ai/sam-3/image', ...Object.keys(model3dNames).filter(model => !model.startsWith('tripo/'))]);
   return async (request, response) => {
     const origin = `http://${request.headers.host}`, path = new URL(request.url, origin).pathname;
     if (request.method === 'GET' && path === '/video.mp4') {
       const bytes = process.env.FAKE_FAL_VIDEO ? await readFile(process.env.FAKE_FAL_VIDEO) : Buffer.from([0,0,0,20,102,116,121,112,105,115,111,109,0,0,0,0,105,115,111,109]);
       response.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': bytes.length }); return response.end(bytes);
     }
+    const maskFile = request.method === 'GET' && /^\/masks\/([\da-f-]+)\.png$/.exec(path)?.[1];
+    if (maskFile && masks.has(maskFile)) { const bytes = masks.get(maskFile); response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': bytes.length }); return response.end(bytes); }
     if (request.method === 'GET' && ['/cube.glb', '/quad-cube.fbx', '/thumbnail.png', '/upscaled.png'].includes(path)) {
       const glb = path === '/cube.glb', fbx = path === '/quad-cube.fbx';
       const bytes = glb ? cubeGlb() : fbx ? await readFile(new URL('../tests/fixtures/quad-cube.fbx', import.meta.url)) : picture('Concept Graph fal queue fake');
@@ -99,6 +102,15 @@ export function fakeFalHandler({ delay = 2000 } = {}) {
       if (retopo && !modelUrl) return send(response, 422, { detail: 'Expected a GLB or FBX URL.' });
       if (!retopo && !videos.has(model) && (typeof image !== 'string' || !image.startsWith('data:image/'))) return send(response, 422, { detail: 'Expected an image data URI.' });
       const id = randomUUID(), url = `${origin}/requests/${id}`;
+      // SAM 3: the things on a plain background, found now and answered once the job completes.
+      if (model === 'fal-ai/sam-3/image') {
+        const found = await findThings(Buffer.from(image.slice(image.indexOf(',') + 1), 'base64'), input.max_masks || 3).catch(() => null);
+        if (!found) return send(response, 422, { detail: 'The fake SAM 3 reads PNG images only.' });
+        const files = found.masks.map(mask => { const file = randomUUID(); masks.set(file, mask.png); return { url: `${origin}/masks/${file}.png`, content_type: 'image/png', width: mask.width, height: mask.height }; });
+        jobs.set(id, { model, at: Date.now(), cancelled: false, result: { masks: files, ...(input.include_boxes ? { boxes: found.boxes } : {}), ...(input.include_scores ? { scores: found.scores } : {}), metadata: found.boxes.map((box, index) => ({ index, box, score: found.scores[index] })) } });
+        console.log(`${new Date().toISOString()} queued ${model} ${id} ${JSON.stringify({ ...input, image_url: input.image_url.slice(0, 30) + '…' })}: ${files.length} found`);
+        return send(response, 200, { request_id: id, status_url: `${url}/status`, response_url: url, cancel_url: `${url}/cancel` });
+      }
       jobs.set(id, { model, quad: retopo ? input.geometry_file_format === 'fbx' : input?.quad === true, at: Date.now(), cancelled: false });
       console.log(`${new Date().toISOString()} queued ${model} ${id} ${JSON.stringify(retopo ? { ...input, model_url: modelUrl } : input)}`);
       return send(response, 200, { request_id: id, status_url: `${url}/status`, response_url: url, cancel_url: `${url}/cancel` });
@@ -123,6 +135,7 @@ export function fakeFalHandler({ delay = 2000 } = {}) {
       return tick();
     }
     if (!complete) return send(response, 400, { detail: 'Still running.' });
+    if (job.result) return send(response, 200, job.result);
     if ([topazModel, seedvrModel].includes(job.model)) return send(response, 200, { image: { url: `${origin}/upscaled.png` } });
     if (videos.has(job.model)) return send(response, 200, { video: { url: `${origin}/video.mp4` } });
     const file = { url: `${origin}/cube.glb` };

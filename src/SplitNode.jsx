@@ -53,7 +53,9 @@ function CutPreview({ asset, aspect = 1, grid, assetUrl, light, create }) {
 // tooltips or panel numbers, and small pictures.
 export function SplitNode({ id, data, assetUrl, Icon }) {
   const canvas = useCanvas(), detail = useDetail(id);
-  const state = useCanvasValue(state => ({ images: state.splitInputs?.get(id) || noImages, split: state.splitting?.get(id) || idle, readOnly: state.readOnly, create: state.detail !== 'tiny' || !state.crowded }), shallowEqual);
+  const state = useCanvasValue(state => ({ images: state.splitInputs?.get(id) || noImages, split: state.splitting?.get(id) || idle, readOnly: state.readOnly, create: state.detail !== 'tiny' || !state.crowded, focus: state.focusId === id }), shallowEqual);
+  // A new node has no text to type into, so the focus request just ends (else the card would stay at full detail).
+  useEffect(() => { if (state.focus) canvas.clearFocus(); }, [state.focus]);
   const { rows, columns, trim } = splitGrid(data), light = detail !== 'full', busy = state.split.count !== undefined, disabled = state.readOnly || busy;
   const count = state.images.length * rows * columns, tooMany = state.images.length > maxSplitImages, set = change => canvas.setSplit(id, change);
   if (data.collapsed) return <NodeContextMenu id={id} type="text" actions={canvas}><article className="collapsed-node lod-node split-node-collapsed">
