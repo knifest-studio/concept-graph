@@ -136,3 +136,10 @@ test('split panels land right of the node in the sheet layout, one folded slides
   const besideFrame = frameBox(beside.groups[0], beside.nodes);
   assert.ok(besideFrame.x === 800 && besideFrame.y >= frames[1].y + frames[1].height, JSON.stringify(besideFrame));
 });
+
+test('a split that cannot reach the site says so instead of the browser’s own text', async () => {
+  const { splitError } = await import('../src/split-panels.mjs');
+  for (const message of ['Failed to fetch', 'Load failed', 'NetworkError when attempting to fetch resource.']) assert.equal(splitError(new TypeError(message)), 'Could not reach the site. Check the connection and try again.');
+  assert.equal(splitError(new Error('This image’s file is missing.')), 'This image’s file is missing.');
+  assert.equal(splitError(new TypeError('x is undefined')), 'x is undefined');
+});

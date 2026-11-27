@@ -42,6 +42,10 @@ export async function savePanels(image, rects, asset, upload, progress) {
   return saved;
 }
 
+// A request that never reached the site (offline, or the site down) fails with the browser's own English text, such as
+// "Failed to fetch" (Chrome) or "Load failed" (Safari); people see what happened instead.
+export const splitError = error => error instanceof TypeError && /fetch|load failed|network/i.test(error.message) ? 'Could not reach the site. Check the connection and try again.' : error.message;
+
 // One stored image, loaded, cut by `grid` and its panels uploaded; `progress` hears how many of them are stored.
 export async function cutStoredImage(asset, assetUrl, grid, upload, progress = () => {}) {
   const { image } = await loadResizeImage(asset, assetUrl);

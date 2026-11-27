@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { createPortal } from 'react-dom';
 import { loadResizeImage } from './image-resize.mjs';
 import { maxSplitSide, splitPresets, validSplit } from './storyboard-split.mjs';
-import { analysedPixels, panelRects, rememberedSplit, rememberSplit, savePanels } from './split-panels.mjs';
+import { analysedPixels, panelRects, rememberedSplit, rememberSplit, savePanels, splitError } from './split-panels.mjs';
 import { keepDialogFocus, restoreDialogFocus } from './dialog-focus.mjs';
 import { plural, t } from './i18n.mjs';
 import './storyboard-split.css';
@@ -18,7 +18,7 @@ export function StoryboardSplitDialog({ node, assetUrl, upload, onApply, onClose
   useEffect(() => {
     let active = true;
     loadResizeImage(node.data.asset, assetUrl).then(({ image }) => { if (active) { setImage(image); setPixels(analysedPixels(image)); } })
-      .catch(cause => { if (active) setError(cause.message); });
+      .catch(cause => { if (active) setError(splitError(cause)); });
     return () => { active = false; };
   }, []);
   useLayoutEffect(() => { if (image) dialog.current?.querySelector('[aria-pressed="true"], .split-presets button')?.focus(); }, [image]);
@@ -31,7 +31,7 @@ export function StoryboardSplitDialog({ node, assetUrl, upload, onApply, onClose
       const panels = await savePanels(image, rects, node.data.asset, upload, setSaved);
       rememberSplit({ rows: grid.rows, columns: grid.columns, trim });
       await onApply(panels, { rows: grid.rows, columns: grid.columns, trim }); onClose();
-    } catch (cause) { setError(cause.message); }
+    } catch (cause) { setError(splitError(cause)); }
     finally { busyRef.current = false; setBusy(false); }
   };
   const keyDown = event => {

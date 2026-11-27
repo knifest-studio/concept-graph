@@ -402,6 +402,7 @@ export default {
   'Connect 1–{count} images.': 'Під’єднайте 1–{count} зображень.',
   'Split into {count} image': ['Розрізати на {count} зображення', 'Розрізати на {count} зображення', 'Розрізати на {count} зображень', 'Розрізати на {count} зображення'],
   'Splitting… {done} of {count}': 'Ріжемо… {done} з {count}',
+  'Could not reach the site. Check the connection and try again.': 'Не вдалося зв’язатися із сайтом. Перевірте з’єднання й спробуйте ще раз.',
   'This node was deleted while its images were being split.': 'Цей вузол видалили, поки його зображення різалися.',
   'Press Split on the node to cut its images.': 'Натисніть «Розрізати» на вузлі, щоб розрізати його зображення.',
   'Resize': 'Змінити розмір',

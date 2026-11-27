@@ -52,7 +52,7 @@ import { StoryboardSplitDialog } from './StoryboardSplitDialog.jsx';
 import { panelLayout } from './storyboard-split.mjs';
 import { SplitNode } from './SplitNode.jsx';
 import { splitPlacement, splitSources } from './split-node.mjs';
-import { cutStoredImage, rememberedSplit, rememberSplit } from './split-panels.mjs';
+import { cutStoredImage, rememberedSplit, rememberSplit, splitError } from './split-panels.mjs';
 import { hasGenerationPrompt, imageAspect as pixelAspect, imageAssets, originalAsset, resizedImageData, restoreSizeData } from './image-edits.mjs';
 import { defaultResizeSide, loadResizeImage, resizeAllTargets, resizeTarget, saveResizedImage, shrinkUpload, sizeText } from './image-resize.mjs';
 import { FirstPromptHint, dismissFirstPromptHint, firstPromptHintDismissed, firstPromptStep } from './FirstPromptHint.jsx';
@@ -2783,7 +2783,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
       if (cloud) track('node_created', { nodeType: 'image', via: 'split', count: placed });
     } catch (error) {
       effects.failedStart();
-      if (alive.current) splitState(nodeId, { error: error.message });
+      if (alive.current) splitState(nodeId, { error: splitError(error) });
     } finally { splittingRef.current.delete(nodeId); }
   };
   const run = async (nodeId, resumeIntent = null, event, generator) => {
