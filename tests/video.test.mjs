@@ -46,6 +46,14 @@ test('endpoint matrix × roles: no input disappears and unsupported combinations
   assert.equal(resolve('minimax',['middle']).blocked,true);
 });
 
+test('a MiniMax middle frame with no reference sends the start frame as the reference fal requires', () => {
+  const payload = videoInput(resolve('minimax',['start','middle','end']), 'Explode', ['https://image.test/0','https://image.test/1','https://image.test/2']);
+  assert.equal(payload.image_url,'https://image.test/0'); assert.equal(payload.middle_image_url,'https://image.test/1'); assert.equal(payload.end_image_url,'https://image.test/2');
+  assert.deepEqual(payload.reference_image_urls,['https://image.test/0']);
+  // A start and end frame alone stay on image-to-video, which takes no references.
+  assert.equal('reference_image_urls' in videoInput(resolve('minimax',['start','end']), 'Explode', ['https://image.test/0','https://image.test/1']), false);
+});
+
 test('every endpoint sends its documented field names and types, never a guessed common image field', () => {
   for (const model of Object.keys(videoModels)) for (const roles of [[], ['start','end'], ['reference'], ...(model === 'minimax' || model === 'kling' ? [['start','middle','end','reference']] : [])]) {
     const r = resolve(model,roles), payload = videoInput(r, 'Animate #1 and #2', roles.map((_,i) => `https://image.test/${i}`));

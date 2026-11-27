@@ -164,6 +164,11 @@ export function videoInput(resolved, prompt, urls) {
   if (middles.length && model === 'minimax') { input.middle_image_url = middles[0]; input.middle_frame_time = a.duration / 2; }
   const refs = inputs.flatMap((image, index) => image.kind !== 'video' && image.role === 'reference' ? [urls[index]] : []);
   if (refs.length) input[model === 'minimax' ? 'reference_image_urls' : 'image_urls'] = refs;
+  // fal's MiniMax reference-to-video, which a middle frame switches to, refuses a request with no reference at all ("At
+  // least one reference image, video, or audio must be provided", live Nov 27 2026, though its page calls them optional):
+  // the start frame doubles as the reference. One image's 1,024 tokens still fit the 4,096 the price includes at 768p 16:9
+  // (https://fal.ai/models/minimax/h3-max/reference-to-video/llms.txt).
+  if (model === 'minimax' && mode === 'reference' && !refs.length && !resolved.videos.length && url('start')) input.reference_image_urls = [url('start')];
   if (resolved.videos.length) input[['minimax', 'omni'].includes(model) ? 'reference_video_urls' : 'video_urls'] = resolved.videos.map(video => urls[inputs.indexOf(video)]);
   return input;
 }
