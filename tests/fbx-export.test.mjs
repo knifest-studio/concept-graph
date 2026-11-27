@@ -4,7 +4,7 @@ import { Line, LoadingManager, Points, Texture } from 'three';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { createFbxSample, png } from '../scripts/fbx-sample.mjs';
 import { glbToFbx, sceneToFbx } from '../src/fbx-export.mjs';
-import { cubeGlb } from './fixtures/cube-glb.mjs';
+import { editCubeGlb as makeGlb } from './fixtures/cube-glb.mjs';
 
 const decoder = new TextDecoder();
 const binary = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -111,28 +111,6 @@ test('round trips positions, winding, normals, UVs, colors, groups and embedded 
   assert.equal(media[0].type, 'image/png');
   assert.deepEqual(Buffer.from(await media[0].arrayBuffer()), png);
 });
-
-function makeGlb(edit) {
-  const cube = cubeGlb(), view = binary(cube);
-  const jsonSize = view.getUint32(12, true);
-  const document = JSON.parse(decoder.decode(cube.subarray(20, 20 + jsonSize)));
-  const geometry = cube.subarray(28 + jsonSize);
-  const extra = edit(document, geometry);
-  const body = Buffer.concat([geometry, extra, Buffer.alloc((4 - extra.length % 4) % 4)]);
-  document.buffers[0].byteLength = body.length;
-  const json = JSON.stringify(document);
-  const jsonBuffer = Buffer.from(json.padEnd(Math.ceil(json.length / 4) * 4));
-  const output = Buffer.alloc(28 + jsonBuffer.length + body.length);
-  output.set(cube.subarray(0, 12));
-  output.writeUInt32LE(output.length, 8);
-  output.writeUInt32LE(jsonBuffer.length, 12);
-  output.write('JSON', 16);
-  output.set(jsonBuffer, 20);
-  output.writeUInt32LE(body.length, 20 + jsonBuffer.length);
-  output.write('BIN\0', 24 + jsonBuffer.length);
-  output.set(body, 28 + jsonBuffer.length);
-  return output;
-}
 
 function texturedGlb(bytes = png, mimeType = 'image/png', extension) {
   return makeGlb((document, geometry) => {

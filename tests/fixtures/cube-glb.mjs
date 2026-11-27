@@ -15,3 +15,18 @@ export function cubeGlb() {
   view.setUint32(20 + jsonLength, binary.byteLength, true); view.setUint32(24 + jsonLength, 0x004e4942, true); bytes.set(binary, 28 + jsonLength);
   return bytes;
 }
+
+export function editCubeGlb(edit) {
+  const cube = Buffer.from(cubeGlb()), jsonSize = cube.readUInt32LE(12);
+  const document = JSON.parse(cube.toString('utf8', 20, 20 + jsonSize));
+  const geometry = cube.subarray(28 + jsonSize), extra = edit(document, geometry) || new Uint8Array();
+  const body = Buffer.concat([geometry, extra, Buffer.alloc((4 - extra.length % 4) % 4)]);
+  document.buffers[0].byteLength = body.length;
+  const json = Buffer.from(JSON.stringify(document));
+  const jsonLength = Math.ceil(json.length / 4) * 4;
+  const output = Buffer.alloc(28 + jsonLength + body.length, 32);
+  output.set(cube.subarray(0, 12)); output.writeUInt32LE(output.length, 8);
+  output.writeUInt32LE(jsonLength, 12); output.write('JSON', 16); output.set(json, 20);
+  output.writeUInt32LE(body.length, 20 + jsonLength); output.write('BIN\0', 24 + jsonLength); output.set(body, 28 + jsonLength);
+  return output;
+}

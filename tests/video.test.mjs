@@ -196,7 +196,8 @@ test('cloud MCP Video schema is separate, stores roles and returns shared reques
   const tool=toolByName.get('add_video_node'),args={boardId:'11111111-1111-1111-1111-111111111111',prompt:'Animate #1',model:'omni',settings:{duration:20},imageInputs:[{nodeId:'i0',role:'start'},{nodeId:'i1',role:'end'}]};checkArgs(args,tool.inputSchema);
   const g=graph('minimax',['reference','reference']),ctx={graph:g,args,prepared:{fal:true},templates:[]};const result=runBoardTool(tool,ctx),node=result.graph.nodes.find(n=>n.id===result.result.nodeId);assert.equal(node.data.videoRoles.i1,'end');assert.equal(result.result.generation.applied.duration,10);assert.equal(result.result.generation.requested.duration,20);
   assert.throws(()=>runBoardTool(tool,{...ctx,prepared:{fal:false}}),/fal.ai key/);
-  assert.equal(toolByName.get('add_text_node').inputSchema.properties.videoModel,undefined);assert.equal(toolByName.get('update_node').inputSchema.properties.videoModel,undefined);
+  assert.equal(toolByName.get('add_text_node').inputSchema.properties.videoModel,undefined);
+  assert.deepEqual(toolByName.get('update_node').inputSchema.properties.videoModel.enum,Object.keys(videoModels));
   assert.throws(()=>checkArgs({...args,model:'wrong'},tool.inputSchema),/invalid/);
   assert.equal(videoRequest(result.graph,node.id).generation.endpoint,'google/gemini-omni-flash/v1.2/image-to-video');
 });

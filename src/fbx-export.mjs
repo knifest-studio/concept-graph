@@ -64,10 +64,10 @@ function encodeProperty(property) {
   return [prefix, data];
 }
 
-function binaryWriter() {
+function binaryWriter(limit) {
   let size = header.length + 4;
   const checkSize = length => {
-    if (length > maxBytes) throw new Error('The FBX would exceed 200 MB.');
+    if (length > limit) throw new Error(`The FBX would exceed ${limit / 1048576} MB.`);
   };
   function node(name, values = [], children = []) {
     const label = utf8.encode(name);
@@ -217,8 +217,8 @@ function geometryNodes(node, mesh, materialIndices, slotCount) {
 }
 
 /** Serialize static meshes with glTF UVs. Pass a Map from Texture to { bytes: Uint8Array, mimeType }. */
-export function sceneToFbx(scene, { name = 'Model', textures = new Map() } = {}) {
-  const { node, finish } = binaryWriter();
+export function sceneToFbx(scene, { name = 'Model', textures = new Map(), byteLimit = maxBytes } = {}) {
+  const { node, finish } = binaryWriter(byteLimit);
   const props = (...entries) => node('Properties70', [], entries.map(entry => node('P', entry)));
   const integer = (key, value) => [key, 'int', 'Integer', '', value];
   const number = (key, value) => [key, 'double', 'Number', '', double(value)];
@@ -283,7 +283,7 @@ export function sceneToFbx(scene, { name = 'Model', textures = new Map() } = {})
     materials.set(material, uid);
     for (const [key, property, slot] of textureSlots) {
       const texture = material[key];
-      const media = textures.get(texture);
+      const media = textures.get(texture) ?? textures.get(texture?.source);
       if (media?.bytes.byteLength) connect(embed(texture, media, slot), uid, property);
     }
     return uid;
@@ -336,12 +336,13 @@ export function sceneToFbx(scene, { name = 'Model', textures = new Map() } = {})
   ]);
 }
 
-async function imageBytes(parser, image) {
+export async function gltfImageBytes(image, bufferView) {
   const uri = image?.uri;
   const mimeType = image?.mimeType || /^data:([^;,]+)/i.exec(uri ?? '')?.[1];
   if (mimeType !== 'image/png' && mimeType !== 'image/jpeg') return;
   if (image.bufferView !== undefined) {
-    return { bytes: new Uint8Array(await parser.getDependency('bufferView', image.bufferView)), mimeType };
+    const view = await bufferView(image.bufferView);
+    return { bytes: view instanceof Uint8Array ? view : new Uint8Array(view), mimeType };
   }
   const base64 = /^data:[^,]+;base64,(.*)$/is.exec(uri ?? '')?.[1];
   if (base64) return { bytes: Uint8Array.from(atob(base64), char => char.charCodeAt(0)), mimeType };
@@ -406,7 +407,7 @@ export async function glbToFbx(glb, { name } = {}) {
             definition?.extensions?.EXT_texture_avif?.source ?? definition?.source;
           const imageKey = source ?? texture.source;
           if (!images.has(imageKey)) {
-            images.set(imageKey, imageBytes(parser, parser.json.images?.[source]).then(media => media ?? encodePng(texture.image)));
+            images.set(imageKey, gltfImageBytes(parser.json.images?.[source], index => parser.getDependency('bufferView', index)).then(media => media ?? encodePng(texture.image)));
           }
           pending.set(texture, images.get(imageKey).then(media => {
             if (media) textures.set(texture, media);

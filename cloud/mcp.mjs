@@ -3,7 +3,7 @@ import { videoStatus } from './video.mjs';
 // checked the agent's token before a request gets here; ctx.props is the person who connected the agent.
 import { getServerByName } from 'partyserver';
 import { mcpFileAge, mcpUploadAge, sessionIdentity, signMcpFile, signMcpUpload, validateName } from './auth.mjs';
-import { imageFormat, imageTypes, readBody } from './assets.mjs';
+import { assetTypes, fbxExportMaxMiB, imageFormat, imageTypes, readBody } from './assets.mjs';
 import { base64, nanoStatus, personalStatus } from './nano-banana.mjs';
 import { model3dStatus, storeModelGlb } from './model3d.mjs';
 import { gptImageStatus } from './gpt-image.mjs';
@@ -38,6 +38,19 @@ async function boardAccess(env, user, id, needs) {
   return board;
 }
 const brief = ({ covers, ...board }) => board;
+// Files are stored by unguessable ID and the site serves them to anyone signed in, but an agent only gets files its
+// person can reach: ones used on a board they can open (its nodes, posters, masks and custom-node references).
+const assetIdPattern = /[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\.(?:png|jpg|gif|webp|glb|fbx|mp4)/g;
+async function boardAssets(env, user, board) {
+  const room = await getServerByName(env.BoardRoom, board.id), used = new Set();
+  for (const [tool, args] of [['get_board', { boardId: board.id, runs: 0 }], ['list_templates', { boardId: board.id }]]) {
+    const answer = await room.mcp({ tool, args, user });
+    if (answer.error) fail(answer.error);
+    for (const asset of JSON.stringify(answer.value).match(assetIdPattern) || []) used.add(asset);
+  }
+  return used;
+}
+const notOnBoard = 'Not used on this board. Pass the board that shows this file.';
 // Instead of base64 in the call, the agent's own shell sends the file to a short-lived link (cloud/worker.mjs mcpUpload),
 // so the bytes never pass through its context. The answer it gets back is the asset ID to use next.
 const uploadMaxBytes = { image: 30 * 1024 * 1024, model: 80 * 1024 * 1024, video: 128 * 1024 * 1024 };
@@ -48,6 +61,27 @@ async function uploadLink(env, user, siteOrigin, kind, boardId, next) {
     answer: `JSON with the asset ID${kind === 'image' ? ' (its extension follows the file: png, jpg, webp or gif)' : ''}; the link stores one file`, next };
 }
 const boardName = value => { try { return validateName(value, 80); } catch (cause) { fail(cause.message); } };
+
+let convertingFbx = false;
+async function fbxDownload(files, asset, key, size) {
+  const cached = await files.head(key);
+  if (cached) return cached.size;
+  if (size > fbxExportMaxMiB * 1024 * 1024) fail(`FBX export supports GLBs up to ${fbxExportMaxMiB} MiB.`);
+  // The memory limit applies to the whole isolate, including concurrent MCP calls.
+  if (convertingFbx) fail('An FBX conversion is already running. Try again shortly.');
+  convertingFbx = true;
+  try {
+    const source = await files.get(`assets/${asset}`);
+    if (!source) fail('Not found.');
+    if (source.size > fbxExportMaxMiB * 1024 * 1024) fail(`FBX export supports GLBs up to ${fbxExportMaxMiB} MiB.`);
+    const { workerGlbToFbx } = await import('./fbx-conversion.mjs');
+    let fbx;
+    try { fbx = await workerGlbToFbx(await source.arrayBuffer(), asset.slice(0, -4)); }
+    catch (cause) { fail(cause.message); }
+    const stored = await files.put(key, fbx, { onlyIf: new Headers({ 'If-None-Match': '*' }), httpMetadata: { contentType: assetTypes.fbx } });
+    return stored?.size ?? (await files.head(key)).size;
+  } finally { convertingFbx = false; }
+}
 
 // Account tools: what the Worker answers without opening a board.
 const account = {
@@ -101,11 +135,23 @@ const account = {
   },
   // Download links: the agent saves files with its own shell instead of receiving their bytes.
   get_file_links: async (env, user, args, siteOrigin) => {
-    const expiresAt = new Date(Date.now() + mcpFileAge * 1000).toISOString();
-    return { expiresAt, files: await Promise.all(args.assets.map(async asset => {
+    const expiresAt = new Date(Date.now() + mcpFileAge * 1000).toISOString(), used = await boardAssets(env, user, await boardAccess(env, user, args.boardId, 'view'));
+    const link = async asset => {
+      if (!used.has(asset)) return { asset, error: notOnBoard };
       const object = await env.FILES.head(`assets/${asset}`);
-      return object ? { asset, url: `${siteOrigin}/api/mcp-files/${asset}?token=${await signMcpFile(asset, env.SESSION_SECRET)}`, bytes: object.size } : { asset, error: 'Not found.' };
-    })) };
+      if (!object) return { asset, error: 'Not found.' };
+      let file = asset, bytes = object.size;
+      if (args.format === 'fbx' && asset.endsWith('.glb')) {
+        file = `exports/${asset.slice(0, -4)}.fbx`;
+        try { bytes = await fbxDownload(env.FILES, asset, file, bytes); }
+        catch (cause) { if (cause.expected) return { asset, error: cause.message }; throw cause; }
+      }
+      return { asset, ...(file !== asset ? { format: 'fbx' } : {}), url: `${siteOrigin}/api/mcp-files/${file}?token=${await signMcpFile(file, env.SESSION_SECRET)}`, bytes };
+    };
+    if (!args.format) return { expiresAt, files: await Promise.all(args.assets.map(link)) };
+    const files = [];
+    for (const asset of args.assets) files.push(await link(asset));
+    return { expiresAt, files };
   },
   // As on the board, the shared preview stands in for the original when there is one.
   get_image: async (env, user, args) => {
@@ -122,6 +168,9 @@ const account = {
       assets = [asset];
     }
     if (!assets?.length) fail('Pass assets, or boardId and nodeId.');
+    const used = args.nodeId === undefined && await boardAssets(env, user, await boardAccess(env, user, args.boardId, 'view'));
+    const stray = used && assets.find(asset => !used.has(asset));
+    if (stray) fail(`${stray}: ${notOnBoard}`);
     for (const asset of assets) {
       const object = (!args.original && await env.FILES.get(`thumbs/${asset}`)) || await env.FILES.get(`assets/${asset}`);
       if (!object) { content.push({ type: 'text', text: `${asset}: not found.` }); continue; }

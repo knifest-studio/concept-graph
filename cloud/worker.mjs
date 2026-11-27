@@ -162,11 +162,11 @@ async function versionRoute(request, env, user, url, boardId, versionId) {
 
 // A file a signed link names, whole or by byte range (MP4 only): only a request that asks for a range gets one (206);
 // a plain fetch, as fal or curl makes, gets the whole file (200).
-async function signedAsset(request, env, asset) {
+async function signedAsset(request, env, asset, key = `assets/${asset}`) {
   const method = request.method;
   if (!['GET', 'HEAD'].includes(method)) return error('Method not allowed.', 405);
   const ranged = asset.endsWith('.mp4') && request.headers.has('Range');
-  const object = await env.FILES.get(`assets/${asset}`, ranged ? { range: request.headers } : undefined);
+  const object = method === 'HEAD' && key.startsWith('exports/') ? await env.FILES.head(key) : await env.FILES.get(key, ranged ? { range: request.headers } : undefined);
   if (!object) return error('Asset not found.', 404);
   const headers = { 'Content-Type': assetTypes[asset.split('.').pop()], 'Content-Length': String(object.size), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
   if (asset.endsWith('.fbx')) headers['Content-Disposition'] = `attachment; filename="${asset}"`;
@@ -264,9 +264,9 @@ async function route(request, env) {
     return signedAsset(request, env, asset);
   }
   if (path.startsWith('/api/mcp-files/')) {
-    const asset = path.slice('/api/mcp-files/'.length);
-    if (!assetPattern.test(asset) || !await verifyMcpFile(url.searchParams.get('token'), asset, env.SESSION_SECRET)) return error('Download link expired or invalid. Ask get_file_links for a new one.', 403);
-    return signedAsset(request, env, asset);
+    const file = path.slice('/api/mcp-files/'.length), derived = /^exports\/([\da-f-]{36}\.fbx)$/.exec(file);
+    if ((!derived && !assetPattern.test(file)) || !await verifyMcpFile(url.searchParams.get('token'), file, env.SESSION_SECRET)) return error('Download link expired or invalid. Ask get_file_links for a new one.', 403);
+    return derived ? signedAsset(request, env, derived[1], file) : signedAsset(request, env, file);
   }
   if (path.startsWith('/api/mcp-uploads/')) return mcpUpload(request, env, path.slice('/api/mcp-uploads/'.length), url.searchParams.get('token'));
   const protectedPath = path.startsWith('/api/') || path.startsWith('/assets/') || path.startsWith('/downloads/') || path.startsWith('/parties/');

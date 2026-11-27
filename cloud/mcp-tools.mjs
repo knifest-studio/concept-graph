@@ -1,11 +1,11 @@
-import { isVideo, videoTask, videoModels, videoRoles, clipRoles, videoAspects, videoResolutions, resolveVideo } from '../src/video-generation.mjs';
-import { meshInputModes, meshResolutions, meshTextures, meshViews, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, newModeler, resolveModel3d, rodinTiers, tripoVersions } from '../src/model3d-generation.mjs';
-import { nameImageConnections, videoSource } from '../graph.mjs';
+import { isVideo, videoTask, videoModels, videoRoles, clipRoles, videoAspects, videoResolutions, videoSpeeds, rolesForVideoInput, roleVideoInputs, resolveVideo } from '../src/video-generation.mjs';
+import { meshInputModes, meshResolutions, meshTextures, meshViews, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, modelerOf, modelSpecs, newModeler, resolveModel3d, rodinTiers, tripoVersions } from '../src/model3d-generation.mjs';
+import { connectedSources, nameImageConnections, videoConnectionInputs, videoSource } from '../graph.mjs';
 // What an agent connected over MCP may do. It acts as the person who connected it, with that person's role on each
 // board. Board tools run inside the board's room (BoardRoom.mcp), so every edit reaches the people on the board at once.
 import { alignNodes, captureSections, detachArrows, estimatedSize, moveCaptured, moveGroup, pruneGroups, sectionContents, wrapBounds } from '../src/canvas.mjs';
 import { arrowPalette, boardAuthor, canAttachArrow, canAttachStamp, drawingFromStroke, penPalette, penWidths, reconcileArrows, shapeDefault, shapeKinds, shapePalette, shiftArrow, stamps, stickyPalette, arrowPosition } from '../src/annotations.mjs';
-import { withSharedGeneration, aspectRatios, byConnection, captionHeight, describeTask, duplicateNodes, generationFields, generators, isGptImage, imageSize, imageSizes, mainImageFor, maxUpscaleImages, maxModel3dImages, model3dTask, modelers, maxVariants, nanoOnlyRatios, reconcileStampGraph, templatePalette, templateSnapshot, upscalers, upscaleTask, validateGraph, imageName, uniqueImageName, uniqueModelName } from '../graph.mjs';
+import { withModelGeneration, withSharedGeneration, aspectRatios, byConnection, captionHeight, describeTask, duplicateNodes, generationCapabilities, generationFields, generators, isGptImage, isModel3d, imageSize, imageSizes, mainImageFor, maxUpscaleImages, maxModel3dImages, model3dTask, modelers, maxVariants, nanoOnlyRatios, reconcileStampGraph, templatePalette, templateSnapshot, upscalers, upscaleTask, validateGraph, imageName, uniqueImageName, uniqueModelName } from '../graph.mjs';
 import { boardPages, defaultPages, maxPages, nextPageName, nodePage, pageContent, pageField, pageName, targetPage } from '../src/pages.mjs';
 import { maxSections, nextSectionName, sectionDefault, sectionMinimum, sectionPalette } from '../src/sections.mjs';
 import { maxLayer, nextLayer } from '../src/layers.mjs';
@@ -16,6 +16,7 @@ import { maxSplitSide, panelLayout } from '../src/storyboard-split.mjs';
 import { imageAspect } from '../src/image-edits.mjs';
 import { freeSpot as openSpot } from '../src/node-placement.mjs';
 import { discardPanels, splitStoredImage } from './split-image.mjs';
+import { fbxExportMaxMiB } from './assets.mjs';
 
 // Expected failures carry `expected`: the agent sees the message, and nothing is logged as a fault.
 export const fail = message => { throw Object.assign(new Error(message), { expected: true }); };
@@ -26,6 +27,7 @@ const boolean = description => ({ type: 'boolean', description });
 const array = (description, items, extra = {}) => ({ type: 'array', description, items, ...extra });
 const object = (properties, required = [], extra = {}) => ({ type: 'object', properties, required, additionalProperties: false, ...extra });
 const choice = (description, values) => text(description, { enum: values });
+const nullable = schema => ({ ...schema, type: [schema.type, 'null'], ...(schema.enum ? { enum: [...schema.enum, null] } : {}) });
 const uuid = '^[\\da-f]{8}-[\\da-f]{4}-[\\da-f]{4}-[\\da-f]{4}-[\\da-f]{12}$';
 
 const boardId = text('Board ID from list_boards', { pattern: uuid });
@@ -44,9 +46,8 @@ const hex = (description, palette) => text(`${description} as #rrggbb${palette ?
 const layer = number('Layer order on its page; higher draws in front', { minimum: -maxLayer, maximum: maxLayer });
 const generator = choice('Who makes the images: codex (the person\'s own Codex), nano-banana (the team\'s Gemini key), or gpt-image (the team\'s OpenAI key). Describe nodes use codex, nano-banana (Gemini), or gpt-image (GPT).', ['codex', generators.nanoBanana, generators.gptImage]);
 const variants = integer(`How many images one nano-banana or gpt-image run makes, 1–${maxVariants}; each uses one of the person's daily images, and a run that does not fit starts nothing`, { minimum: 1, maximum: maxVariants });
-// Generation settings of an image prompt; each is a field of its own, and its default value clears it. An agent sets one
-// value for every generator (graph.mjs withSharedGeneration); a generator that cannot use it ignores it.
 const generationArgs = {
+  settingsFor: choice('Apply these generation settings only to this image model. Omit to set shared values for all models', Object.keys(generationCapabilities)),
   aspectRatio: choice(`Image shape, width:height. nano-banana draws all of them; gpt-image and codex not ${nanoOnlyRatios.join(', ')}; codex takes it as a request in the prompt. default lets the generator choose (the edited image's shape, else square)`, ['default', ...aspectRatios]),
   imageSize: choice('Output size for nano-banana and gpt-image (codex picks its own, about 1.5 MP). nano-banana costs about $0.03 at 1K, $0.05 at 2K and $0.11 at 4K per image; gpt-image costs grow with size and quality, and its 4K is experimental. A 4K image still counts as one daily image. default is about 1K', ['default', ...imageSizes]),
   nanoThinking: choice('How long nano-banana thinks before drawing: minimal is fastest, high is most careful (a little more thinking cost); medium is the default', ['minimal', 'medium', 'high']),
@@ -55,11 +56,53 @@ const generationArgs = {
 };
 function setGeneration(data, args) {
   const given = Object.keys(generationFields).filter(key => args[key] !== undefined);
-  if (given.length && data.task !== undefined) fail(`${given[0]} applies to image prompts only.`);
-  // One value for every generator; a model's own choice of it made in the board's settings goes.
-  const next = withSharedGeneration(data, Object.fromEntries(given.map(key => [key, args[key]])));
+  const model = args.settingsFor, capabilities = generationCapabilities[model];
+  if ((model || given.length) && data.task !== undefined) fail(`${model ? 'settingsFor' : given[0]} applies to image prompts only.`);
+  if (!given.length) return;
+  if (model) for (const key of given) {
+    const values = capabilities[key];
+    if (!values.length || (generationFields[key].includes(args[key]) && !values.includes(args[key]))) fail(`${key}: ${args[key]} is not supported by ${model}.`);
+  }
+  const change = Object.fromEntries(given.map(key => [key, args[key]]));
+  const next = model ? withModelGeneration(data, model, change) : withSharedGeneration(data, change);
   for (const key of Object.keys(data)) if (!Object.hasOwn(next, key)) delete data[key];
   Object.assign(data, next);
+}
+const modelerArg = choice('3D generator', Object.values(modelers));
+const model3dSettings = {
+  version: choice('Tripo model version', Object.keys(tripoVersions)), texture: choice('Texture quality', meshTextures), pbr: boolean('Generate PBR materials'),
+  geometry: choice('Tripo H3.1 geometry quality', ['standard', 'detailed']), quad: boolean('Request quad topology'), faces: integer('Target faces, clamped by model and topology; null means automatic', { minimum: 1, maximum: 5000000 }),
+  count: integer('Models per image or combined set', { enum: model3dCounts }), inputs: choice('Separate models or combined views (Tripo H3.1, Smart Mesh, Hunyuan, Rodin)', meshInputModes),
+  resolution: integer('TRELLIS 2 resolution', { enum: meshResolutions }), tier: choice('Rodin quality tier', Object.keys(rodinTiers)),
+  views: object({}, [], { description: 'Set views by connected image ID. Null resets a view or the whole map. Unassigned views follow front, left, back, right in connection order.', maxProperties: maxModel3dImages, propertyNames: itemId, additionalProperties: nullable(choice('View of this image', meshViews)) }),
+};
+const model3dArgs = { modeler: modelerArg, settings: object(Object.fromEntries(Object.entries(model3dSettings).map(([key, schema]) => [key, nullable(schema)])), [], { description: '3D settings to change. A default value or null resets that setting.' }),
+  settingsHidden: boolean('Hide the 3D settings on the card') };
+const model3dSetup = async (args, env) => ({ fal: upscaleSettings(env).fal, tripo: !!env.TRIPO_API_KEY });
+function setModel3d(data, args, imageIds) {
+  if (args.modeler !== undefined) data.modeler = args.modeler;
+  if (args.settingsHidden === true) data.settingsHidden = true;
+  if (args.settingsHidden === false) delete data.settingsHidden;
+  const modeler = modelerOf({ data });
+  for (const [key, value] of Object.entries(args.settings || {})) {
+    if (key === 'views') {
+      const changes = Object.entries(value || {});
+      if (changes.some(([id]) => !imageIds.includes(id))) fail('3D view IDs must be connected image nodes.');
+      const views = value === null ? {} : Object.fromEntries(Object.entries({ ...data.meshViews, ...value }).filter(([, view]) => view !== null));
+      if (Object.keys(views).length) data.meshViews = views; else delete data.meshViews;
+      continue;
+    }
+    const property = `mesh${key[0].toUpperCase()}${key.slice(1)}`;
+    const defaultValue = key === 'version' ? model3dVersions(modeler)[0] : key === 'pbr' ? !modelSpecs[modeler]?.pbrOff : model3dDefaults[property];
+    if (value === null || value === defaultValue) delete data[property]; else data[property] = value;
+  }
+  return data;
+}
+const videoModel = choice('Video model', Object.keys(videoModels));
+const videoSettings = object({ duration: integer('Requested seconds (kept when clamped)', { minimum: 1, maximum: 120 }), resolution: choice('Requested resolution', videoResolutions),
+  aspectRatio: choice('Requested shape; auto (default) follows the inputs', ['auto', ...videoAspects]), audio: boolean('Generate audio where supported; otherwise the soundtrack is unchanged') });
+function setVideoSettings(data, settings = {}) {
+  for (const [from, to] of [['duration', 'duration'], ['resolution', 'videoResolution'], ['aspectRatio', 'videoAspectRatio'], ['audio', 'videoAudio']]) if (settings[from] !== undefined) data[to] = settings[from];
 }
 const end = object({ x: number('Canvas x of a free end'), y: number('Canvas y of a free end'), nodeId: text('Node this end holds on to: a prompt, image, sticky or shape', { minLength: 1, maxLength: 120 }) }, [], { description: 'An arrow end: a node to hold on to, or a point' });
 const templateFields = { name: text('Custom node name', { minLength: 1, maxLength: 80 }), instructions: text('Instructions added to every prompt made from it', { maxLength: 100000 }),
@@ -82,6 +125,10 @@ function define(name, description, properties, required, { access = 'edit', acco
 export const toolByName = new Map();
 
 export function checkArgs(value, schema, label = 'arguments') {
+  if (Array.isArray(schema.type)) {
+    if (value === null) return;
+    schema = { ...schema, type: schema.type[0] };
+  }
   if (schema.type === 'object') {
     if (!value || typeof value !== 'object' || Array.isArray(value)) fail(`${label} must be an object.`);
     for (const key of schema.required || []) if (!(key in value)) fail(`${label}.${key} is required.`);
@@ -166,8 +213,9 @@ const linkAdvice = 'Leave out data to get a one-time upload link instead: send t
 define('upload_image', `Upload a PNG, JPEG, WebP or GIF and get its asset ID for add_image_node, a custom node or a model poster. ${linkAdvice} Through the link an image can be 30 MB, as base64 20 MB.`, { data: text('The image file, base64-encoded. Leave out to get an upload link', { minLength: 8, maxLength: 28 * 1024 * 1024 }) }, [], { account: true });
 define('upload_model', `Upload a GLB for a cloud board you can edit and get its asset ID for add_model_node. No generator access or cost. ${linkAdvice} Through the link a model can be 80 MB, as base64 20 MB.`, { boardId, data: text('GLB file, base64-encoded. Leave out to get an upload link', { minLength: 8, maxLength: 28 * 1024 * 1024 }) }, ['boardId'], { account: true });
 define('upload_video', 'Get a one-time link to upload an MP4 (at most 128 MB) for a cloud board you can edit: send the file from your shell with the curl command it gives (the link lasts 15 minutes), then place the asset ID from its answer with add_video_clip. No generator access or cost.', { boardId }, ['boardId'], { account: true });
-define('get_file_links', 'Get download links, valid for an hour, for images, GLB or FBX models, and MP4 videos by asset ID, so your shell can save the files (e.g. curl -o) without their bytes passing through your context. To look at an image yourself, use get_image.', { assets: array('Asset IDs from get_board, get_run or an upload', fileAssetId, { minItems: 1, maxItems: 20, uniqueItems: true }) }, ['assets'], { access: 'view', account: true, writes: false });
-define('get_image', 'Look at images: returns each as image content. Uses the board preview (at most 1024 px) when one exists; pass original for full size.', { boardId, nodeId: itemId, assets: array('Image asset IDs from image nodes or poster IDs from model nodes', assetId, { minItems: 1, maxItems: 6, uniqueItems: true }), original: boolean('Return the original files instead of previews') }, [], { access: 'view', account: true });
+define('get_file_links', `Get hour-long download links for files used on a board you can open: images, GLB or FBX models, and MP4 videos by asset ID. Your shell can save the files without passing bytes through your context. format: fbx exports GLBs up to ${fbxExportMaxMiB} MiB, subject to a geometry limit, and caches the result. Draco, meshopt and KTX2 without an embedded PNG/JPEG fallback are unsupported. Stored FBX, images and videos download as usual. To look at an image, use get_image.`,
+  { boardId, assets: array('Asset IDs used on that board (from get_board, get_run or list_templates)', fileAssetId, { minItems: 1, maxItems: 20, uniqueItems: true }), format: choice('Convert stored GLB models to FBX', ['fbx']) }, ['boardId', 'assets'], { access: 'view', account: true, writes: false });
+define('get_image', 'Look at images on a board you can open: returns each as image content. Pass boardId with nodeId, or with asset IDs used on that board (image nodes, model or video posters, custom-node references). Uses the board preview (at most 1024 px) when one exists; pass original for full size.', { boardId, nodeId: itemId, assets: array('Image asset IDs from image nodes or poster IDs from model nodes', assetId, { minItems: 1, maxItems: 6, uniqueItems: true }), original: boolean('Return the original files instead of previews') }, ['boardId'], { access: 'view', account: true });
 
 define('get_board', 'Read a board as it is now: pages, nodes (each with its page and estimated size on the canvas), connections, groups, sections, custom nodes and recent generations, plus the revision apply_graph needs. Prompts are text nodes; their generation settings may be per generator (nanoImageSize, gptAspectRatio and the like) over the shared aspectRatio, imageSize and background. Images are image nodes whose asset get_image shows. Video nodes have an MP4 asset, optional poster, duration and optional width/height/fps. Uploaded videos have uploaded:true and fileName; generated videos have videoModel, videoResolution, endpoint and approximate usd. Connect either to a Video prompt; #n numbers images and videos together. A 3D prompt has a modeler (hunyuan/trellis/rodin/tripo/tripoSmart) and any requested mesh settings and views. Models have a GLB or FBX asset, name, optional poster, modeler, applied meshSettings, uploaded (boolean), fileName (original upload name), source {nodeId, name}, bytes (file size), usd (per-model charged estimate), createdAt and author. Older models may lack these facts; recent runs can supply generator and timing. get_image with boardId and nodeId shows their poster. A section holds whatever lies inside it and stores no member list.',
   { pageId: text('Only this page', { minLength: 1, maxLength: 120 }), runs: integer('How many recent generations to include (default 20)', { minimum: 0, maximum: 500 }) }, [], { access: 'view', run: ctx => {
@@ -200,42 +248,30 @@ define('add_upscale_node', 'Add an upscale node fed by images on the board, then
     return added;
   } });
 define('add_video_node', 'Add one Video generator with a model picker (minimax, omni, kling, seedance). Costs are approximate per second; use start_run to spend the team fal key. Each run counts as one daily image and toward the shared budget. Input roles are stored by source node ID; videos default to Reference, with Seedance-only Edit/Extend. Images: the first defaults to Start, the second to End, later inputs to Reference. Incompatible roles block Run; settings are kept and visibly clamped. Alt-drag duplicates for model comparison.',
-  { prompt: text('Video prompt; use #1, #2 for connected input numbers', { minLength: 1, maxLength: 100000 }), model: choice('Video model', Object.keys(videoModels)),
-    settings: object({ duration: integer('Requested seconds (kept when clamped)', { minimum: 1, maximum: 120 }), resolution: choice('Requested resolution', videoResolutions), aspectRatio: choice('Requested shape; auto (default) follows the inputs', ['auto', ...videoAspects]), audio: boolean('Generate audio where supported; otherwise the soundtrack is unchanged') }),
+  { prompt: text('Video prompt; use #1, #2 for connected input numbers', { minLength: 1, maxLength: 100000 }), model: videoModel, settings: videoSettings,
     imageInputs: array('Image nodes with persistent roles, in connection order', object({ nodeId: itemId, role: choice('Image role', videoRoles) }, ['nodeId']), { maxItems: 30 }), videoInputs: array('Video nodes (uploaded or generated), connected after the images', object({ nodeId: itemId, role: choice('Video role; Edit/Extend are Seedance only', clipRoles) }, ['nodeId']), { maxItems: 10 }), position: at, pageId }, ['prompt'], { prepare: async (args, env) => ({ fal: upscaleSettings(env).fal }), run: ctx => {
       const { args, graph } = ctx, inputs = [...(args.imageInputs || []), ...(args.videoInputs || [])], ids = inputs.map(input => input.nodeId), found = ensure(graph.nodes, ids, 'Node');
       if (!ctx.prepared.fal) fail('Video generation isn’t set up on this site. Ask the site owner to add a fal.ai key.');
       if (new Set(ids).size !== ids.length || (args.imageInputs || []).some(input => found.get(input.nodeId).type !== 'image') || (args.videoInputs || []).some(input => found.get(input.nodeId).type !== 'video')) fail('Video inputs must be distinct nodes of the declared kind.');
-      const settings = args.settings || {}, data = { text: args.prompt, task: videoTask, videoModel: args.model || 'minimax', videoRoles: Object.fromEntries(inputs.map((input, index) => [input.nodeId, input.role || (found.get(input.nodeId).type === 'video' ? 'reference' : index === 0 ? 'start' : index === 1 ? 'end' : 'reference')])) };
-      for (const [from, to] of [['duration', 'duration'], ['resolution', 'videoResolution'], ['aspectRatio', 'videoAspectRatio'], ['audio', 'videoAudio']]) if (settings[from] !== undefined) data[to] = settings[from];
+      const data = { text: args.prompt, task: videoTask, videoModel: args.model || 'minimax', videoRoles: Object.fromEntries(inputs.map((input, index) => [input.nodeId, input.role || (found.get(input.nodeId).type === 'video' ? 'reference' : index === 0 ? 'start' : index === 1 ? 'end' : 'reference')])) };
+      setVideoSettings(data, args.settings);
       const added = addNode(ctx, 'text', data, targetPage(graph, args.pageId, ids), args.position, { author: false });
       for (const source of ids) graph.edges.push({ id: id(), source, target: added.nodeId });
-      return { ...added, generation: resolveVideo({ data }, inputs.map((input, index) => ({ ...videoSource(found.get(input.nodeId)), number: index + 1 }))) };
+      return { ...added, generation: resolveVideo({ data }, roleVideoInputs({ data }, inputs.map((input, index) => ({ ...videoSource(found.get(input.nodeId)), number: index + 1 })))) };
     } });
-define('add_model3d_node', 'Add a 3D generator fed by 1–4 image nodes on one page. Generate separately per image or combine 2–4 views with Tripo H3.1, Smart Mesh P2/P1, Hunyuan or Rodin. count repeats each call 1, 2 or 4 times. Run with start_run on shared daily and monthly limits. Only Smart Mesh multiview uses the site’s Tripo API key. Its prices are estimates until actual credits are reported. A quad model can download as FBX. Per model, Tripo H3.1 (default) costs $0.20 without texture, $0.30 standard, $0.40 HD, plus $0.20 detailed geometry and $0.05 quads. Tripo Smart Mesh P2 costs $1.00/$1.10/$1.20/$1.30 for none/standard/HD/8K, with quads included. P1 costs $0.40 without texture or $0.50 with. Hunyuan costs $0.375, plus $0.15 each for PBR, extra views and a custom face count (40,000–1,500,000); no texture is allowed. TRELLIS costs $0.25/$0.30/$0.35 at resolution 512/1024/1536, and faces there means vertices (5,000–2,000,000). Rodin costs $0.40 with tier, PBR or shaded or no texture, and fixed quad or triangle counts.',
-  { imageIds: array('Connected image nodes in order', itemId, { minItems: 1, maxItems: maxModel3dImages, uniqueItems: true }), modeler: choice('3D generator', Object.values(modelers)),
-    settings: object({ version: choice('Tripo model version', Object.keys(tripoVersions)), texture: choice('Texture quality', meshTextures), pbr: boolean('Generate PBR materials'),
-      geometry: choice('Tripo H3.1 geometry quality', ['standard', 'detailed']), quad: boolean('Request quad topology'), faces: integer('Target faces, clamped by model and topology', { minimum: 1, maximum: 5000000 }),
-      count: integer('Models per image or combined set', { enum: model3dCounts }), inputs: choice('Separate models or combined views (Tripo H3.1, Smart Mesh, Hunyuan, Rodin)', meshInputModes),
-      resolution: integer('TRELLIS 2 resolution', { enum: meshResolutions }), tier: choice('Rodin quality tier', Object.keys(rodinTiers)),
-      views: object({}, [], { description: 'View for each connected image ID. Unspecified views follow front, left, back, right in connection order.', maxProperties: maxModel3dImages, propertyNames: itemId, additionalProperties: choice('View of this image', meshViews) }) }),
-    position: at }, ['imageIds'], { prepare: async (args, env) => ({ fal: upscaleSettings(env).fal, tripo: !!env.TRIPO_API_KEY }), run: ctx => {
-    const { args, graph } = ctx, found = ensure(graph.nodes, args.imageIds, 'Node');
-    if (args.imageIds.some(nodeId => found.get(nodeId).type !== 'image')) fail('Connect image nodes to turn into 3D.');
-    const page = targetPage(graph, undefined, args.imageIds), source = found.get(args.imageIds[0]);
-    const modeler = args.modeler || newModeler, data = { text: '', task: model3dTask, modeler };
-    for (const [key, value] of Object.entries(args.settings || {})) {
-      const property = `mesh${key[0].toUpperCase()}${key.slice(1)}`;
-      const defaultValue = key === 'version' ? model3dVersions(modeler)[0] : model3dDefaults[property];
-      if (key === 'views' && Object.keys(value).some(nodeId => !args.imageIds.includes(nodeId))) fail('3D view IDs must be connected image nodes.');
-      if (value !== defaultValue) data[property] = value;
-    }
-    const tripoApi = !!ctx.prepared.tripo, resolved = resolveModel3d({ data }, args.imageIds.map(nodeId => ({ nodeId })), { tripoApi });
+define('add_model3d_node', 'Add a 3D generator with up to 4 image nodes on one page. Leave out imageIds to connect images later. Generate separately per image or combine 2–4 views with Tripo H3.1, Smart Mesh P2/P1, Hunyuan or Rodin. count repeats each call 1, 2 or 4 times. Run with start_run on shared daily and monthly limits. Only Smart Mesh multiview uses the site’s Tripo API key. Its prices are estimates until actual credits are reported. A quad model can download as FBX. Per model, Tripo H3.1 (default) costs $0.20 without texture, $0.30 standard, $0.40 HD, plus $0.20 detailed geometry and $0.05 quads. Tripo Smart Mesh P2 costs $1.00/$1.10/$1.20/$1.30 for none/standard/HD/8K, with quads included. P1 costs $0.40 without texture or $0.50 with. Hunyuan costs $0.375, plus $0.15 each for PBR, extra views and a custom face count (40,000–1,500,000); no texture is allowed. TRELLIS costs $0.25/$0.30/$0.35 at resolution 512/1024/1536, and faces there means vertices (5,000–2,000,000). Rodin costs $0.40 with tier, PBR or shaded or no texture, and fixed quad or triangle counts.',
+  { imageIds: array('Connected image nodes in order', itemId, { maxItems: maxModel3dImages, uniqueItems: true }), ...model3dArgs,
+    position: at, pageId }, [], { prepare: model3dSetup, run: ctx => {
+    const { args, graph } = ctx, imageIds = args.imageIds || [], found = ensure(graph.nodes, imageIds, 'Node');
+    if (imageIds.some(nodeId => found.get(nodeId).type !== 'image')) fail('Connect image nodes to turn into 3D.');
+    const page = targetPage(graph, args.pageId, imageIds), source = found.get(imageIds[0]);
+    const data = setModel3d({ text: '', task: model3dTask, modeler: newModeler }, args, imageIds);
+    const tripoApi = !!ctx.prepared.tripo, resolved = resolveModel3d({ data }, imageIds.map(nodeId => ({ nodeId })), { tripoApi });
     if (resolved.provider === 'tripo' && !tripoApi) fail(model3dReasons.viewsTripoKey);
     if (resolved.provider === 'fal' && !ctx.prepared.fal) fail('3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.');
-    const added = addNode(ctx, 'text', data, page, args.position || { x: Math.round(source.position.x + sizeOf(source).width + 90), y: Math.round(source.position.y) }, { author: false });
-    for (const nodeId of args.imageIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
-    return added;
+    const added = addNode(ctx, 'text', data, page, args.position || (source && { x: Math.round(source.position.x + sizeOf(source).width + 90), y: Math.round(source.position.y) }), { author: false });
+    for (const nodeId of imageIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
+    return { ...added, generation: resolved };
   } });
 define('add_model_node', 'Place an uploaded GLB on a cloud board. No generator access or cost. Optional poster must be an image asset from upload_image.',
   { asset: modelAssetId, poster: assetId, name: text('Visible model name; made unique', { minLength: 1, maxLength: 120 }), fileName: text('Original GLB file name', { minLength: 1, maxLength: 1000 }), position: at, pageId }, ['asset'], {
@@ -319,13 +355,18 @@ define('add_drawing', 'Draw a freehand line through points on the canvas.', { po
   return addNode(ctx, 'drawing', drawing.data, targetPage(ctx.graph, args.pageId), drawing.position, { author: false });
 } });
 
-define('update_node', 'Change a node: move it, restack it, fold it, or edit what its type has (prompt text, generator, variants and generation settings; image caption and label; sticky, shape and arrow text, colour and style; stamp kind).',
+define('update_node', 'Edit, move, restack or fold a node. For 3D and video prompts, generation shows the resolved run, including prices and issues.',
   { nodeId: itemId, pageId, position, z: layer, collapsed: boolean('Folded'), text: text('Prompt, sticky or shape text', { maxLength: 100000 }), generator, variants, ...generationArgs, describe: boolean('Prompt describes its images instead of making new ones'),
+    ...model3dArgs, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
+    playbackRate: number('On-board video speed; 1 clears the override', { enum: videoSpeeds }),
     caption: text('Image caption; empty clears it', { maxLength: 120 }), label: text('Image label', { maxLength: 100000 }), color: hex('Sticky, shape, arrow or drawing colour'), shape: choice('Shape', shapeKinds),
-    width: number('Shape width', { minimum: 20, maximum: 4000 }), height: number('Shape height', { minimum: 20, maximum: 4000 }), dashed: boolean('Dashed arrow'), startArrow: boolean('Arrowhead at the start'), endArrow: boolean('Arrowhead at the end'), kind: choice('Stamp', Object.keys(stamps)) }, ['nodeId'], { run: ctx => {
+    width: number('Shape width', { minimum: 20, maximum: 4000 }), height: number('Shape height', { minimum: 20, maximum: 4000 }), dashed: boolean('Dashed arrow'), startArrow: boolean('Arrowhead at the start'), endArrow: boolean('Arrowhead at the end'), kind: choice('Stamp', Object.keys(stamps)) }, ['nodeId'], { prepare: model3dSetup, run: ctx => {
     const { args, graph } = ctx, item = node(ctx, args.nodeId), data = item.data, type = item.type;
     targetPage(graph, args.pageId, [item.id]);
     const only = (key, types) => { if (args[key] !== undefined && !types.includes(type)) fail(`${key} does not apply to a ${type} node.`); return args[key] !== undefined; };
+    const mesh = isModel3d(item), video = isVideo(item);
+    if (!mesh && Object.keys(model3dArgs).some(key => args[key] !== undefined)) fail('modeler, settings and settingsHidden apply to 3D generator nodes only.');
+    if (!video && ['videoModel', 'videoSettings', 'videoRoles'].some(key => args[key] !== undefined)) fail('videoModel, videoSettings and videoRoles apply to video generator nodes only.');
     if (args.position) {
       if (type === 'arrow') item.data = shiftArrow(data, args.position.x - item.position.x, args.position.y - item.position.y);
       item.position = args.position;
@@ -335,7 +376,10 @@ define('update_node', 'Change a node: move it, restack it, fold it, or edit what
     if (only('text', ['text', 'sticky', 'shape'])) { if (type === 'shape' && !args.text) delete item.data.text; else item.data.text = args.text; }
     if (only('generator', ['text'])) setGenerator(item.data, args.generator);
     if (only('variants', ['text'])) setVariants(item.data, args.variants);
-    if (only('describe', ['text'])) { if (args.describe) item.data.task = describeTask; else delete item.data.task; }
+    if (only('describe', ['text'])) {
+      if (data.task !== undefined && data.task !== describeTask) fail('describe applies to image and describe prompts only.');
+      if (args.describe) item.data.task = describeTask; else delete item.data.task;
+    }
     for (const key of Object.keys(generationArgs)) only(key, ['text']);
     setGeneration(item.data, args);
     if (args.generator !== undefined) { const main = mainImageFor(graph.nodes, graph.edges, item); if (main) item.data.mainImage = main; }
@@ -348,6 +392,26 @@ define('update_node', 'Change a node: move it, restack it, fold it, or edit what
     for (const key of ['dashed', 'startArrow']) if (only(key, ['arrow'])) { if (args[key]) item.data[key] = true; else delete item.data[key]; }
     if (only('endArrow', ['arrow'])) { if (args.endArrow) delete item.data.endArrow; else item.data.endArrow = false; }
     if (only('kind', ['stamp'])) item.data.kind = args.kind;
+    if (only('playbackRate', ['video'])) { if (args.playbackRate === 1) delete data.playbackRate; else data.playbackRate = args.playbackRate; }
+    if (mesh) {
+      const images = new Set(graph.nodes.filter(node => node.type === 'image').map(node => node.id));
+      const sources = connectedSources(graph.edges, item.id).filter(id => images.has(id));
+      setModel3d(data, args, sources);
+      return { nodeId: item.id, generation: resolveModel3d(item, sources.map(nodeId => ({ nodeId })), { tripoApi: !!ctx.prepared?.tripo }) };
+    }
+    if (video) {
+      const inputs = videoConnectionInputs(graph.nodes, graph.edges, item.id);
+      if (args.videoModel !== undefined) data.videoModel = args.videoModel;
+      setVideoSettings(data, args.videoSettings);
+      if (args.videoRoles) {
+        for (const [id, role] of Object.entries(args.videoRoles)) {
+          const input = inputs.find(input => input.nodeId === id);
+          if (!input || !rolesForVideoInput(input).includes(role)) fail('Video roles must match the kind of each connected input.');
+        }
+        data.videoRoles = { ...data.videoRoles, ...args.videoRoles };
+      }
+      return { nodeId: item.id, generation: resolveVideo(item, roleVideoInputs(item, inputs)) };
+    }
     return { nodeId: item.id };
   } });
 define('delete_nodes', 'Delete nodes with their connections and attached stamps. Images stay in storage and generation history.', { nodeIds: ids('Node IDs'), pageId }, ['nodeIds'], { destructive: true, run: ctx => {

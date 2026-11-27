@@ -1,4 +1,5 @@
 export const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
+export const fbxExportMaxMiB = 20;
 export const assetPattern = /^[\da-f-]{36}\.(png|jpg|gif|webp|glb|fbx|mp4)$/;
 export const assetTypes = { mp4: 'video/mp4', glb: 'model/gltf-binary', fbx: 'application/octet-stream', png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
 export const imageTypes = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };

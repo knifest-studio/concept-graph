@@ -5,11 +5,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { deflateSync } from 'node:zlib';
 import { pngPixels } from '../cloud/png-frame.mjs';
-import { imageSize } from '../graph.mjs';
+import { generationFor, imageSize } from '../graph.mjs';
 import { signSession } from '../cloud/auth.mjs';
 import { signInReturn } from '../src/cloud-boards.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
 import { checkArgs, listedTools, revisionOf, runBoardTool, toolByName } from '../cloud/mcp-tools.mjs';
+import { editCubeGlb } from './fixtures/cube-glb.mjs';
+import { png as embeddedPng } from '../scripts/fbx-sample.mjs';
 
 test('connect_nodes can promote an existing image to main without duplicating edges and exposes it in get_board', () => {
   const image = id => ({ id, type: 'image', position: { x: 0, y: 0 }, data: { asset: '12345678-1234-1234-1234-123456789abc.png' } });
@@ -128,7 +130,11 @@ function setup(t, settings = {}) {
     Directory: { idFromName: name => name, get: () => directory },
     BoardRoom: { idFromName: name => name, get: name => rooms.get(name) || room(name) },
     FILES: {
-      async put(key, bytes, metadata) { files.set(key, { bytes: new Uint8Array(bytes), size: bytes.byteLength, ...metadata }); },
+      async put(key, bytes, metadata) {
+        if (metadata?.onlyIf?.get('If-None-Match') === '*' && files.has(key)) return null;
+        const file = { bytes: new Uint8Array(bytes), size: bytes.byteLength, ...metadata };
+        files.set(key, file); return file;
+      },
       // A range given as { offset, length } reads only those bytes, as R2 does.
       async get(key, options) {
         const file = files.get(key), range = Number.isFinite(options?.range?.offset) ? options.range : null;
@@ -345,7 +351,11 @@ runtimeTest('an agent sees and edits a board live, within the person’s role', 
   Object.assign(env, { GEMINI_API_KEY: 'test-key', NANO_BANANA_ALLOWED: '@elsewhere.example' });
   assert.match((await lead.tool('start_run', { boardId, nodeId: prompt.nodeId })).error, /not available for your account/);
 
-  const images = await lead.tool('get_image', { assets: [asset] });
+  const images = await lead.tool('get_image', { boardId, assets: [asset] });
+  // A file the person's boards don't use is refused, even with its ID.
+  const elsewhere = (await lead.tool('upload_image', { data: Buffer.from(png(10, 10)).toString('base64') })).asset;
+  assert.match((await lead.tool('get_image', { boardId, assets: [elsewhere] })).error, /Not used on this board/);
+  assert.match((await lead.tool('get_image', { assets: [asset] })).error, /boardId/);
   assert.equal(images[1].type, 'image'); assert.equal(images[1].mimeType, 'image/png');
 
   // A viewer reads but cannot change; someone without access sees nothing.
@@ -445,6 +455,9 @@ runtimeTest('cloud MCP creates configured 3D generators and returns a poster and
   const args = { boardId, imageIds: [image.nodeId, back.nodeId], modeler: 'tripoSmart', settings: { inputs: 'views', views: { [image.nodeId]: 'front', [back.nodeId]: 'back' }, quad: true, texture: 'none' } };
   assert.equal((await lead.tool('whoami')).model3d.tripo, true);
   const added = await lead.tool('add_model3d_node', args); assert.ok(added.nodeId);
+  assert.equal(added.generation.endpoint, 'tripo/P2-20260801/multiview-to-model');
+  assert.equal(added.generation.usd, added.generation.callUsd);
+  assert.equal(added.generation.calls.length, 1);
   delete env.TRIPO_API_KEY;
   assert.equal((await lead.tool('whoami')).model3d.tripo, false);
   assert.match((await lead.tool('add_model3d_node', args)).error, /no Tripo API key/);
@@ -457,13 +470,144 @@ runtimeTest('cloud MCP creates configured 3D generators and returns a poster and
   const prompt = view.nodes.find(n => n.id === added.nodeId).data;
   assert.equal(prompt.modeler, 'tripoSmart'); assert.equal(prompt.meshQuad, true); assert.equal(prompt.meshTexture, 'none');
   assert.equal(prompt.meshInputs, 'views'); assert.deepEqual(prompt.meshViews, args.settings.views);
-  const links = await lead.tool('get_file_links', { assets: [asset] });
+  const links = await lead.tool('get_file_links', { boardId, assets: [asset] });
   assert.equal(links.files[0].bytes, body.length);
   const url = new URL(links.files[0].url), download = await request(url.pathname + url.search);
   assert.equal(download.status, 200); assert.deepEqual(Buffer.from(await download.arrayBuffer()), body);
   const imageContent = await lead.tool('get_image', { boardId, nodeId: modelId }); assert.equal(imageContent[1].type, 'image'); assert.equal(imageContent[1].mimeType, 'image/png'); assert.equal(imageContent[1].data, Buffer.from(png(400, 200)).toString('base64'));
   const outsider = await connect(request, 'outsider@example.com', 'Outsider'); assert.match((await outsider.tool('get_image', { boardId, nodeId: modelId })).error, /access/);
   assert.match((await lead.tool('get_image', { boardId, nodeId: added.nodeId })).error, /no image or model poster/);
+});
+
+runtimeTest('update_node edits a 3D generator and previews clamps and blocked runs', async t => {
+  const { request } = setup(t, { FAL_KEY: 'test-fal' }), lead = await connect(request, 'lead@studio.example');
+  const { board: { id: boardId } } = await lead.tool('create_board', { name: '3D edits' });
+  const { asset } = await lead.tool('upload_image', { data: Buffer.from(png()).toString('base64') });
+  const { nodeId: first } = await lead.tool('add_image_node', { boardId, asset });
+  const { nodeId: second } = await lead.tool('add_image_node', { boardId, asset });
+  const empty = await lead.tool('add_model3d_node', { boardId });
+  assert.equal(empty.generation.blocked, true); assert.match(empty.generation.issues[0].reason, /Connect an image/);
+  const { nodeId } = await lead.tool('add_model3d_node', { boardId, imageIds: [first, second] });
+  const update = args => lead.tool('update_node', { boardId, nodeId, ...args });
+  const read = async () => (await lead.tool('get_board', { boardId })).nodes.find(node => node.id === nodeId).data;
+  const smart = await update({ modeler: 'tripoSmart', settingsHidden: true, settings: { version: 'p1', texture: 'extreme', faces: 1, count: 2, inputs: 'views', views: { [first]: 'back', [second]: 'back' } } });
+  const preview = smart.generation;
+  assert.equal(preview.endpoint, 'tripo/P1-20260311/multiview-to-model');
+  assert.equal(preview.callUsd, .50); assert.equal(preview.usd, 1); assert.equal(preview.calls.length, 2);
+  assert.equal(preview.applied.meshFaces, 50);
+  assert.equal(preview.unsupported.meshTexture, 'clamped');
+  for (const reason of [/no Tripo API key/, /Front view/, /only once/]) assert.ok(preview.issues.some(issue => reason.test(issue.reason)));
+  assert.equal(preview.blocked, true); assert.equal((await read()).settingsHidden, true);
+  const patch = await update({ settings: { views: { [first]: 'front' } } });
+  assert.deepEqual(patch.generation.applied.meshViews, { [first]: 'front', [second]: 'back' });
+  assert.match((await update({ settings: { views: { disconnected: 'left' } } })).error, /connected image/);
+  const separate = await update({ settingsHidden: false, settings: { version: 'p2', texture: 'standard', count: 1, inputs: 'separate', faces: null, views: { [first]: null } } });
+  assert.equal(separate.generation.endpoint, 'tripo3d/p2/image-to-3d');
+  assert.equal(separate.generation.blocked, false); assert.equal(separate.generation.calls.length, 2);
+  for (const key of ['meshVersion', 'meshTexture', 'meshFaces', 'meshCount', 'meshInputs', 'settingsHidden']) assert.equal((await read())[key], undefined, key);
+  assert.deepEqual((await read()).meshViews, { [second]: 'back' });
+  assert.equal((await update({ modeler: 'hunyuan', settings: { pbr: true, views: null } })).generation.applied.meshPbr, true);
+  assert.equal((await update({ settings: { pbr: false } })).generation.applied.meshPbr, false);
+  assert.equal((await read()).meshPbr, undefined); assert.equal((await read()).meshViews, undefined);
+});
+
+runtimeTest('settingsFor edits one image model while preserving other models and legacy shared edits', async t => {
+  const { request } = setup(t), lead = await connect(request, 'lead@studio.example');
+  const { board: { id: boardId } } = await lead.tool('create_board', { name: 'Image settings' });
+  const add = args => lead.tool('add_text_node', { boardId, text: 'A test prompt', ...args });
+  const { nodeId } = await add({ generator: 'nano-banana', aspectRatio: '3:4', imageSize: '2K', background: 'transparent' });
+  const update = args => lead.tool('update_node', { boardId, nodeId, ...args });
+  const data = async id => (await lead.tool('get_board', { boardId })).nodes.find(node => node.id === id).data;
+  await update({ settingsFor: 'gpt-image', aspectRatio: '16:9', imageSize: '1K', gptQuality: 'high', background: 'normal' });
+  assert.deepEqual(generationFor(await data(nodeId), 'gpt-image'), { aspectRatio: '16:9', imageSize: '1K', gptQuality: 'high' });
+  assert.deepEqual(generationFor(await data(nodeId), 'nano-banana'), { aspectRatio: '3:4', imageSize: '2K' });
+  assert.deepEqual(generationFor(await data(nodeId), 'codex'), { aspectRatio: '3:4', background: 'transparent' });
+  assert.equal((await data(nodeId)).generator, 'nano-banana');
+  assert.match((await update({ settingsFor: 'gpt-image', aspectRatio: '8:1' })).error, /not supported/);
+  assert.match((await update({ settingsFor: 'codex', imageSize: '2K' })).error, /not supported/);
+  assert.match((await add({ describe: true, settingsFor: 'codex' })).error, /image prompts only/);
+  await update({ settingsFor: 'gpt-image', gptQuality: 'medium' });
+  assert.equal((await data(nodeId)).gptQuality, undefined);
+  await update({ aspectRatio: '1:1' });
+  for (const model of ['nano-banana', 'gpt-image', 'codex']) assert.equal(generationFor(await data(nodeId), model).aspectRatio, '1:1');
+  const own = await add({ settingsFor: 'nano-banana', aspectRatio: '8:1', nanoThinking: 'high' });
+  assert.deepEqual(generationFor(await data(own.nodeId), 'nano-banana'), { aspectRatio: '8:1', nanoThinking: 'high' });
+  assert.deepEqual(generationFor(await data(own.nodeId), 'gpt-image'), {});
+});
+
+runtimeTest('get_file_links exports a textured FBX, caches it in R2 and signs the derived path', async t => {
+  const { env, files, request } = setup(t), lead = await connect(request, 'lead@studio.example');
+  const { board: { id: boardId } } = await lead.tool('create_board', { name: 'FBX exports' });
+  const glb = editCubeGlb((document, geometry) => {
+    document.bufferViews.push({ buffer: 0, byteOffset: geometry.length, byteLength: embeddedPng.length });
+    document.images = [{ bufferView: 2, mimeType: 'image/png' }];
+    document.textures = [{ source: 0 }];
+    document.materials[0].pbrMetallicRoughness.baseColorTexture = { index: 0 };
+    return embeddedPng;
+  });
+  const { asset } = await lead.tool('upload_model', { boardId, data: glb.toString('base64') });
+  assert.equal((await lead.tool('get_file_links', { boardId, assets: [asset] })).files[0].error, 'Not used on this board. Pass the board that shows this file.', 'an upload not yet placed is not the board’s');
+  await lead.tool('add_model_node', { boardId, asset, name: 'Textured cube' });
+  const original = (await lead.tool('get_file_links', { boardId, assets: [asset] })).files[0];
+  const key = `exports/${asset.slice(0, -4)}.fbx`;
+  const reads = t.mock.method(env.FILES, 'get'), writes = t.mock.method(env.FILES, 'put');
+  const link = async () => (await lead.tool('get_file_links', { boardId, assets: [asset], format: 'fbx' })).files[0];
+  const converted = await link(), url = new URL(converted.url);
+  assert.equal(converted.asset, asset); assert.equal(converted.format, 'fbx');
+  assert.equal(reads.mock.calls.filter(call => call.arguments[0] === `assets/${asset}`).length, 1);
+  assert.equal(writes.mock.calls.filter(call => call.arguments[0] === key).length, 1);
+  assert.equal(url.pathname, `/api/mcp-files/${key}`);
+  assert.equal((await request(url.pathname)).status, 403);
+  assert.equal((await request(url.pathname + new URL(original.url).search)).status, 403);
+  assert.equal((await request(new URL(original.url).pathname + url.search)).status, 403);
+  const download = await request(url.pathname + url.search);
+  assert.equal(download.status, 200); assert.match(download.headers.get('Content-Disposition'), /\.fbx/);
+  const body = Buffer.from(await download.arrayBuffer());
+  assert.equal(body.length, converted.bytes);
+  assert.equal(body.subarray(0, 23).toString('binary'), 'Kaydara FBX Binary  \0\x1a\0');
+  for (const content of ['PolygonVertexIndex', 'DiffuseColor', 'Content', embeddedPng]) assert.ok(body.includes(content));
+  assert.equal((await request(url.pathname + url.search, { method: 'HEAD' })).headers.get('Content-Length'), String(body.length));
+  assert.equal(new URL((await link()).url).pathname, url.pathname);
+  assert.equal(reads.mock.calls.filter(call => call.arguments[0] === `assets/${asset}`).length, 1);
+  assert.equal(writes.mock.calls.filter(call => call.arguments[0] === key).length, 1);
+  files.get(`assets/${asset}`).size = 21 * 1024 * 1024;
+  files.delete(key);
+  assert.match((await link()).error, /up to 20 MiB/);
+  assert.equal(reads.mock.calls.filter(call => call.arguments[0] === `assets/${asset}`).length, 1);
+});
+
+test('Worker FBX export rejects unsupported compression and geometry amplification', async () => {
+  const { workerGlbToFbx } = await import('../cloud/fbx-conversion.mjs');
+  const convert = edit => workerGlbToFbx(Uint8Array.from(editCubeGlb(edit)).buffer, 'Fixture');
+  for (const [extension, error] of [['KHR_draco_mesh_compression', /Draco/], ['EXT_meshopt_compression', /meshopt/]]) {
+    await assert.rejects(convert(doc => { doc.extensionsUsed = [extension]; }), error);
+  }
+  await assert.rejects(convert(doc => {
+    doc.images = [{ uri: 'image.ktx2' }];
+    doc.textures = [{ extensions: { KHR_texture_basisu: { source: 0 } } }];
+    doc.materials[0].pbrMetallicRoughness.baseColorTexture = { index: 0 };
+  }), /KTX2/);
+  await assert.rejects(convert(doc => { doc.accessors[0] = { count: 10_000_000, componentType: 5126, type: 'VEC3' }; }), /too complex/);
+});
+
+test('update_node edits video model, settings, input roles and playback speed', () => {
+  const nodes = [
+    { id: 'input', type: 'video', position: { x: 0, y: 0 }, data: { name: 'Clip', asset: '11111111-1111-1111-1111-111111111111.mp4', duration: 4 } },
+    { id: 'prompt', type: 'text', position: { x: 300, y: 0 }, data: { text: 'Motion', task: 'video', videoModel: 'kling' } },
+  ];
+  const tool = toolByName.get('update_node');
+  const update = (graph, args) => {
+    const input = { boardId: '11111111-1111-1111-1111-111111111111', ...args };
+    checkArgs(input, tool.inputSchema);
+    return runBoardTool(tool, { graph, args: input });
+  };
+  const before = { nodes, edges: [{ id: 'edge', source: 'input', target: 'prompt' }] };
+  const { result, graph } = update(before, { nodeId: 'prompt', videoModel: 'seedance', videoSettings: { duration: 6, resolution: '720p' }, videoRoles: { input: 'extend' } });
+  assert.equal(result.generation.model, 'seedance'); assert.equal(result.generation.inputs[0].role, 'extend'); assert.equal(result.generation.requested.duration, 6);
+  assert.throws(() => update(graph, { nodeId: 'prompt', videoRoles: { input: 'start' } }), /match the kind/);
+  const sped = update(graph, { nodeId: 'input', playbackRate: 2 }).graph;
+  assert.equal(sped.nodes[0].data.playbackRate, 2);
+  assert.equal(update(sped, { nodeId: 'input', playbackRate: 1 }).graph.nodes[0].data.playbackRate, undefined);
 });
 
 runtimeTest('UI and MCP enforce separate 3D access and whoami reports it independently of Nano Banana', async t => {
@@ -574,13 +718,15 @@ runtimeTest('MCP upload links take images, GLBs and MP4s from a shell, once each
   assert.match((await lead.tool('add_video_clip', { boardId, asset: '12345678-1234-1234-1234-123456789abc.mp4' })).error, /upload_video/);
   assert.match((await helper.tool('add_video_clip', { boardId, asset: clip.asset })).error, /only view/);
 
-  const { files: links } = await helper.tool('get_file_links', { assets: [stored.asset, clip.asset, '12345678-1234-1234-1234-123456789abc.png'] });
+  const { files: links } = await helper.tool('get_file_links', { boardId, assets: [stored.asset, clip.asset, '12345678-1234-1234-1234-123456789abc.png'] });
+  const stranger = await connect(request, 'stranger@example.com', 'Stranger');
+  assert.match((await stranger.tool('get_file_links', { boardId, assets: [stored.asset] })).error, /access/, 'someone without the board gets no links');
   const fetched = new URL(links[0].url), response = await request(fetched.pathname + fetched.search);
   assert.equal(response.status, 200); assert.equal(response.headers.get('Content-Type'), 'image/png');
   assert.deepEqual(new Uint8Array(await response.arrayBuffer()), png(400, 200));
   const video = new URL(links[1].url);
   assert.deepEqual(new Uint8Array(await (await request(video.pathname + video.search)).arrayBuffer()), mp4());
-  assert.equal(links[2].error, 'Not found.');
+  assert.equal(links[2].error, 'Not used on this board. Pass the board that shows this file.');
   assert.equal((await request(fetched.pathname + video.search)).status, 403);
   assert.equal((await request(`${fetched.pathname}?token=nope`)).status, 403);
 });

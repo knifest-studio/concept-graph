@@ -255,7 +255,8 @@ test('MCP adds one 3D generator connected only to image nodes and describes mode
   const shown = runBoardTool(toolByName.get('get_board'), { ...ctx, args: {} }).result.nodes.find(n => n.type === 'model'); assert.equal(shown.data.asset, asset); assert.equal(shown.data.poster, poster);
   assert.deepEqual(shown.data, generated.data);
   checkArgs({ boardId: args.boardId, nodeId: 'model' }, toolByName.get('get_image').inputSchema);
-  checkArgs({ assets: [fbxAsset] }, toolByName.get('get_file_links').inputSchema);
+  checkArgs({ boardId: args.boardId, assets: [fbxAsset] }, toolByName.get('get_file_links').inputSchema);
+  assert.throws(() => checkArgs({ assets: [fbxAsset] }, toolByName.get('get_file_links').inputSchema), /boardId is required/);
   const settings = { version: 'p1', texture: 'none', pbr: false, geometry: 'detailed', quad: true, faces: 500, count: 2, inputs: 'separate', views: { i0: 'front' } };
   const smart = { ...args, modeler: 'tripoSmart', settings };
   checkArgs(smart, tool.inputSchema);
