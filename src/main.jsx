@@ -18,7 +18,7 @@ import { XYDrag } from '@xyflow/system';
 import '@xyflow/react/dist/style.css';
 import './style.css';
 import { formatDuration, runElapsed } from '../timing.mjs';
-import { codexGenerator, withGenerator, onePromptImages, sameGeneration, withModelGeneration, inheritedGeneration, generatorOf, takesGenerationSettings, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, describeTask, isDescribe, isGptImage, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, mainImageFor, uniqueModelName, splitTask, maxSplitImages, splitGrid } from '../graph.mjs';
+import { codexGenerator, withGenerator, onePromptImages, sameGeneration, withModelGeneration, inheritedGeneration, generatorOf, takesGenerationSettings, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, describeTask, isDescribe, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, uniqueModelName, splitTask, maxSplitImages, splitGrid } from '../graph.mjs';
 import { ButtonHelp } from './ButtonHelp.jsx';
 import { nodeClipboardType, selectedGraph, readNodeClipboard, cloneSelection, copyImageToClipboard } from './clipboard.mjs';
 import { duplicateGesture, dropDrag, handBackSelection, handOverSelection, planDragDuplicate, positionChanges, retargetDrag } from './duplicate-drag.mjs';
@@ -196,13 +196,8 @@ function TextNode(props) {
   return useDetail(props.id) === 'full' ? <FullTextNode {...props}/> : <LightNode {...props}/>;
 }
 
-function PromptInputs({ data, light = false }) {
-  const main = isGptImage({ type: 'text', data });
-  // The unnamed handle must stay first: old edges use the first target bounds.
-  return <>
-    {light ? <i {...lodHandleProps('target')} style={main ? { top: '68%' } : undefined}/> : <Handle type="target" position={Position.Left} style={main ? { top: '68%' } : undefined} aria-label={t('Connect input to prompt')}/>}
-    {main && <>{light ? <i {...lodHandleProps('target', 'main')} style={{ top: 16 }}/> : <Handle type="target" id="main" position={Position.Left} style={{ top: 16 }} aria-label={t('Main image')}/>}<span className="main-image-label">{t('Main image')}</span></>}
-  </>;
+function PromptInputs({ light = false }) {
+  return light ? <i {...lodHandleProps('target')}/> : <Handle type="target" position={Position.Left} aria-label={t('Connect input to prompt')}/>;
 }
 
 function FullTextNode(props) {
@@ -256,7 +251,7 @@ function ExpandedTextNode({ id, data, selected }) {
   }, [view.focus, id]);
   return <NodeContextMenu id={id} type="text" actions={canvas}><article className={`node-card text-node ${pending ? 'working' : ''} ${data.template ? 'custom-node' : ''}${describe ? ' describe-node' : ''}${data.height ? ' sized' : ''}`} style={{ ...(data.template ? { '--template-color': templateColor(data.template) } : {}), ...textHeight(data) }}>
     {!view.readOnly && <NodeResizeControl position="bottom" variant="line" resizeDirection="vertical" minHeight={textHeights.min} maxHeight={textHeights.max} className="text-height-handle" title={t('Drag to change the height')}/>}
-    <PromptInputs data={data}/>
+    <PromptInputs/>
     <header className="node-drag">{describe ? <span className="describe-label"><Icon name="describe" size={14}/>{t('Describe image')}</span> : <NodeTemplatePicker id={id} template={data.template} templates={view.templates} switchTemplate={canvas.switchTemplate} viewTemplate={canvas.viewTemplate} disabled={view.readOnly}/>}<button className="text-node-collapse nodrag" type="button" aria-label={t('Collapse text node')} data-tooltip={t('Collapse node')} onClick={() => canvas.toggleNodeCollapsed(id)}><Icon name="collapse" size={15}/></button></header>
     <div className={`prompt-editor${more ? ' has-more' : ''}`}>
       <textarea ref={editor} className="nodrag" rows={1} onScroll={event => setMore(hiddenBelow(event.currentTarget))} aria-label={describe ? t('Description focus') : t('Image prompt')} readOnly={view.readOnly} value={draft} placeholder={describe ? t('Optional: what should the description focus on?') : t('Describe the image you want, then click Generate')} onFocus={() => { edited.current = false; }} onChange={event => { if (dictation.active) dictation.cancel(); changeText(event.target.value); }} onKeyDown={event => { if (matchShortcut(event, { scopes: ['prompt'], editing: true }) === 'prompt.generate') { event.preventDefault(); dictation.cancel(); if (canRun) canvas.run(id); } }}/>
@@ -359,7 +354,7 @@ function CollapsedNode({ id, data, kind }) {
   const run = useCanvasValue(state => { const run = !isImage && state.latestRun.get(id); return !isImage ? { status: state.activeNodes.has(id) || nodeStarting(state.starting, id) ? 'running' : run?.status, error: run?.error } : null; }, shallowEqual);
   return <NodeContextMenu id={id} type={kind} actions={canvas} masked={!!data.mask} resized={!!data.unresized}>
     <article className={`collapsed-node ${isImage ? 'collapsed-node-image-card' : 'collapsed-node-text-card'} ${!isImage && data.template ? 'custom-node' : ''}`} style={!isImage && data.template ? { '--template-color': templateColor(data.template) } : undefined}>
-      {isImage ? (data.runId || fromModel) && <Handle type="target" position={Position.Left} isConnectable={false} aria-label={t('Image input')}/> : <PromptInputs data={data}/>}
+      {isImage ? (data.runId || fromModel) && <Handle type="target" position={Position.Left} isConnectable={false} aria-label={t('Image input')}/> : <PromptInputs/>}
       {isImage ? <><CollapsedImage asset={data.asset} id={id}/>{data.mask && <ImageMask data={data}/>}</> : <Icon name="text" size={26}/>}
       {busy(run) && <span className="collapsed-run-dot" aria-label={t('Generating')} title={t('Generating…')}/>}
       {['failed', 'error'].includes(run?.status) && <span className="collapsed-run-dot failed" aria-label={t(run.error)} title={t(run.error)}/>}
@@ -433,7 +428,7 @@ function LightNode({ id, type, data, selected }) {
   if (data.task === retopoTask) return <RetopoPrompt id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
   if (data.task === splitTask) return <SplitNode id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
   if (data.collapsed) return <article data-feel-node={id} className={`collapsed-node lod-node ${isImage ? 'collapsed-node-image-card' : 'collapsed-node-text-card'}${template ? ' custom-node' : ''}`} style={template}>
-    {isImage ? (data.runId || fromModel) && <LodHandle type="target"/> : <PromptInputs data={data} light/>}{isImage ? <LightImage id={id} asset={data.asset} create={view.create} collapsed/> : <Icon name="text" size={26}/>}
+    {isImage ? (data.runId || fromModel) && <LodHandle type="target"/> : <PromptInputs light/>}{isImage ? <LightImage id={id} asset={data.asset} create={view.create} collapsed/> : <Icon name="text" size={26}/>}
     {isImage && data.mask && <ImageMask data={data} preview={false}/>} {view.working && <span className="collapsed-run-dot"/>}{view.error && <span className="collapsed-run-dot failed"/>}<LodHandle type="source"/>
   </article>;
   // Captions are left out zoomed out: at this size they would only be specks of text over the board.
@@ -452,7 +447,7 @@ function LightNode({ id, type, data, selected }) {
   }
   const describe = data.task === describeTask;
   return <article data-feel-node={id} className={`node-card text-node lod-node${view.working ? ' working' : ''}${template ? ' custom-node' : ''}${describe ? ' describe-node' : ''}${sized ? ' sized' : ''}`} style={{ ...template, ...sized }}>
-    <PromptInputs data={data} light/><header/><div className={`lod-text${text ? '' : ' empty'}${text && promptOverflows({ data }) ? ' has-more' : ''}`}>{text || (describe ? t('Connect images, then click Describe') : t('Describe the image you want, then click Generate'))}</div>
+    <PromptInputs light/><header/><div className={`lod-text${text ? '' : ' empty'}${text && promptOverflows({ data }) ? ' has-more' : ''}`}>{text || (describe ? t('Connect images, then click Describe') : t('Describe the image you want, then click Generate'))}</div>
     {!describe && <div className="variant-row" aria-hidden="true"/>}
     {/* From afar the model buttons are hidden, like the variants above; the empty row keeps the card the height it has up close. */}
     <div className="generator-buttons generator-chips" aria-hidden="true"/>
@@ -2336,7 +2331,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     const site = generator && (generator === generators.gptImage ? gptRef.current : nanoRef.current);
     if (site && !site.selectable) { inform(site.note, 'generator_unavailable'); cloudSession?.refreshNano?.(); return; }
     if (undo) checkpoint();
-    putNodes(current => current.map(item => { if (item.id !== nodeId) return item; const data = { ...item.data }; if (generator) data.generator = generator; else delete data.generator; const main = mainImageFor(current, edgeRef.current, { ...item, data }); if (main) data.mainImage = main; return { ...item, data }; }));
+    putNodes(current => current.map(item => { if (item.id !== nodeId) return item; const data = { ...item.data }; if (generator) data.generator = generator; else delete data.generator; return { ...item, data }; }));
     markDirty(); rememberGenerator(node.data, generator);
     if (generator) cloudSession?.refreshNano?.();
   };
@@ -2949,8 +2944,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (mcpLocked.current) return;
     const source = slideSource(connection.source);
     if (source !== connection.source) connection = { ...connection, source, sourceHandle: null };
-    const target = nodeRef.current.find(node => node.id === connection.target), from = nodeRef.current.find(node => node.id === source), main = connection.targetHandle === 'main';
-    if (main && (!isGptImage(target) || from?.type !== 'image')) { notify(t('Connect an image to the Main image port.')); return; }
+    const target = nodeRef.current.find(node => node.id === connection.target), from = nodeRef.current.find(node => node.id === source);
     if (!['text', 'image'].includes(from?.type) && !(from?.type === 'video' && isVideo(target)) && !(from?.type === 'model' && isRetopo(target))) return;
     if (isRetopo(target) && from?.type !== 'model') { notify(t('Connect 3D models to a Retopology node.')); return; }
     if (target?.type !== 'text') { notify(t('Connect inputs to a text prompt. Run creates image connections automatically.')); return; }
@@ -2964,11 +2958,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     const added = next.filter(edge => !edgeRef.current.some(item => item.id === edge.id));
     if (cloud && added.length) track('connections_made', { count: added.length });
     effects.createEdges(added.map(edge => edge.id), added.map(edge => edge.target));
-    putNodes(current => nameImageConnections(current, edgeRef.current, added).map(node => {
-      if (node.id !== target.id || (!main && node.data.mainImage !== source)) return node;
-      const data = { ...node.data }; if (main) data.mainImage = source; else delete data.mainImage;
-      return { ...node, data };
-    }));
+    putNodes(current => nameImageConnections(current, edgeRef.current, added));
     putEdges(next); markDirty();
   };
   const connectEnd = (event, state) => {
@@ -3181,8 +3171,8 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const numberedMemo = useRef(noNumbers), numberedViews = useRef(new WeakMap());
   const numbered = useMemo(() => {
     const prompts = JSON.parse(numberedPrompts), shown = prompts.length && new Map(view.edges.map(edge => [edge.id, edge]));
-    // A drawn line is its shown source (a folded group) and port (a GPT Image prompt's Main image); hidden ones are none.
-    const lineOf = edge => { const line = shown.get(edge.id); return !line || line.hidden ? null : `${line.source}\n${line.targetHandle || ''}`; };
+    // A drawn line is its shown source (a folded group); hidden ones are none.
+    const lineOf = edge => { const line = shown.get(edge.id); return !line || line.hidden ? null : line.source; };
     const next = prompts.length ? connectionNumbers(scoped.edges, prompts, (id, prompt) => imageIds.has(id) || (videoPromptIds.has(prompt) && videoIds.has(id)), lineOf) : noNumbers, last = numberedMemo.current;
     return next.size === last.size && [...next].every(([id, label]) => last.get(id) === label) ? last : numberedMemo.current = next;
   }, [numberedPrompts, scoped.edges, view.edges, imageIds, videoIds, videoPromptIds]);

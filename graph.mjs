@@ -46,14 +46,6 @@ function validateSplit(data) {
 // (measured on the board, Nov 27 2026; a sheet's preview is as tall as its shape makes it, at most 200px).
 export const splitCardHeight = (data, images = 1) => 142 + 205 * Math.max(1, images);
 export const isGptImage = node => node?.type === 'text' && node.data?.generator === generators.gptImage && !isDescribe(node) && !isUpscale(node) && !isModel3d(node) && !isRetopo(node) && !isVideo(node) && !isSplit(node);
-// A prompt switched to GPT Image keeps a connected main image, or takes the first image connected to it.
-export function mainImageFor(nodes, edges, node) {
-  if (!isGptImage(node)) return undefined;
-  const images = new Set(nodes.filter(item => item.type === 'image').map(item => item.id));
-  // Without a choice, the image numbered 1 (the first connected) is the one it edits.
-  const inputs = connectedSources(edges, node.id).filter(id => images.has(id));
-  return inputs.includes(node.data.mainImage) ? node.data.mainImage : inputs[0];
-}
 export const upscalers = Object.freeze({ topaz: 'topaz', seedvr: 'seedvr', nanoBanana: 'nano-banana' });
 export const upscalerOf = node => Object.values(upscalers).includes(node?.data?.upscaler) ? node.data.upscaler : upscalers.topaz;
 export const upscaleScale = node => node?.data?.scale === 4 ? 4 : 2;
@@ -582,12 +574,12 @@ export function runInputs(graph, nodeId) {
   }
   const [cap, tooMany] = referenceCap(target);
   if (generationReferences(images, target.data.generator === generators.gptImage).length > cap) throw new Error(tooMany);
-  const mainImage = isGptImage(target) && target.data.mainImage !== undefined && images.find(image => image.nodeId === target.data.mainImage);
-  if (mainImage) {
-    const masked = images.find(image => image.mask);
-    if (masked && masked !== mainImage) throw new Error(`The mask is on “${masked.label}”, but the main image is “${mainImage.label}”. Paint the mask on the main image or make “${masked.label}” the main image.`);
-    images = [mainImage, ...images.filter(image => image !== mainImage)];
-  }
+  // Until Nov 27 2026 a GPT Image prompt had a Main image port, and its image went first as the one edited. Prompts
+  // that still have one connected keep that order; a mask painted on another image says what to edit instead.
+  const masked = images.find(image => image.mask);
+  const mainImage = isGptImage(target) && target.data.mainImage !== undefined && (!masked || masked.nodeId === target.data.mainImage)
+    && images.find(image => image.nodeId === target.data.mainImage);
+  if (mainImage) images = [mainImage, ...images.filter(image => image !== mainImage)];
   if (isDescribe(target) && !images.length) throw new Error('Connect an image to describe.');
   // A describe node's text only steers its own description; the prompts it feeds never see it.
   const context = ordered.filter(node => node.type === 'text' && node.id !== nodeId && !isDescribe(node) && (node.data.text.trim() || node.data.template?.instructions.trim()));
@@ -621,7 +613,7 @@ export function runInputRecord(graph, nodeId) {
     ? [{ nodeId: node.id, asset: node.data.asset, label: imageName(node).slice(0, 120), ...(picturesOnly ? {} : { number: ++number }), ...(masks && node.data.mask ? { mask: true } : {}) }]
     : !picturesOnly && node.type === 'text' && node.data.template ? node.data.template.assets.map(asset => ({ asset, template: node.data.template.name.trim().slice(0, 80) })) : []);
   if (isVideo(target)) record = roleVideoInputs(target, record.filter(input => input.nodeId));
-  // GPT Image edits its main image, which it receives first.
+  // A GPT Image prompt that still has a Main image connected receives it first (see runInputs).
   if (mainImage) record.sort((a, b) => (b.nodeId === mainImage.nodeId) - (a.nodeId === mainImage.nodeId));
   return record.slice(0, maxRunInputs);
 }

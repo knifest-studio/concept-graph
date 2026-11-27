@@ -313,8 +313,6 @@ export default {
   'Import…': 'Імпортувати…',
   'Connect an AI agent (MCP)…': 'Підключити ШІ-агента (MCP)…',
 
-  'Main image': 'Основне зображення',
-  'Connect an image to the Main image port.': 'Підключіть зображення до порту «Основне зображення».',
   // Cloud product analytics
   "Product analytics": "Аналітика продукту",
   "Share usage data and session recordings to improve Concept Graph": "Ділитися даними використання та записами сеансів для покращення Concept Graph",

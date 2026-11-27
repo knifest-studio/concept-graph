@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as Y from 'yjs';
-import { collectInputs, connectedSources, duplicateNodes, imageNumbers, localEdges, mainImageFor, runInputRecord, runInputs } from '../graph.mjs';
+import { collectInputs, connectedSources, duplicateNodes, imageNumbers, localEdges, runInputRecord, runInputs } from '../graph.mjs';
 import { applyLocalGraph, CloudGraphReader, readCloudGraph } from '../src/cloud-sync.mjs';
 import { cleanEdges } from '../src/history.mjs';
 import { selectedGraph } from '../src/clipboard.mjs';
@@ -26,8 +26,9 @@ test('a prompt numbers its images in the order they were connected; older connec
   assert.deepEqual(images.map(item => [item.nodeId, item.number]), [['a', 1], ['b', 2], ['c', 3]]);
   assert.deepEqual(ordered.map(node => node.id), ['ctx', 'a', 'b', 'c', 'p']);
   assert.deepEqual(runInputRecord({ nodes, edges }, 'p').map(item => item.number), [1, 2, 3]);
-  // Switched to GPT Image without a main image, the prompt edits #1.
-  assert.equal(mainImageFor(nodes, edges, { ...nodes[0], data: { ...nodes[0].data, generator: 'gpt-image' } }), 'a');
+  // Switched to GPT Image, the prompt keeps the same numbers and order.
+  const gpt = runInputs({ nodes: [{ ...nodes[0], data: { ...nodes[0].data, generator: 'gpt-image' } }, ...nodes.slice(1)], edges }, 'p');
+  assert.deepEqual(gpt.images.map(item => item.nodeId), ['a', 'b', 'c']); assert.equal(gpt.mainImage, undefined);
   // A board that never stored an order keeps its listed order, as before.
   assert.deepEqual(connectedSources(edges.map(({ order, ...rest }) => rest), 'p'), ['c', 'ctx', 'a', 'b']);
 });
@@ -174,12 +175,12 @@ test('a selected prompt labels each image connection with its number; a folded g
   assert.deepEqual([numberList([1]), numberList([2, 1]), numberList([3, 1, 2, 5]), numberList([1, 2, 3, 4, 7, 8])], ['1', '1, 2', '1–3, 5', '1–4, 7, 8']);
 });
 
-test('a folded group draws one numbered line per port: a GPT Image prompt’s main image keeps its own number', () => {
+test('a folded group draws one numbered line, even to a prompt that had an image wired to its old Main image port', () => {
   const nodes = [{ ...prompt('p'), data: { text: 'Edit', generator: 'gpt-image', mainImage: 'b' } }, image('a', 1), image('b', 2), image('c', 3)];
   const edges = [edge('a', 'p', 1), edge('b', 'p', 2), edge('c', 'p', 3)], view = canvasView(nodes, edges, [{ id: 'g', name: 'G', nodeIds: ['a', 'b', 'c'], collapsed: true }]);
   const shown = new Map(view.edges.map(item => [item.id, item]));
-  const lineOf = item => { const line = shown.get(item.id); return line.hidden ? null : `${line.source}\n${line.targetHandle || ''}`; };
-  assert.deepEqual([...connectionNumbers(edges, ['p'], () => true, lineOf)], [['a-p', '1, 3'], ['b-p', '2']]);
+  const lineOf = item => { const line = shown.get(item.id); return line.hidden ? null : line.source; };
+  assert.deepEqual([...connectionNumbers(edges, ['p'], () => true, lineOf)], [['a-p', '1–3']]);
 });
 
 test('numbers of images far off screen spread along their lines instead of covering each other near the prompt', () => {

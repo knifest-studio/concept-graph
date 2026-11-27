@@ -130,8 +130,8 @@ test('a team-key option this person cannot use says why and who gives access, in
   // Choosing it explains and keeps the prompt as it is.
   const source = part('  const setGenerator = (nodeId, generator, undo = true) => {', '  const toggleNodeCollapsed = ');
   const told = [], changed = [];
-  const setGenerator = new Function('nodeRef', 'mcpLocked', 'gptRef', 'nanoRef', 'inform', 'cloudSession', 'checkpoint', 'putNodes', 'markDirty', 'rememberGenerator', 'generators', 'edgeRef', 'mainImageFor', `${source}; return setGenerator;`)(
-    ref([{ id: 'p', type: 'text', data: { text: 'A robot' } }]), ref(false), ref(named), ref(named), (message, notice) => told.push([message, notice]), { refreshNano() {} }, () => {}, value => changed.push(value), () => {}, () => {}, generators, ref([]), () => undefined);
+  const setGenerator = new Function('nodeRef', 'mcpLocked', 'gptRef', 'nanoRef', 'inform', 'cloudSession', 'checkpoint', 'putNodes', 'markDirty', 'rememberGenerator', 'generators', `${source}; return setGenerator;`)(
+    ref([{ id: 'p', type: 'text', data: { text: 'A robot' } }]), ref(false), ref(named), ref(named), (message, notice) => told.push([message, notice]), { refreshNano() {} }, () => {}, value => changed.push(value), () => {}, () => {}, generators);
   setGenerator('p', generators.nanoBanana);
   assert.deepEqual([told, changed], [[[named.note, 'generator_unavailable']], []]);
 });
