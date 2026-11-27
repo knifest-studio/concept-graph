@@ -23,7 +23,7 @@ import { ButtonHelp } from './ButtonHelp.jsx';
 import { nodeClipboardType, selectedGraph, readNodeClipboard, cloneSelection, copyImageToClipboard } from './clipboard.mjs';
 import { duplicateGesture, dropDrag, handBackSelection, handOverSelection, planDragDuplicate, positionChanges, retargetDrag } from './duplicate-drag.mjs';
 import './duplicate-drag.css';
-import { connectionColor, edgeDropCreatesPrompt, promptOverflows, arrowTargetAt, boardExtent, detachArrows, slideshowState, steppedSlide, frameBox, foldedShift, cleanGroups, pruneGroups, ungroupTargets, canvasView, createViewCache, viewSize as measureView, visibleTitles, lodHandleProps, moveGroup, sectionContents, captureSections, moveCaptured, wrapBounds, alignSelection, freshOutputNodes, mergeAddedGroups, preserveFreshOutputGroups, mergeRemoteImageCaptions, preserveRemoteImageCaptions, stampTargetAt, attachStampAt, boxTouches, boxSelection, reselect, selectionBounds } from './canvas.mjs';
+import { connectionColor, edgeDropCreatesPrompt, promptOverflows, arrowTargetAt, boardExtent, detachArrows, slideshowState, steppedSlide, slideshowOf, frameBox, foldedShift, cleanGroups, pruneGroups, ungroupTargets, canvasView, createViewCache, viewSize as measureView, visibleTitles, lodHandleProps, moveGroup, sectionContents, captureSections, moveCaptured, wrapBounds, alignSelection, freshOutputNodes, mergeAddedGroups, preserveFreshOutputGroups, mergeRemoteImageCaptions, preserveRemoteImageCaptions, stampTargetAt, attachStampAt, boxTouches, boxSelection, reselect, selectionBounds } from './canvas.mjs';
 import { cloudHelperDownload, fetchHelperArchive, helperOutdated } from './helper-download.mjs';
 import { detectPlatform, loopbackBlocked } from './platform-detection.mjs';
 import { useCanvasImage, useImageButtonZoom } from './canvas-image-hooks.jsx';
@@ -2377,12 +2377,13 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const ungroup = groupId => { checkpoint(); putGroups(current => current.filter(group => group.id !== groupId)); markDirty(); };
   const toggleSlideshow = groupId => { const group = groupRef.current.find(item => item.id === groupId); if (group) editGroup(groupId, group.slideshow ? { slideshow: undefined, slide: undefined } : { slideshow: true }); };
   // The arrows of a folded slideshow step through its images. A viewer's choice stays on their screen and is never written.
-  const showSlide = (groupId, step) => {
+  // `to` shows that image instead: the fullscreen view pages a slideshow and its card follows.
+  const showSlide = (groupId, step, to) => {
     if (mcpLocked.current) return;
     const group = groupRef.current.find(item => item.id === groupId), byId = new Map(nodeRef.current.map(node => [node.id, node]));
     if (!group) return;
-    if (readOnlyRef.current) { setViewerSlides(current => new Map(current).set(groupId, steppedSlide({ ...group, slide: current.get(groupId) ?? group.slide }, byId, step))); return; }
-    const slide = steppedSlide(group, byId, step);
+    if (readOnlyRef.current) { setViewerSlides(current => new Map(current).set(groupId, to ?? steppedSlide({ ...group, slide: current.get(groupId) ?? group.slide }, byId, step))); return; }
+    const slide = to ?? steppedSlide(group, byId, step);
     if (!slide || slide === group.slide) return;
     checkpoint(); putGroups(current => current.map(item => item.id === groupId ? { ...item, slide } : item)); markDirty();
   };
@@ -3220,6 +3221,22 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   // Cloud runs list their images instead of a snapshot; older ones list nothing, and nothing is guessed for them.
   const viewRunInputs = cloud ? runInputList(viewRun) : undefined;
   const viewInfo = viewNode && imageInfo(viewNode, runs, viewSize?.asset === viewNode.data.asset ? viewSize : undefined);
+  const viewSlides = useMemo(() => viewNode ? slideshowOf(groups, new Map(nodes.map(node => [node.id, node])), viewNode.id) : null, [viewNode, groups, nodes]);
+  // Paging a slideshow fullscreen moves its card on the canvas too; the zoom hint is not repeated on every image.
+  const [viewPaged, setViewPaged] = useState(false);
+  useEffect(() => { if (!viewId) setViewPaged(false); }, [viewId]);
+  const stepView = step => {
+    if (!viewSlides) return;
+    const { group, images, index } = viewSlides, next = images[(index + step + images.length) % images.length];
+    setViewPaged(true); setViewId(next.id); showSlide(group.id, step, next.id);
+  };
+  // The neighbours load ahead, so the next image is there when the arrow is pressed.
+  const viewNeighbours = viewSlides ? [1, -1].map(step => viewSlides.images[(viewSlides.index + step + viewSlides.images.length) % viewSlides.images.length].data.asset).join('\n') : '';
+  useEffect(() => {
+    new Set(viewNeighbours.split('\n').filter(Boolean)).forEach(asset => {
+      const image = new Image(); image.referrerPolicy = 'no-referrer'; if (hosted) image.crossOrigin = 'anonymous'; image.src = assetUrl(asset);
+    });
+  }, [viewNeighbours]);
   const { selectedCount, canGroup } = useMemo(() => {
     const selectedNodes = scoped.nodes.filter(n => n.selected), ids = new Set(selectedNodes.map(node => node.id));
     return { selectedCount: selectedNodes.length + scoped.groups.filter(group => group.selected).length + scoped.sections.filter(section => section.selected).length, canGroup: selectedNodes.length >= 2 && !groups.some(group => group.selected || group.nodeIds.some(id => ids.has(id))) };
@@ -3450,7 +3467,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
         on a phone), so no text can scroll beneath it. The card is keyed by image so opening an input focuses Close again. */}
     {viewNode && !imageEdit && <div className="lightbox" role="dialog" aria-modal="true" aria-label={t('Image details')} onClick={() => setViewId(null)}><div className="lightbox-card" key={viewNode.id} onClick={event => event.stopPropagation()}>
       <header className="lightbox-head"><span className="eyebrow">{viewInfo.kind === 'generated' ? t('GENERATED CONCEPT') : t('UPLOADED REFERENCE')}</span><button className="lightbox-close icon-button" autoFocus aria-label={t('Close image')} onClick={() => setViewId(null)}><Icon name="close"/></button></header>
-      <ZoomableImage key={viewNode.data.asset} src={assetUrl(viewNode.data.asset)} crossOrigin={hosted ? 'anonymous' : undefined} alt={imageName(viewNode)} onLoad={size => setViewSize({ asset: viewNode.data.asset, ...size })}/>
+      <ZoomableImage key={viewNode.data.asset} src={assetUrl(viewNode.data.asset)} crossOrigin={hosted ? 'anonymous' : undefined} alt={imageName(viewNode)} onLoad={size => setViewSize({ asset: viewNode.data.asset, ...size })} slides={viewSlides && { index: viewSlides.index, count: viewSlides.images.length, step: stepView }} hint={!viewPaged} Icon={Icon}/>
       <div className="lightbox-details">
         {viewInfo.author && <div className="image-info-author"><span className="detail-label">{viewInfo.kind === 'generated' ? t('Generated by') : t('Added by')}</span><AuthorBadge author={viewInfo.author}/></div>}
         {viewInfo.caption && <h3 className="image-info-title">{viewInfo.caption}</h3>}

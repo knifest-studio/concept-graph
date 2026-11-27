@@ -179,6 +179,13 @@ export function slideshowState(group, byId) {
   return { images, index, node: images[index] };
 }
 export const steppedSlide = (group, byId, step) => { const { images, index } = slideshowState(group, byId); return images.length ? images[(index + step + images.length) % images.length].id : undefined; };
+// Opened fullscreen, an image of a slideshow pages through that slideshow's finished images in its order.
+export function slideshowOf(groups, byId, imageId) {
+  const group = groups.find(item => item.slideshow && item.nodeIds.includes(imageId));
+  const images = group ? slideshowState(group, byId).images.filter(node => node.data?.asset || node.id === imageId) : [];
+  const index = images.findIndex(node => node.id === imageId);
+  return images.length > 1 && index >= 0 ? { group, images, index } : null;
+}
 // A folded group is a 240×72 card. A folded slideshow shows its image under the 40px header, 310px wide like an image card.
 const foldedGroup = Object.freeze({ width: 240, height: 72 });
 // `aspects` holds proportions learned from loaded pictures, for images stored without them.

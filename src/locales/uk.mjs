@@ -1090,6 +1090,8 @@ export default {
   'Connect the shown image as reference': 'Під’єднати показане зображення як референс',
   'Previous image': 'Попереднє зображення',
   'Next image': 'Наступне зображення',
+  'Previous image · ←': 'Попереднє зображення · ←',
+  'Next image · →': 'Наступне зображення · →',
   'Section name': 'Назва секції',
   'Drag to move the section with its contents · double-click to rename': 'Потягніть, щоб перемістити секцію з умістом · двічі клацніть, щоб перейменувати',
 
