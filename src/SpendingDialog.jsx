@@ -69,8 +69,10 @@ export function SpendingDialog({ services, onClose }) {
       {!data && !error && <p className="share-note" role="status">{t('Loading…')}</p>}
       {data && <>
         <div className="spending-team">
-          <span><b>{money(data.team.usd)}</b><small>{current ? t('of {limit} this month', { limit: money(data.monthlyUsd) }) : t('of {limit} a month', { limit: money(data.monthlyUsd) })}</small></span>
-          {current && <span><b>{money(data.team.todayUsd)}</b><small>{t('today')}</small></span>}
+          {/* Spent, not left: the amount left gets its own figure, so neither reads as the other. */}
+          <span><b>{money(data.team.usd)}</b><small>{current ? t('spent of {limit} this month', { limit: money(data.monthlyUsd) }) : t('spent of {limit} a month', { limit: money(data.monthlyUsd) })}</small></span>
+          {current && <span><b>{money(Math.max(0, data.monthlyUsd - data.team.usd))}</b><small>{t('left')}</small></span>}
+          {current && <span><b>{money(data.team.todayUsd)}</b><small>{t('spent today')}</small></span>}
           <div className="spending-meter" role="meter" aria-label={t('Team budget used')} aria-valuemin={0} aria-valuemax={data.monthlyUsd} aria-valuenow={Math.round(data.team.usd * 100) / 100}><i style={{ width: `${Math.min(100, data.monthlyUsd ? data.team.usd / data.monthlyUsd * 100 : 0)}%` }}/></div>
         </div>
         <h3>{t('By day')}</h3>
