@@ -5,6 +5,14 @@ export const spendingGroups = Object.freeze({
   provider: Object.freeze(['google', 'openai', 'fal', 'unknown']),
 });
 
+// The series a month spent anything on, most spent first (legend, stacks and table alike); the lump from before the site
+// recorded what or whose key it was goes last, whatever it cost. Colors follow the key, so they stay put.
+const unsplit = new Set(['earlier', 'unknown']);
+export function spendingSeries(group, totals) {
+  return (spendingGroups[group] || spendingGroups.kind).filter(key => totals[key] > 0)
+    .sort((a, b) => unsplit.has(a) - unsplit.has(b) || totals[b] - totals[a]);
+}
+
 // Every day of a month (UTC), with what was spent and how it splits; `email` keeps one person's spending only.
 // Rows are the spending API's `daily`: { day, email, kind, provider, usd }.
 export function spendingDays(rows, { month, group = 'kind', email = '' }) {
