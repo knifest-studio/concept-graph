@@ -16,7 +16,7 @@ import { XYDrag } from '@xyflow/system';
 import '@xyflow/react/dist/style.css';
 import './style.css';
 import { formatDuration, runElapsed } from '../timing.mjs';
-import { codexGenerator, withGenerator, onePromptImages, sameGeneration, withModelGeneration, inheritedGeneration, generatorOf, takesGenerationSettings, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, describeTask, isDescribe, isGptImage, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, mainImageFor, uniqueModelName } from '../graph.mjs';
+import { codexGenerator, withGenerator, onePromptImages, sameGeneration, withModelGeneration, inheritedGeneration, generatorOf, takesGenerationSettings, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, describeTask, isDescribe, isGptImage, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, mainImageFor, uniqueModelName, splitTask, maxSplitImages, splitGrid } from '../graph.mjs';
 import { ButtonHelp } from './ButtonHelp.jsx';
 import { nodeClipboardType, selectedGraph, readNodeClipboard, cloneSelection, copyImageToClipboard } from './clipboard.mjs';
 import { duplicateGesture, dropDrag, handBackSelection, handOverSelection, planDragDuplicate, positionChanges, retargetDrag } from './duplicate-drag.mjs';
@@ -50,6 +50,9 @@ import { ImageEditor } from './ImageEditor.jsx';
 import { ResizeDialog } from './ResizeDialog.jsx';
 import { StoryboardSplitDialog } from './StoryboardSplitDialog.jsx';
 import { panelLayout } from './storyboard-split.mjs';
+import { SplitNode } from './SplitNode.jsx';
+import { splitPlacement, splitSources } from './split-node.mjs';
+import { cutStoredImage, rememberedSplit, rememberSplit } from './split-panels.mjs';
 import { hasGenerationPrompt, imageAspect as pixelAspect, imageAssets, originalAsset, resizedImageData, restoreSizeData } from './image-edits.mjs';
 import { defaultResizeSide, loadResizeImage, resizeAllTargets, resizeTarget, saveResizedImage, shrinkUpload, sizeText } from './image-resize.mjs';
 import { FirstPromptHint, dismissFirstPromptHint, firstPromptHintDismissed, firstPromptStep } from './FirstPromptHint.jsx';
@@ -131,6 +134,7 @@ function Icon({ name, size = 18 }) {
     info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.1"/></>,
     film: <><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m10 9.2 4.8 2.8-4.8 2.8Z"/></>,
     cube: <><path d="m12 3 9 5v8l-9 5-9-5V8Z"/><path d="m3 8 9 5 9-5m-9 5v8m-5-16 9 5"/></>,
+    split: <><rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M9 3v18m6-18v18M3 9h18M3 15h18"/></>,
     sound: <><path d="M11 4 6 8H3v8h3l5 4Z"/><path d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></>,
     muted: <><path d="M11 4 6 8H3v8h3l5 4Z"/><path d="m16 9 6 6m0-6-6 6"/></>,
     mic: <><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8"/></>,
@@ -200,7 +204,7 @@ function PromptInputs({ data, light = false }) {
 
 function FullTextNode(props) {
   const working = useCanvasValue(state => state.activeNodes.has(props.id) || nodeStarting(state.starting, props.id));
-  return <NodeFeedback id={props.id} working={working}>{props.data.task === videoTask ? <VideoPrompt {...props} assetUrl={assetUrl} Icon={Icon}/> : props.data.task === model3dTask ? <Model3dPrompt {...props} assetUrl={assetUrl} Icon={Icon}/> : props.data.collapsed ? <CollapsedNode {...props} kind="text"/> : props.data.task === upscaleTask ? <UpscaleNode {...props}/> : <ExpandedTextNode {...props}/>}</NodeFeedback>;
+  return <NodeFeedback id={props.id} working={working}>{props.data.task === videoTask ? <VideoPrompt {...props} assetUrl={assetUrl} Icon={Icon}/> : props.data.task === model3dTask ? <Model3dPrompt {...props} assetUrl={assetUrl} Icon={Icon}/> : props.data.task === splitTask ? <SplitNode {...props} assetUrl={assetUrl} Icon={Icon}/> : props.data.collapsed ? <CollapsedNode {...props} kind="text"/> : props.data.task === upscaleTask ? <UpscaleNode {...props}/> : <ExpandedTextNode {...props}/>}</NodeFeedback>;
 }
 
 function ExpandedTextNode({ id, data, selected }) {
@@ -423,6 +427,7 @@ function LightNode({ id, type, data, selected }) {
   const template = !isImage && data.template ? { '--template-color': templateColor(data.template) } : undefined, text = String(data.text || ''), sized = textHeight(data);
   if (data.task === videoTask) return <VideoPrompt id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
   if (data.task === model3dTask) return <Model3dPrompt id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
+  if (data.task === splitTask) return <SplitNode id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
   if (data.collapsed) return <article data-feel-node={id} className={`collapsed-node lod-node ${isImage ? 'collapsed-node-image-card' : 'collapsed-node-text-card'}${template ? ' custom-node' : ''}`} style={template}>
     {isImage ? (data.runId || fromModel) && <LodHandle type="target"/> : <PromptInputs data={data} light/>}{isImage ? <LightImage id={id} asset={data.asset} create={view.create} collapsed/> : <Icon name="text" size={26}/>}
     {isImage && data.mask && <ImageMask data={data} preview={false}/>} {view.working && <span className="collapsed-run-dot"/>}{view.error && <span className="collapsed-run-dot failed"/>}<LodHandle type="source"/>
@@ -895,6 +900,8 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const [limitsVersion, setLimitsVersion] = useState(0);
   const [toast, setToast] = useState(''), [viewId, setViewId] = useState(null), [viewSize, setViewSize] = useState(null), [starting, setStarting] = useState(null);
   const [imageEdit, setImageEdit] = useState(null), [modelView, setModelView] = useState(null);
+  // Split grid nodes cutting in this browser: progress while they work, or why the last one failed.
+  const [splitting, setSplitting] = useState(() => new Map()), splittingRef = useRef(new Set());
   const [tab, setTab] = useState('canvas');
   // Node IDs on the board, so History can mark generations whose results were deleted; only while History is open.
   const boardNodeIds = useMemo(() => tab === 'history' ? new Set(nodes.map(node => node.id)) : null, [tab, nodes]);
@@ -1628,6 +1635,17 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
       putNodes(current => nameImageConnections(current, edgeRef.current, added)); putEdges(current => [...current, ...added]); markDirty();
     } catch (error) { notify(error.message); }
   };
+  // A Split grid node fed by the given images, or by the selected ones; it starts with the grid this person chose last.
+  const splitData = () => { const { rows, columns, trim } = rememberedSplit(); return { task: splitTask, splitRows: rows, splitColumns: columns, ...(trim ? {} : { splitTrim: false }) }; };
+  const addSplit = (sourceIds = pageGraph().nodes.filter(node => node.selected && node.type === 'image').map(node => node.id)) => {
+    if (mcpLocked.current || readOnlyRef.current || !loaded || switchingRef.current) return;
+    try {
+      const sources = sourceIds.slice(0, maxSplitImages), node = addText(sources.length ? promptSpot(sources[0]) : undefined, '', null, splitData());
+      if (!sources.length) return;
+      const added = sources.map(source => ({ id: id(), source, target: node.id })); effects.createEdges(added.map(edge => edge.id), added.map(edge => edge.target));
+      putNodes(current => nameImageConnections(current, edgeRef.current, added)); putEdges(current => [...current, ...added]); if (cloud) track('connections_made', { count: added.length }); markDirty();
+    } catch (error) { notify(error.message); }
+  };
   // Selected images and videos connect left to right (then top to bottom), so the leftmost image becomes the start frame and
   // the next the end frame; videos join as references.
   const addVideo = (sourceIds = pageGraph().nodes.filter(node => node.selected && ['image', 'video'].includes(node.type)).sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y).map(node => node.id), model = 'minimax') => {
@@ -1695,6 +1713,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     else if (value?.kind === 'model3d' && cloud) addText(at, '', null, { task: model3dTask, ...rememberedModel3d() });
     else if (value?.kind === 'upload-model' && cloud) { imageDrop.current = point; modelInput.current.click(); }
     else if (value?.kind === 'upscale' && cloud) addText(at, '', null, upscaleData());
+    else if (value?.kind === 'split') addText(at, '', null, splitData());
     else if (value?.kind === 'template') { const template = templates.find(item => item.id === value.id); if (template) addText(at, '', template, {}, 'drop'); }
     // Images still come from a file; they are placed where the item was dropped.
     else if (value?.kind === 'image') { imageDrop.current = point; fileInput.current.click(); }
@@ -2194,6 +2213,16 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     putNodes(current => current.map(item => item.id === nodeId ? { ...item, data: { ...item.data, ...change } } : item));
     markDirty();
   };
+  // A grid chosen on a node is also the next node's (and the dialog's) starting grid. Trimming is stored only when off.
+  const setSplit = (nodeId, change) => {
+    const node = nodeRef.current.find(item => item.id === nodeId);
+    if (mcpLocked.current || readOnlyRef.current || node?.data.task !== splitTask) return;
+    const data = { ...node.data, ...change };
+    if (data.splitTrim !== false) delete data.splitTrim;
+    if (['splitRows', 'splitColumns', 'splitTrim'].every(key => data[key] === node.data[key])) return;
+    checkpoint(); putNodes(current => current.map(item => item.id === nodeId ? { ...item, data } : item)); markDirty();
+    rememberSplit(splitGrid(data));
+  };
   const setVideo = (nodeId, change) => {
     const node = nodeRef.current.find(item => item.id === nodeId);
     if (!cloud || mcpLocked.current || readOnlyRef.current || !isVideo(node) || Object.entries(change).every(([key, value]) => node.data[key] === value)) return;
@@ -2247,7 +2276,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   };
   const disconnectVideo = (nodeId, imageId) => {
     const node = nodeRef.current.find(item => item.id === nodeId);
-    if (mcpLocked.current || readOnlyRef.current || (!isVideo(node) && node?.data.task !== model3dTask)) return;
+    if (mcpLocked.current || readOnlyRef.current || (!isVideo(node) && ![model3dTask, splitTask].includes(node?.data.task))) return;
     checkpoint(); putEdges(current => current.filter(edge => edge.source !== imageId || edge.target !== nodeId)); markDirty();
   };
   const setModeler = (nodeId, modeler) => {
@@ -2718,9 +2747,49 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     return () => { document.removeEventListener('paste', paste); document.removeEventListener('copy', copy); document.removeEventListener('keydown', key); window.removeEventListener('beforeunload', unload); };
   }, [loaded]);
 
+  // A Split grid node cuts each connected image in this browser, as Split into panels does, and places every panel only
+  // once all are stored: one checkpoint and one write, so a single undo removes them. An agent's start_run cuts in the
+  // Worker instead (cloud/mcp-tools.mjs); both place through splitPlacement.
+  const splitState = (nodeId, value) => setSplitting(current => { const next = new Map(current); if (value) next.set(nodeId, value); else next.delete(nodeId); return next; });
+  const placeSplit = (nodeId, cuts, grid) => {
+    if (!alive.current || readOnlyRef.current || mcpLocked.current || switchingRef.current) throw new Error(t('You can only view this board. Ask its owner for edit access.'));
+    if (cloudSession) syncCloud();
+    const node = nodeRef.current.find(item => item.id === nodeId && item.data?.task === splitTask);
+    if (!node) throw new Error(t('This node was deleted while its images were being split.'));
+    const page = nodePage(node, pagesRef.current), z = nextLayer(nodeRef.current), author = cloudSession?.user ? { author: boardAuthor(cloudSession.user) } : {};
+    const placed = splitPlacement({ nodeId, box: cardBox(node), cuts, columns: grid.columns, area: creationGraph(page), names: nodeRef.current, makeId: id,
+      groupName: base => t('{name} panels', { name: base }), data: { createdAt: new Date().toISOString(), ...author } });
+    const nodes = placed.nodes.map((item, index) => assignPage({ ...item, z: Math.min(z + index, maxLayer), selected: false }, page));
+    checkpoint(); effects.createNodes(nodes.map(item => item.id));
+    putNodes(current => [...current, ...nodes]); putEdges(current => [...current, ...placed.edges]); putGroups(current => [...current, ...placed.groups]); markDirty();
+    requestAnimationFrame(() => revealCreated(nodes[0], node));
+    return nodes.length;
+  };
+  const runSplit = async (nodeId, event) => {
+    if (!alive.current || mcpLocked.current || readOnlyRef.current || switchingRef.current || splittingRef.current.has(nodeId)) return;
+    const graph = currentGraph(), node = graph.nodes.find(item => item.id === nodeId), sources = node ? splitSources(graph, nodeId) : [];
+    if (!sources.length) { notify(t('Connect an image first')); return; }
+    if (sources.length > maxSplitImages) { notify(t('Connect at most {count} images', { count: maxSplitImages })); return; }
+    const grid = splitGrid(node.data), count = sources.length * grid.rows * grid.columns, started = Date.now();
+    let done = 0;
+    splittingRef.current.add(nodeId); splitState(nodeId, { done, count }); effects.start(nodeId, event);
+    try {
+      const cuts = [];
+      for (const source of sources) cuts.push({ source, panels: await cutStoredImage(source.data.asset, assetUrl, grid, uploadEdit, () => { if (alive.current) splitState(nodeId, { done: ++done, count }); }) });
+      if (!alive.current) return;
+      const placed = placeSplit(nodeId, cuts, grid);
+      splitState(nodeId, null);
+      track('panels_split', { rows: grid.rows, columns: grid.columns, trimmed: grid.trim, count: placed, via: 'node', duration: Date.now() - started });
+      if (cloud) track('node_created', { nodeType: 'image', via: 'split', count: placed });
+    } catch (error) {
+      effects.failedStart();
+      if (alive.current) splitState(nodeId, { error: error.message });
+    } finally { splittingRef.current.delete(nodeId); }
+  };
   const run = async (nodeId, resumeIntent = null, event, generator) => {
     if (!alive.current || pairing || mcpLocked.current || readOnlyRef.current) return;
     const original = nodeRef.current.find(node => node.id === nodeId), video = original?.data.task === 'video';
+    if (original?.data.task === 'split') { runSplit(nodeId, event); return; }
     generator = cloud ? generator === undefined ? resumeIntent?.generator ?? generatorOf(original) : generator || codexGenerator : codexGenerator;
     if (cloud && [upscaleTask, model3dTask, 'video'].includes(original?.data.task)) generator = generators.nanoBanana;
     const key = generationKey(nodeId, generator);
@@ -3116,7 +3185,8 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   }, [scoped, groups]);
   const lookups = useMemo(() => runLookups(runs), [runs]);
   // Images saved from a 3D model: they need an input point for the model's connection, as generated images do.
-  const modelViewIds = useMemo(() => { const models = new Set(nodes.filter(node => node.type === 'model').map(node => node.id)); return new Set(edges.filter(edge => models.has(edge.source)).map(edge => edge.target)); }, [nodes, edges]);
+  // Images made from a 3D model's view or cut by a Split grid node: their connection from it needs an input point.
+  const modelViewIds = useMemo(() => { const models = new Set(nodes.filter(node => node.type === 'model' || node.data?.task === splitTask).map(node => node.id)); return new Set(edges.filter(edge => models.has(edge.source)).map(edge => edge.target)); }, [nodes, edges]);
   const runPage = pageResolver(pages), pageNames = new Map(pages.map(page => [page.id, page.name]));
   const crowded = useMemo(() => scoped.nodes.reduce((count, node) => count + (node.type === 'image'), 0) > 600, [scoped.nodes]);
   const edgesChanged = changes => { changes = changes.filter(change => !['pending-edge', 'link-over'].includes(flow.getEdge(change.id)?.className)); if (!changes.length || mcpLocked.current) return; putEdges(current => applyEdgeChanges(changes, current)); if (marquee.current?.ids) boxSelect(); if (changes.some(c => c.type !== 'select')) markDirty(); };
@@ -3188,7 +3258,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   // re-renders no card by itself; changing values reach cards through the canvas store below.
   const latest = useRef(null);
   const rename = value => { if (value === null || !readOnlyRef.current) setRenaming(value); };
-  latest.current = { cropImage: nodeId => editImage(nodeId, 'crop'), maskImage: nodeId => editImage(nodeId, 'mask'), resizeImage: nodeId => editImage(nodeId, 'resize'), splitImage, restoreImageSize, removeMask, renameGroup: rename, renameSection: rename, editGroup, editSection, unwrapSection, wrapInSection, sectionResizeStart, sectionResizeEnd, editAnnotation, removeNode: nodeId => removeNodes([nodeId]), fixReadiness, promptFrom, describeImage: imageId => addDescribe([imageId]), upscaleImage: imageId => addUpscale([imageId]), model3dImage: imageId => addModel3d([imageId]), videoImage: imageId => addVideo([imageId]), setVideo, setVideoSpeed, setVideoRole, disconnectVideo, learnVideoMetadata, setModeler, setModel3d, setMeshView, disconnectModel3d: disconnectVideo, saveModelView, turnModel, focusModelSource: id => { if (nodeRef.current.some(node => node.id === id && node.type === 'image')) { setModelView(null); focusNode(id, 'image'); } }, openModel: (id, orbit) => setModelView({ id, orbit }), setUpscale, openRunDetails, checkpoint, cancelCaption, copyImage, copyNodeId,
+  latest.current = { cropImage: nodeId => editImage(nodeId, 'crop'), maskImage: nodeId => editImage(nodeId, 'mask'), resizeImage: nodeId => editImage(nodeId, 'resize'), splitImage, restoreImageSize, removeMask, renameGroup: rename, renameSection: rename, editGroup, editSection, unwrapSection, wrapInSection, sectionResizeStart, sectionResizeEnd, editAnnotation, removeNode: nodeId => removeNodes([nodeId]), fixReadiness, promptFrom, describeImage: imageId => addDescribe([imageId]), upscaleImage: imageId => addUpscale([imageId]), model3dImage: imageId => addModel3d([imageId]), splitGridImage: imageId => addSplit([imageId]), setSplit, disconnectSplit: disconnectVideo, videoImage: imageId => addVideo([imageId]), setVideo, setVideoSpeed, setVideoRole, disconnectVideo, learnVideoMetadata, setModeler, setModel3d, setMeshView, disconnectModel3d: disconnectVideo, saveModelView, turnModel, focusModelSource: id => { if (nodeRef.current.some(node => node.id === id && node.type === 'image')) { setModelView(null); focusNode(id, 'image'); } }, openModel: (id, orbit) => setModelView({ id, orbit }), setUpscale, openRunDetails, checkpoint, cancelCaption, copyImage, copyNodeId,
     // The card's Download saves the image as shown, at full size: a resized copy's original, never the smaller copy.
     downloadNodeImage: nodeId => { const node = nodeRef.current.find(item => item.id === nodeId && item.type === 'image'); if (node?.data.asset) downloadImage(downloadAsset(node), imageName(node)); },
     downloadImages, downloadCount: id => imagesToDownload(id).length, arrange, duplicateNode, saveTemplateFromNode, switchTemplate, setGenerator, requestAccess, setGenerationSettings, clearFocus: () => setFocusId(null), followPeer, returnTo, setVariants, setPromptHeight, setArrowEnd, learnAspect: (asset, aspect) => setLearnedAspects(current => Math.abs((current.get(asset) || 0) - aspect) < .005 ? current : new Map(current).set(asset, aspect)), toggleNodeCollapsed, toggleGroup, ungroup, toggleSlideshow, showSlide,
@@ -3205,7 +3275,13 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     return new Map(nodes.filter(node => node.type === 'text' && node.data?.task === model3dTask).map(node => [node.id, connectedSources(edges, node.id).map(source => byId.get(source)).filter(source => source?.type === 'image')
       .map((source, index) => { const { mask, ...image } = imageReference(source); return { ...image, number: index + 1 }; })]));
   }, [nodes, edges]);
-  const canvasState = { videoInputs, model3dInputs, videoReady: video.ready, videoNote: video.note, imageIds, modelViewIds, latestRun: lookups.latestRun, modelRuns: lookups.modelRuns, activeNodes: lookups.activeNodes, nanoKnown: !!cloudSession?.nano, codexReady: codexReadiness.key === 'ready', runById: lookups.runById, now, starting, focusId, focusControl, highlight, renaming, readinessKey: readiness.key, readinessAction: readiness.action,
+  // Images feeding each Split grid node, numbered in connection order, with their shape for the card's grid preview.
+  const splitInputs = useMemo(() => {
+    const byId = new Map(nodes.map(node => [node.id, node]));
+    return new Map(nodes.filter(node => node.type === 'text' && node.data?.task === splitTask).map(node => [node.id, connectedSources(edges, node.id).map(source => byId.get(source)).filter(source => source?.type === 'image')
+      .map((source, index) => { const { mask, ...image } = imageReference(source); return { ...image, aspect: source.data.aspect || (source.data.pixels ? pixelAspect(source.data.pixels) : 1), number: index + 1 }; })]));
+  }, [nodes, edges]);
+  const canvasState = { videoInputs, model3dInputs, splitInputs, splitting, videoReady: video.ready, videoNote: video.note, imageIds, modelViewIds, latestRun: lookups.latestRun, modelRuns: lookups.modelRuns, activeNodes: lookups.activeNodes, nanoKnown: !!cloudSession?.nano, codexReady: codexReadiness.key === 'ready', runById: lookups.runById, now, starting, focusId, focusControl, highlight, renaming, readinessKey: readiness.key, readinessAction: readiness.action,
     nanoSelectable: nano.selectable, nanoReady: nano.ready, nanoNote: nano.note, nanoShort: nano.short, nanoRequestable: nano.requestable, nanoBudget: nano.budget, falReady: nano.fal, model3dReady: model3d.ready, model3dNote: model3d.note, model3dTripo: cloudSession?.nano?.model3d?.tripo === true, gptSelectable: gpt.selectable, gptReady: gpt.ready, gptNote: gpt.note, gptShort: gpt.short, gptBudget: gpt.budget, userName: cloudSession?.user?.name, inputs: inputs.counts, templates, readOnly, effectNodes: effects.nodes, pending: effects.pending, pendingIds: [...effects.pending.keys()].join(' '), crowded, waitingVideos: waiting.enabled, reducedMotion: waiting.reducedMotion };
   const [canvasStore] = useState(() => createCanvasStore({ detail: 'full', ...canvasState }));
   const [canvas] = useState(() => ({ ...latestCommands(latest), store: canvasStore, dictationLanguage, upscale: cloud, imageEditing: cloud, model3d: cloud, video: cloud, nodeLinks: !!cloudSession }));
@@ -3269,7 +3345,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
 
       <BoardPages pages={pages} active={activePage} peers={cloudSession?.peers || []} readOnly={readOnly} disabled={!loaded || switching || !!transfer || mcpBusy} onSelect={pageId => showPage(pageId)} onAdd={addPage} onRename={renamePage} onDelete={requestPageDelete}/>
       <div className="sidebar-tabs"><button data-tooltip={t('Show creation tools')} className={tab === 'canvas' ? 'active' : ''} onClick={() => setTab('canvas')}>{t('Create')}</button><button data-tooltip={t('View generation history')} className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')}>{t('History')} <small>{runs.length}</small></button></div>
-      {tab === 'canvas' ? <>{!readOnly && <div className="tool-list"><button disabled={!loaded || switching || !!transfer} data-tooltip={withShortcut(t('Add text prompt'), 'prompt.add', shortcuts, mac)} aria-label={t('Add text prompt')} className="add-prompt-tool" {...toolDrag({ kind: 'text' })} onClick={() => addText()}><span className="tool-icon text"><Icon name="text"/></span><span className="tool-name">{t('+ Add text prompt')}</span><span className="tool-short">{t('+ Text prompt')}</span>{shortcutHint('prompt.add', shortcuts, mac) && <kbd>{shortcutHint('prompt.add', shortcuts, mac)}</kbd>}</button><button disabled={!loaded || switching || !!transfer} data-tooltip={cloud ? t('Upload reference images or MP4 videos') : t('Upload reference images')} aria-label={t('Add reference image')} {...toolDrag({ kind: 'image' })} onClick={() => { imageDrop.current = null; fileInput.current.click(); }}><span className="tool-icon image"><Icon name="image"/></span><span className="tool-name">{t('Reference image')}</span><span className="tool-short">{t('Reference')}</span></button><button disabled={!loaded || switching || !!transfer} data-tooltip={t('Describe connected or selected images as text')} aria-label={t('Add describe image node')} {...toolDrag({ kind: 'describe' })} onClick={() => addDescribe()}><span className="tool-icon describe"><Icon name="describe"/></span><span className="tool-name">{t('Describe image')}</span><span className="tool-short">{t('Describe')}</span></button>{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Make larger copies of connected or selected images')} aria-label={t('Add upscale image node')} {...toolDrag({ kind: 'upscale' })} onClick={() => addUpscale()}><span className="tool-icon describe upscale"><Icon name="upscale"/></span><span className="tool-name">{t('Upscale image')}</span><span className="tool-short">{t('Upscale')}</span></button>}{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Turn connected or selected images into 3D models')} aria-label={t('Add 3D model node')} {...toolDrag({ kind: 'model3d' })} onClick={() => addModel3d()}><span className="tool-icon describe"><Icon name="cube"/></span><span className="tool-name">{t('3D model')}</span><span className="tool-short">{t('3D')}</span></button>}{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Make a video from text, images or videos: MiniMax, Omni, Kling or Seedance')} aria-label={t('Add video node')} {...toolDrag({ kind: 'video' })} onClick={() => addVideo()}><span className="tool-icon describe video"><Icon name="film"/></span><span className="tool-name">{t('Video')}</span><span className="tool-short">{t('Video')}</span></button>}{cloud && <button disabled={!loaded || switching || !!transfer} aria-label={t('Upload 3D model')} {...toolDrag({ kind: 'upload-model' })} onClick={() => { imageDrop.current = null; modelInput.current.click(); }}><span className="tool-icon describe"><Icon name="cube"/></span><span className="tool-name">{t('Upload 3D model')}</span><span className="tool-short">{t('Upload 3D')}</span></button>}</div>}<CustomNodesCard cloud={cloud} hosted={hosted} readOnly={readOnly} disabled={!loaded || switching || !!transfer || mcpBusy} templates={templates} error={templatesError} retry={refreshTemplates} toolDrag={toolDrag} add={template => addText(undefined, '', template)} edit={template => setTemplateForm({ template })} view={setTemplateDetails} create={(source = 'sidebar') => { setTemplateInvitation(false); setTemplateForm({ template: null, source }); }} copy={() => setCopyTemplates(true)} invitation={templateInvitation && !readOnly && !modalOpen.current} dismiss={() => { if (cloud) track('tip_event', { tip: 'custom_nodes_invite', action: 'dismissed' }); recordDiscovery({ invitationSeen: true }); setTemplateInvitation(false); }} Icon={Icon}/>{readOnly ? <p className="paste-hint">{t('You can view this board. Ask its owner for edit access to change it.')}</p> : <p className="paste-hint"><kbd>{bindingLabel('Mod+KeyV', mac)}</kbd> {t('Paste text or an image.')}<br/>{t('Drag a node’s output into empty space to add a prompt.')}<br/>{t('Select nodes, then group them with the bottom toolbar.')}</p>}</> : <div className="history-list">{!runs.length && <p className="empty-history">{t('Generations on this board will appear here.')}</p>}{[...runs].reverse().map(run => { const remains = !busy(run) && boardNodeIds ? runRemains(run, boardNodeIds) : null; return <HistoryItem key={run.id} run={run} now={busy(run) ? now : 0} page={pages.length > 1 ? pageNames.get(runPage(run.page)) : ''} canCancel={!readOnly && (!cloud || run.by?.name === cloudSession.user.name)} canvas={canvas} deleted={remains?.deleted || 0} nowhere={!!remains?.nowhere}/>; })}</div>}
+      {tab === 'canvas' ? <>{!readOnly && <div className="tool-list"><button disabled={!loaded || switching || !!transfer} data-tooltip={withShortcut(t('Add text prompt'), 'prompt.add', shortcuts, mac)} aria-label={t('Add text prompt')} className="add-prompt-tool" {...toolDrag({ kind: 'text' })} onClick={() => addText()}><span className="tool-icon text"><Icon name="text"/></span><span className="tool-name">{t('+ Add text prompt')}</span><span className="tool-short">{t('+ Text prompt')}</span>{shortcutHint('prompt.add', shortcuts, mac) && <kbd>{shortcutHint('prompt.add', shortcuts, mac)}</kbd>}</button><button disabled={!loaded || switching || !!transfer} data-tooltip={cloud ? t('Upload reference images or MP4 videos') : t('Upload reference images')} aria-label={t('Add reference image')} {...toolDrag({ kind: 'image' })} onClick={() => { imageDrop.current = null; fileInput.current.click(); }}><span className="tool-icon image"><Icon name="image"/></span><span className="tool-name">{t('Reference image')}</span><span className="tool-short">{t('Reference')}</span></button><button disabled={!loaded || switching || !!transfer} data-tooltip={t('Describe connected or selected images as text')} aria-label={t('Add describe image node')} {...toolDrag({ kind: 'describe' })} onClick={() => addDescribe()}><span className="tool-icon describe"><Icon name="describe"/></span><span className="tool-name">{t('Describe image')}</span><span className="tool-short">{t('Describe')}</span></button>{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Make larger copies of connected or selected images')} aria-label={t('Add upscale image node')} {...toolDrag({ kind: 'upscale' })} onClick={() => addUpscale()}><span className="tool-icon describe upscale"><Icon name="upscale"/></span><span className="tool-name">{t('Upscale image')}</span><span className="tool-short">{t('Upscale')}</span></button>}<button disabled={!loaded || switching || !!transfer} data-tooltip={t('Cut connected or selected images into a grid of panels')} aria-label={t('Add split grid node')} {...toolDrag({ kind: 'split' })} onClick={() => addSplit()}><span className="tool-icon describe upscale"><Icon name="split"/></span><span className="tool-name">{t('Split grid')}</span><span className="tool-short">{t('Split')}</span></button>{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Turn connected or selected images into 3D models')} aria-label={t('Add 3D model node')} {...toolDrag({ kind: 'model3d' })} onClick={() => addModel3d()}><span className="tool-icon describe"><Icon name="cube"/></span><span className="tool-name">{t('3D model')}</span><span className="tool-short">{t('3D')}</span></button>}{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Make a video from text, images or videos: MiniMax, Omni, Kling or Seedance')} aria-label={t('Add video node')} {...toolDrag({ kind: 'video' })} onClick={() => addVideo()}><span className="tool-icon describe video"><Icon name="film"/></span><span className="tool-name">{t('Video')}</span><span className="tool-short">{t('Video')}</span></button>}{cloud && <button disabled={!loaded || switching || !!transfer} aria-label={t('Upload 3D model')} {...toolDrag({ kind: 'upload-model' })} onClick={() => { imageDrop.current = null; modelInput.current.click(); }}><span className="tool-icon describe"><Icon name="cube"/></span><span className="tool-name">{t('Upload 3D model')}</span><span className="tool-short">{t('Upload 3D')}</span></button>}</div>}<CustomNodesCard cloud={cloud} hosted={hosted} readOnly={readOnly} disabled={!loaded || switching || !!transfer || mcpBusy} templates={templates} error={templatesError} retry={refreshTemplates} toolDrag={toolDrag} add={template => addText(undefined, '', template)} edit={template => setTemplateForm({ template })} view={setTemplateDetails} create={(source = 'sidebar') => { setTemplateInvitation(false); setTemplateForm({ template: null, source }); }} copy={() => setCopyTemplates(true)} invitation={templateInvitation && !readOnly && !modalOpen.current} dismiss={() => { if (cloud) track('tip_event', { tip: 'custom_nodes_invite', action: 'dismissed' }); recordDiscovery({ invitationSeen: true }); setTemplateInvitation(false); }} Icon={Icon}/>{readOnly ? <p className="paste-hint">{t('You can view this board. Ask its owner for edit access to change it.')}</p> : <p className="paste-hint"><kbd>{bindingLabel('Mod+KeyV', mac)}</kbd> {t('Paste text or an image.')}<br/>{t('Drag a node’s output into empty space to add a prompt.')}<br/>{t('Select nodes, then group them with the bottom toolbar.')}</p>}</> : <div className="history-list">{!runs.length && <p className="empty-history">{t('Generations on this board will appear here.')}</p>}{[...runs].reverse().map(run => { const remains = !busy(run) && boardNodeIds ? runRemains(run, boardNodeIds) : null; return <HistoryItem key={run.id} run={run} now={busy(run) ? now : 0} page={pages.length > 1 ? pageNames.get(runPage(run.page)) : ''} canCancel={!readOnly && (!cloud || run.by?.name === cloudSession.user.name)} canvas={canvas} deleted={remains?.deleted || 0} nowhere={!!remains?.nowhere}/>; })}</div>}
       <div className="sidebar-bottom"><span className="legend-text"/> {t('Text')} <span className="legend-image"/> {t('Image')}</div>
     </aside>
     <main ref={canvasRef} data-board-tool={tool} onClickCapture={annotationClick} onDoubleClickCapture={annotationClick} onTouchStartCapture={event => { if (toolRef.current !== 'select' && event.target.closest('.react-flow')) event.stopPropagation(); }} onPointerDownCapture={annotationDown} onPointerMoveCapture={annotationMove} onPointerUpCapture={event => annotationUp(event)} onPointerCancelCapture={event => annotationUp(event, true)} onLostPointerCapture={event => annotationUp(event, true)} className={`canvas${fileOver ? ' file-drag-over' : ''}`} inert={switching || !!transfer || !loaded ? true : undefined} onPointerMove={event => { mouse.current = { x: event.clientX, y: event.clientY }; cloudSession?.pointer(flow.screenToFlowPosition(mouse.current)); }} onPointerLeave={() => cloudSession?.pointer(null)} onDragOver={event => { event.preventDefault(); if (mcpLocked.current || readOnly) return; const types = [...event.dataTransfer.types]; if (types.includes(toolType)) event.dataTransfer.dropEffect = 'copy'; else if (types.includes('Files')) { event.dataTransfer.dropEffect = 'copy'; setFileOver(true); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFileOver(false); }} onDrop={event => { event.preventDefault(); setFileOver(false); if (mcpLocked.current || readOnly) return; const position = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); if ([...event.dataTransfer.types].includes(toolType)) dropTool(event.dataTransfer.getData(toolType), position); else addFiles([...event.dataTransfer.files], position); }}>

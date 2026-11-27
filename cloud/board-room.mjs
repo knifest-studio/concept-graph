@@ -1,5 +1,6 @@
 import { isVideo, resolveVideo, videoInput, videoModels } from '../src/video-generation.mjs';
 import { model3dInput, model3dOutputSettings } from '../src/model3d-generation.mjs';
+import { splitSources } from '../src/split-node.mjs';
 import { falVideo, videoRequest, videoFile, storeVideoMp4 } from './video.mjs';
 import { signVideoInput } from './auth.mjs';
 import { YServer } from 'y-partyserver';
@@ -9,7 +10,7 @@ import { assetPattern, imageFormat, imageTypes } from './assets.mjs';
 import { base64, stopsKey, describeCost, describeEstimate, describeModel, describeResult, NanoError, nanoCost, nanoEstimate, nanoModel, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, readImageResponse, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from './nano-banana.mjs';
 import { gptDescribeCost, gptDescribeEstimate, gptDescribeModel, gptDescribeRequest, gptDescribeResult } from './gpt-describe.mjs';
 import { forbiddenRetryDelays, gptImageCost, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, providerFailure, retriesForbidden, serverPlace } from './gpt-image.mjs';
-import { foldRunGroup, generators, hasModelGeneration, imageSize, isDescribe, isSiteGenerator, isUpscale, isModel3d, promptVariants, resolveGeneration, runInputRecord, runSettings, upscalerOf, upscalers, withGenerator } from '../graph.mjs';
+import { foldRunGroup, generators, hasModelGeneration, imageSize, isDescribe, isSiteGenerator, isSplit, isUpscale, isModel3d, promptVariants, resolveGeneration, runInputRecord, runSettings, upscalerOf, upscalers, withGenerator } from '../graph.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
 import { boardAuthor } from '../src/annotations.mjs';
 import { placeRunOutput, placeRunText, runSummary, terminalRun } from '../src/run-outputs.mjs';
@@ -514,6 +515,8 @@ export class BoardRoom extends YServer {
   // board in one turn, so no other edit lands in between, and the board is saved at once in case nobody is connected.
   // Worker RPC: one node as the board holds it now, for tool work done in the Worker (cloud/mcp.mjs).
   mcpNode(nodeId) { return readCloudGraph(this.document).nodes.find(item => item.id === nodeId) || null; }
+  // Worker RPC: the images feeding a Split grid node, in connection order, for start_run to cut in the Worker.
+  mcpSplitSources(nodeId) { return splitSources(readCloudGraph(this.document), nodeId); }
 
   async mcp({ tool: name, args, user, siteOrigin, prepared: given }) {
     const tool = toolByName.get(name);
@@ -526,7 +529,7 @@ export class BoardRoom extends YServer {
         this.broadcastCustomMessage(JSON.stringify({ type: 'chat-message', message }));
         return { value: { message } };
       }
-      if (name === 'start_run') return await this.mcpStart(args.nodeId, user, siteOrigin);
+      if (name === 'start_run' && !given?.split) return await this.mcpStart(args.nodeId, user, siteOrigin);
       if (name === 'cancel_run') return await this.mcpCancel(args.runId, user);
       if (name === 'list_versions') return { value: { versions: (await this.listVersions()).slice(0, args.limit || 50) } };
       if (name === 'restore_version') { const result = await this.restoreVersion({ id: args.versionId, user }); return result.error ? { error: result.error } : { value: result.restored }; }
@@ -557,6 +560,7 @@ export class BoardRoom extends YServer {
     const node = readCloudGraph(this.document).nodes.find(item => item.id === nodeId);
     if (!node) return { error: `Node not found: ${nodeId}` };
     if (node.type !== 'text') return { error: 'Generate from a prompt (a text node).' };
+    if (isSplit(node)) return { error: 'This Split grid node changed while starting. Try again.' };
     if (!isSiteGenerator(node.data.generator) && !isUpscale(node) && !isModel3d(node) && !isVideo(node)) {
       const answer = await this.askTabs(user, { type: 'agent-generate', nodeId });
       if (answer.error) return { error: answer.error };

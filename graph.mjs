@@ -8,6 +8,7 @@ import { validateImageEdits, generationReferences, maskInstruction, imageTitle }
 export { imageTitle };
 import { maxModelBytes } from './src/model-assets.mjs';
 import { modelers, maxModel3dImages, model3dNames, validateModel3d, validateMeshSettings, model3dCardHeight } from './src/model3d-generation.mjs';
+import { maxSplitSide, validSplit } from './src/storyboard-split.mjs';
 export { modelers, modelerOf, maxModel3dImages, model3dModels } from './src/model3d-generation.mjs';
 
 const assetPattern = /^[\da-f-]{36}\.(png|jpg|webp|gif)$/;
@@ -24,7 +25,25 @@ export const upscaleTask = 'upscale';
 export const isUpscale = node => node?.type === 'text' && node.data?.task === upscaleTask;
 export const model3dTask = 'model3d';
 export const isModel3d = node => node?.type === 'text' && node.data?.task === model3dTask;
-export const isGptImage = node => node?.type === 'text' && node.data?.generator === generators.gptImage && !isDescribe(node) && !isUpscale(node) && !isModel3d(node) && !isVideo(node);
+// A split node is a text node that cuts each connected image into a rows × columns grid of panels in the browser (or the
+// Worker, for agents), with no generator and no cost (src/split-node.mjs).
+export const splitTask = 'split';
+export const isSplit = node => node?.type === 'text' && node.data?.task === splitTask;
+export const maxSplitImages = 10;
+// What a split node cuts: its stored grid, or 3 × 3 with trimming until someone chooses.
+export function splitGrid(data = {}) {
+  const rows = data.splitRows ?? 3, columns = data.splitColumns ?? 3;
+  return validSplit(rows, columns) ? { rows, columns, trim: data.splitTrim !== false } : { rows: 3, columns: 3, trim: data.splitTrim !== false };
+}
+function validateSplit(data) {
+  const side = value => value === undefined || (Number.isInteger(value) && value >= 1 && value <= maxSplitSide);
+  if (!side(data.splitRows) || !side(data.splitColumns) || (data.splitRows !== undefined && data.splitColumns !== undefined && !validSplit(data.splitRows, data.splitColumns))) throw new Error('Invalid split grid.');
+  if (data.splitTrim !== undefined && data.splitTrim !== false) throw new Error('Invalid split trimming.');
+}
+// The card's height for a server without the browser's measurement: 202px with one image, each further image's row 59px
+// (measured on the board, Nov 27 2026).
+export const splitCardHeight = (data, images = 1) => 202 + 59 * Math.max(0, images - 1);
+export const isGptImage = node => node?.type === 'text' && node.data?.generator === generators.gptImage && !isDescribe(node) && !isUpscale(node) && !isModel3d(node) && !isVideo(node) && !isSplit(node);
 // A prompt switched to GPT Image keeps a connected main image, or takes the first image connected to it.
 export function mainImageFor(nodes, edges, node) {
   if (!isGptImage(node)) return undefined;
@@ -293,8 +312,9 @@ export function validateGraph(value) {
     if (node.type === 'text' && node.data.labelOutputs !== undefined && typeof node.data.labelOutputs !== 'boolean') throw new Error('Invalid image caption setting.');
     if (node.type === 'text' && node.data.generator !== undefined && !isSiteGenerator(node.data.generator)) throw new Error('Invalid image generator.');
     if (node.type === 'text' && node.data.mainImage !== undefined && (typeof node.data.mainImage !== 'string' || node.data.mainImage.length > 120)) throw new Error('Invalid main image.');
-    if (node.type === 'text' && node.data.generator === generators.gptImage && [upscaleTask, model3dTask, videoTask].includes(node.data.task)) throw new Error('GPT Image only generates images.');
-    if (node.type === 'text' && node.data.task !== undefined && ![describeTask, upscaleTask, model3dTask, videoTask].includes(node.data.task)) throw new Error('Invalid node task.');
+    if (node.type === 'text' && node.data.generator === generators.gptImage && [upscaleTask, model3dTask, videoTask, splitTask].includes(node.data.task)) throw new Error('GPT Image only generates images.');
+    if (node.type === 'text' && node.data.task !== undefined && ![describeTask, upscaleTask, model3dTask, videoTask, splitTask].includes(node.data.task)) throw new Error('Invalid node task.');
+    if (isSplit(node)) validateSplit(node.data);
     if (node.type === 'text' && node.data.upscaler !== undefined && !Object.values(upscalers).includes(node.data.upscaler)) throw new Error('Invalid upscaler.');
     if (node.type === 'text' && node.data.modeler !== undefined && !Object.values(modelers).includes(node.data.modeler)) throw new Error('Invalid 3D modeler.');
     if (isVideo(node)) validateVideo(node.data);
@@ -529,6 +549,7 @@ export function runInputs(graph, nodeId) {
   validateGraph(graph);
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
   const target = nodes.get(nodeId);
+  if (isSplit(target)) throw new Error('Press Split on the node to cut its images.');
   if (target?.type !== 'text' || (!isDescribe(target) && !isUpscale(target) && !isModel3d(target) && !target.data.text.trim() && !target.data.template?.instructions.trim())) throw new Error('Write an image prompt first.');
   const ordered = connectedSources(graph.edges, nodeId).map(id => nodes.get(id)).concat(target);
   let number = 0;
@@ -726,10 +747,11 @@ export const nodeSize = node => isAnnotation(node) ? annotationSize(node) : node
   : { width: node.measured?.width || 310, height: node.measured?.height || (node.type === 'text' ? node.data?.height || 80 : 310 * (node.data?.aspect || 1)) };
 
 // Prompt buttons sit below settings; describe nodes have the same model row, while upscale/3D keep their own controls.
-export const promptRowHeight = node => (takesGenerationSettings(node) ? 28 : 0) + (isUpscale(node) || isModel3d(node) ? 0 : 39);
+export const promptRowHeight = node => (takesGenerationSettings(node) ? 28 : 0) + (isUpscale(node) || isModel3d(node) || isSplit(node) ? 0 : 39);
 // Shared with the canvas, so a server can reserve a prompt's text, settings row and Inputs row without browser measurements.
 export function textNodeSize(node, inputs = false) {
   if (isVideo(node)) return { width: 310, height: 440 };
+  if (isSplit(node)) return { width: 310, height: splitCardHeight(node.data) };
   if (isModel3d(node)) return { width: 310, height: model3dCardHeight(node.data) };
   if (node.data?.height) return { width: 310, height: node.data.height };
   const lines = String(node.data?.text || '').split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 44)), 0);

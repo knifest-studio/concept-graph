@@ -1,47 +1,16 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { canvasBlob, imageCanvas } from './image-edit-canvas.mjs';
 import { loadResizeImage } from './image-resize.mjs';
-import { maxSplitSide, scaleRects, splitPresets, splitRects, validSplit } from './storyboard-split.mjs';
+import { maxSplitSide, splitPresets, validSplit } from './storyboard-split.mjs';
+import { analysedPixels, panelRects, rememberedSplit, rememberSplit, savePanels } from './split-panels.mjs';
 import { keepDialogFocus, restoreDialogFocus } from './dialog-focus.mjs';
 import { plural, t } from './i18n.mjs';
 import './storyboard-split.css';
 
-// Gutters are found on a copy at most this long, fast enough to follow every change of the grid.
-const analysisSide = 1600, remembered = 'concept-graph-split-panels';
-const recall = () => {
-  try { const saved = JSON.parse(localStorage.getItem(remembered)); if (validSplit(saved?.rows, saved?.columns)) return { rows: saved.rows, columns: saved.columns, trim: saved.trim !== false }; } catch {}
-  return { rows: 3, columns: 3, trim: true };
-};
-const remember = choice => { try { localStorage.setItem(remembered, JSON.stringify(choice)); } catch {} };
 const sideValue = value => { const number = Number(value); return Number.isInteger(number) ? number : NaN; };
 
-function analysedPixels(image) {
-  const scale = Math.min(1, analysisSide / Math.max(image.naturalWidth, image.naturalHeight));
-  const width = Math.max(1, Math.round(image.naturalWidth * scale)), height = Math.max(1, Math.round(image.naturalHeight * scale));
-  const canvas = imageCanvas(width, height), ctx = canvas.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(image, 0, 0, width, height);
-  return { width, height, data: ctx.getImageData(0, 0, width, height).data };
-}
-
-// Panels are drawn and uploaded a few at a time; nothing changes on the board until every one is stored.
-async function savePanels(image, rects, asset, upload, progress) {
-  const type = asset.endsWith('.jpg') ? 'image/jpeg' : asset.endsWith('.webp') ? 'image/webp' : 'image/png', saved = Array(rects.length);
-  let next = 0, done = 0;
-  const work = async () => {
-    while (next < rects.length) {
-      const index = next++, rect = rects[index], canvas = imageCanvas(rect.width, rect.height);
-      canvas.getContext('2d').drawImage(image, rect.x, rect.y, rect.width, rect.height, 0, 0, rect.width, rect.height);
-      saved[index] = { asset: await upload(await canvasBlob(canvas, type)), pixels: { width: rect.width, height: rect.height } };
-      progress(++done);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(4, rects.length) }, work));
-  return saved;
-}
-
 export function StoryboardSplitDialog({ node, assetUrl, upload, onApply, onClose, returnFocus }) {
-  const dialog = useRef(null), busyRef = useRef(false), [initial] = useState(recall);
+  const dialog = useRef(null), busyRef = useRef(false), [initial] = useState(rememberedSplit);
   const [image, setImage] = useState(null), [pixels, setPixels] = useState(null), [error, setError] = useState('');
   const [rows, setRows] = useState(String(initial.rows)), [columns, setColumns] = useState(String(initial.columns)), [trim, setTrim] = useState(initial.trim);
   const [busy, setBusy] = useState(false), [saved, setSaved] = useState(0);
@@ -54,13 +23,13 @@ export function StoryboardSplitDialog({ node, assetUrl, upload, onApply, onClose
   }, []);
   useLayoutEffect(() => { if (image) dialog.current?.querySelector('[aria-pressed="true"], .split-presets button')?.focus(); }, [image]);
   const grid = { rows: sideValue(rows), columns: sideValue(columns) }, valid = validSplit(grid.rows, grid.columns);
-  const rects = useMemo(() => valid && pixels && image ? scaleRects(splitRects(pixels, grid.rows, grid.columns, trim), pixels, { width: image.naturalWidth, height: image.naturalHeight }) : null, [valid, pixels, image, grid.rows, grid.columns, trim]);
+  const rects = useMemo(() => valid && pixels && image ? panelRects(image, pixels, { rows: grid.rows, columns: grid.columns, trim }) : null, [valid, pixels, image, grid.rows, grid.columns, trim]);
   const apply = async () => {
     if (busyRef.current || !rects) return;
     busyRef.current = true; setBusy(true); setError(''); setSaved(0);
     try {
       const panels = await savePanels(image, rects, node.data.asset, upload, setSaved);
-      remember({ rows: grid.rows, columns: grid.columns, trim });
+      rememberSplit({ rows: grid.rows, columns: grid.columns, trim });
       await onApply(panels, { rows: grid.rows, columns: grid.columns, trim }); onClose();
     } catch (cause) { setError(cause.message); }
     finally { busyRef.current = false; setBusy(false); }
