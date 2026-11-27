@@ -4,7 +4,7 @@ import { videoStatus } from './video.mjs';
 import { getServerByName } from 'partyserver';
 import { mcpFileAge, mcpUploadAge, sessionIdentity, signMcpFile, signMcpUpload, validateName } from './auth.mjs';
 import { imageFormat, imageTypes, readBody } from './assets.mjs';
-import { base64, nanoStatus } from './nano-banana.mjs';
+import { base64, nanoStatus, personalStatus } from './nano-banana.mjs';
 import { model3dStatus, storeModelGlb } from './model3d.mjs';
 import { gptImageStatus } from './gpt-image.mjs';
 import { canEdit } from './access.mjs';
@@ -51,7 +51,10 @@ const boardName = value => { try { return validateName(value, 80); } catch (caus
 
 // Account tools: what the Worker answers without opening a board.
 const account = {
-  whoami: async (env, user) => ({ user: { name: user.name, email: user.email }, nanoBanana: await nanoStatus(user, env, directory(env)), gptImage: await gptImageStatus(user, env, directory(env)), model3d: await model3dStatus(user, env, directory(env)), video: await videoStatus(user, env, directory(env)) }),
+  whoami: async (env, user) => {
+    const store = directory(env), role = await store.siteRole(user.email), own = value => personalStatus(value, role);
+    return { user: { name: user.name, email: user.email }, nanoBanana: own(await nanoStatus(user, env, store)), gptImage: own(await gptImageStatus(user, env, store)), model3d: own(await model3dStatus(user, env, store)), video: own(await videoStatus(user, env, store)) };
+  },
   list_boards: async (env, user) => ({ boards: (await directory(env).boardsFor(user.email)).map(brief) }),
   create_board: async (env, user, args) => {
     const store = directory(env), board = await store.createBoard(boardName(args.name), user);

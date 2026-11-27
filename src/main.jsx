@@ -756,14 +756,16 @@ function GenerationControl({ status, version, readiness, required = true, helper
 function SiteLimits({ status }) {
   const models = [[generators.nanoBanana, 'Nano Banana', status], [generators.gptImage, 'GPT Image', status.gptImage]].filter(([, , provider]) => provider);
   const usable = models.filter(([, , provider]) => provider.configured && provider.allowed), shown = usable[0]?.[2];
-  const left = shown ? Math.max(0, shown.dailyImages - shown.usedToday) : 0, money = shown ? Math.max(0, shown.monthlyUsd - shown.teamSpentUsd) : 0;
+  // The team's budget comes only to site admins; everyone else sees their own day, and a line once the month's budget is used up.
+  const left = shown ? Math.max(0, shown.dailyImages - shown.usedToday) : 0, team = typeof shown?.monthlyUsd === 'number', money = team ? Math.max(0, shown.monthlyUsd - shown.teamSpentUsd) : 0;
   return <section className="generation-providers">
     {shown && <>
       <div className="usage-heading"><strong>{usable.map(([, name]) => name).join(' · ')}</strong>{usable.length > 1 && <span className="shared-limit">{t('shared limit')}</span>}</div>
       <div className="usage-window"><div><span>{t('Today')}</span><strong>{t('{left} of {limit} left', { left, limit: shown.dailyImages })}</strong></div>
         <progress max={shown.dailyImages} value={left} aria-label={t('Images left today')}/></div>
-      <div className="usage-window"><div><span>{t('Team this month')}</span><strong>{t('{left} of {limit} left', { left: dollars(money), limit: dollars(shown.monthlyUsd) })}</strong></div>
-        <progress max={shown.monthlyUsd} value={money} aria-label={t('Team budget left this month')}/></div>
+      {team && <div className="usage-window"><div><span>{t('Team this month')}</span><strong>{t('{left} of {limit} left', { left: dollars(money), limit: dollars(shown.monthlyUsd) })}</strong></div>
+        <progress max={shown.monthlyUsd} value={money} aria-label={t('Team budget left this month')}/></div>}
+      {shown.budgetUsedUp && <p><span>{t('Team budget for this month is used up')}</span></p>}
     </>}
     {models.filter(([, , provider]) => !(provider.configured && provider.allowed)).map(([id, name, provider]) => <p key={id}><strong>{name}</strong><span>{nanoState(provider, id).note}</span></p>)}
   </section>;
