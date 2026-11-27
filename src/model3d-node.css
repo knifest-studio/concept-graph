@@ -54,7 +54,6 @@
 .mesh-slider input[type=range]:disabled{cursor:default}
 .mesh-faces input[type=number]:disabled{opacity:.55}
 .mesh-body small.mesh-note{font-size:10px;line-height:1.5;color:var(--muted)}
-.mesh-body small.mesh-clamp{font-size:10px;line-height:1.5;color:var(--upscale)}
 .mesh-body small.mesh-issue{font-size:10px;line-height:1.5;color:var(--error)}
 .mesh-body .node-error{margin:0 16px}
 .mesh-light-inputs{margin:0 16px;font-size:12px;line-height:1.6;color:var(--muted)}

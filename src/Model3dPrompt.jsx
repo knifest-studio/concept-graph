@@ -35,18 +35,6 @@ const poseLabels = { 'as-is': 'As drawn', 'a-pose': 'A-pose', 't-pose': 'T-pose'
 const tierLabels = { 'extreme-low': 'Lowest detail', low: 'Low detail', medium: 'Medium detail', high: 'High detail', 'extreme-high': 'Highest detail' };
 const count = value => Number(value).toLocaleString(language());
 
-function clampLines(resolved) {
-  const { requested, applied, unsupported, modeler } = resolved, name = modelerLabels[modeler];
-  return Object.keys(unsupported).flatMap(key => {
-    if (key === 'meshFaces' && applied.meshFaces !== undefined) return [t('Polycount {requested} → {applied} for this model', { requested: count(requested.meshFaces), applied: count(applied.meshFaces) })];
-    if (key === 'meshTexture' && applied.meshTexture !== undefined) return [t('Texture {requested} → {applied} for this model', { requested: t(textureLabels[requested.meshTexture]), applied: t(textureLabels[applied.meshTexture]) })];
-    if (key === 'meshQuad' && requested.meshQuad) return [t('{model} makes triangles only.', { model: `${name} ${tripoVersions[applied.meshVersion]?.name || ''}`.trim() })];
-    if (key === 'meshPbr' && requested.meshPbr) return [t('PBR isn’t available on this model.')];
-    if (key === 'meshGeometry' && requested.meshGeometry === 'detailed') return [t('Detailed geometry is only on Tripo HD.')];
-    return [];
-  });
-}
-
 // One choice from a short list, as a row of buttons. A choice with a single option is a fact about the model, so it
 // reads as text, not as a button that can't be pressed.
 function Segments({ label, value, options, disabled, onChange, hint }) {
@@ -86,7 +74,7 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
   const runTip = unset ? t('3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.') : !state.ready ? state.note : resolved.blocked ? t(resolved.issues[0].reason)
     : t('Generate {models} with {model} · about ${price}', { models: plural(models, '{count} model', '{count} models'), model: version, price });
   const canCancel = state.starting || state.byName === state.userName, views = resolved.views, versions = model3dVersions(modeler);
-  const roles = spec.views === 'roles', clamps = clampLines(resolved), hidden = data.settingsHidden === true, toggle = hidden ? t('Show settings') : t('Hide settings');
+  const roles = spec.views === 'roles', hidden = data.settingsHidden === true, toggle = hidden ? t('Show settings') : t('Hide settings');
   // Meshy 7.1 only asks which image is the front. The new front swaps sides with the old one, so the sides set for Tripo HD
   // or Hunyuan are still there after switching back.
   const sideOf = image => data.meshViews?.[image.nodeId] ?? meshViews[state.images.indexOf(image)] ?? 'right';
@@ -131,7 +119,6 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
       {(spec.faces || spec.faceOptions) && <Polycount resolved={resolved} disabled={disabled} set={set} name={modelerLabels[modeler]}/>}
     </div>
     <Segments label={t('Generations')} value={applied.meshCount} disabled={disabled} onChange={value => set({ meshCount: value === 1 ? undefined : value })} options={model3dCounts.map(value => [value, String(value)])}/>
-    {clamps.map(line => <small className="mesh-clamp" key={line}>{line}</small>)}
     {resolved.issues.filter(issue => !issue.nodeIds.length).map((issue, index) => <small className="mesh-issue" role="alert" key={index}>{t(issue.reason)}</small>)}
     {!unset && !state.ready && state.note && <small className="mesh-issue">{state.note}</small>}
     {unset && <small className="mesh-issue">{t('3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.')}</small>}

@@ -22,15 +22,6 @@ const providerTips = {
 const versionLabels = { 'v3.0': 'v3.0', 'v2.0': 'v2.0 Smart', 'v1.0': 'v1.0 Basic' };
 const topologyLabels = { triangle: 'Triangles', quad: 'Quads', ngon: 'N-gons' };
 
-function clampLines(resolved) {
-  const { requested, applied, unsupported } = resolved;
-  return Object.keys(unsupported).flatMap(key => {
-    if (key === 'retopoFaces' && Number.isFinite(applied.retopoFaces)) return [t('Polycount {requested} → {applied} for this model', { requested: count(requested.retopoFaces), applied: count(applied.retopoFaces) })];
-    if (key === 'retopoTopology') return [t('Topology {requested} → {applied} for this model', { requested: t(topologyLabels[requested.retopoTopology]), applied: t(topologyLabels[applied.retopoTopology]) })];
-    return [];
-  });
-}
-
 function Segments({ label, value, options, disabled, onChange }) {
   if (options.length === 1) return <div className="mesh-field mesh-fixed"><span>{label}</span><strong>{options[0][1]}</strong></div>;
   return <div className="mesh-field"><span>{label}</span><div className="mesh-segments" role="radiogroup" aria-label={label}>
@@ -82,7 +73,6 @@ export function RetopoPrompt({ id, data, assetUrl, Icon }) {
       {applied.retopoUv !== undefined && spec.uv?.includes(applied.retopoVersion) && <label className="mesh-check mesh-pbr"><input type="checkbox" checked={applied.retopoUv} disabled={disabled} onChange={event => set({ retopoUv: event.target.checked ? undefined : false })}/>{t('Unwrap UVs')}</label>}
       {applied.retopoBake !== undefined && (spec.bake === true || spec.bake.includes(applied.retopoVersion)) && <label className="mesh-check mesh-pbr"><input type="checkbox" checked={applied.retopoBake} disabled={disabled} onChange={event => set({ retopoBake: event.target.checked ? undefined : false })}/>{t('Keep textures')}</label>}
     </div>
-    {clampLines(resolved).map(line => <small className="mesh-clamp" key={line}>{line}</small>)}
     {resolved.issues.filter(issue => !issue.nodeIds.length && state.models.length).map((issue, index) => <small className="mesh-issue" role="alert" key={index}>{t(issue.reason)}</small>)}
     {!unset && !state.ready && state.note && <small className="mesh-issue">{state.note}</small>}
     {failed}
