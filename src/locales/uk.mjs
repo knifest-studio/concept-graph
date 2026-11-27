@@ -1302,7 +1302,6 @@ export default {
   'Save failed': 'Не вдалося зберегти',
   'Synchronizing…': 'Синхронізуємо…',
   'Could not load': 'Не вдалося завантажити',
-  'Live': 'Наживо',
   'Offline · edits kept in this tab': 'Офлайн · зміни збережено в цій вкладці',
   'Connecting…': 'Підключаємося…',
   'Exporting board…': 'Експортуємо дошку…',
