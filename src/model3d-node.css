@@ -11,7 +11,9 @@
 .model3d-prompt .text-node-collapse:disabled{cursor:default}
 .mesh-body>*:not(.upscale-settings){margin:0 16px}
 .mesh-models{position:relative;padding-bottom:0;padding-right:46px}
-.mesh-models>.mesh-settings-toggle{position:absolute;right:12px;top:11px;padding:0;display:grid;place-items:center}
+/* A card control like the header's collapse button, not one more model chip: no frame, muted until hovered. */
+.mesh-models>.mesh-settings-toggle{position:absolute;right:12px;top:11px;padding:0;display:grid;place-items:center;width:27px;height:27px;border:0;border-radius:6px;background:transparent;color:var(--muted)}
+.upscale-settings.mesh-models>.mesh-settings-toggle:is(:hover,:focus-visible):not(:disabled){background:var(--soft-blue);color:var(--blue)}
 .mesh-models .upscale-options button{padding:5px 8px}
 .mesh-field{display:flex;flex-direction:column;gap:4px;min-width:0}
 .mesh-field>span:first-child{font-size:10px;font-weight:600;color:var(--muted)}
