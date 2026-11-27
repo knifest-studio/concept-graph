@@ -141,7 +141,7 @@ runtimeTest('stale and multiple masks fail before quota reservation or a paid re
 });
 
 test('settings use the company key, the existing limits and only a loopback endpoint override', () => {
-  assert.deepEqual(gptImageSettings({}), { configured: false, provider: 'openai', dailyImages: 300, monthlyUsd: 300, endpoint: 'https://api.openai.com' });
+  assert.deepEqual(gptImageSettings({}), { configured: false, provider: 'openai', dailyImages: 300, monthlyUsd: 600, endpoint: 'https://api.openai.com' });
   assert.deepEqual(gptImageSettings({ OPENAI_API_KEY: 'key', NANO_BANANA_DAILY_IMAGES: '2', NANO_BANANA_MONTHLY_USD: '1.25', GPT_IMAGE_ENDPOINT: 'http://127.0.0.1:8789/path' }),
     { configured: true, provider: 'openai', dailyImages: 2, monthlyUsd: 1.25, endpoint: 'http://127.0.0.1:8789' });
   assert.equal(gptImageSettings({ OPENAI_API_KEY: '  ', GEMINI_API_KEY: 'key' }).configured, false);

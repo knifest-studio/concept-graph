@@ -111,7 +111,7 @@ Reference images are sent no larger than the provider can use; the board always 
    ```
 
    Then choose who may use it in **Team access** on the boards page (see below). Everyone else can still sign in and use their own Codex.
-3. Limits are variables in `cloud/wrangler.jsonc`: `NANO_BANANA_DAILY_IMAGES` (images per person per UTC day, 300) and `NANO_BANANA_MONTHLY_USD` (the team's spend per UTC calendar month, $300). The code falls back to the same 300 and $300 when a variable is missing or unreadable, and a test keeps the two in step. Edit the values and run `npm run cloud:deploy`; `0` stops generation through both site providers.
+3. Limits are variables in `cloud/wrangler.jsonc`: `NANO_BANANA_DAILY_IMAGES` (images per person per UTC day, 300) and `NANO_BANANA_MONTHLY_USD` (the team's spend per UTC calendar month, $600). The code falls back to the same 300 and $600 when a variable is missing or unreadable, and a test keeps the two in step. Edit the values and run `npm run cloud:deploy`; `0` stops generation through both site providers.
 
 Without `GEMINI_API_KEY`, no Nano Banana button is offered; the model-options menu explains **Nano Banana isn’t set up on this site**. Also set a budget alert in Google Cloud: the monthly cap is the site's own estimate, not a limit Google enforces.
 
