@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useState } from 'react';
 import { Handle, Position } from '@xyflow/react';
 import { useCanvas, useCanvasValue, useDetail } from './canvas-context.jsx';
 import { shallowEqual } from './canvas-store.mjs';
@@ -6,6 +6,7 @@ import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { lodHandleProps } from './canvas.mjs';
 import { maxSplitImages, splitGrid } from '../graph.mjs';
 import { maxSplitSide, splitPresets, validSplit } from './storyboard-split.mjs';
+import { knownCut, previewCut } from './split-panels.mjs';
 import { plural, t } from './i18n.mjs';
 import './split-node.css';
 
@@ -22,11 +23,29 @@ function SideField({ label, value, other, disabled, save }) {
     onChange={event => setDraft(event.target.value)} onBlur={commit} onKeyDown={event => { event.stopPropagation(); if (event.key === 'Enter') event.currentTarget.blur(); }}/></label>;
 }
 
-// Even lines over a thumbnail show the chosen grid; trimming only moves the cuts onto the gutters nearby.
-const GridLines = ({ rows, columns }) => <span className="split-lines" aria-hidden="true">
-  {Array.from({ length: rows - 1 }, (_, index) => <i key={`r${index}`} style={{ top: `${(index + 1) * 100 / rows}%` }}/>)}
-  {Array.from({ length: columns - 1 }, (_, index) => <b key={`c${index}`} style={{ left: `${(index + 1) * 100 / columns}%` }}/>)}
-</span>;
+// Each connected image as it will be cut: an outline round every panel, numbered in reading order, and what trimming drops
+// shaded. The cut is worked out as the cut itself does it (src/split-panels.mjs), only at full detail; zoomed out the card
+// keeps the last one. Until it is known, the outlines of the last grid stay, or even cuts show.
+const evenCut = ({ rows, columns }) => Array.from({ length: rows * columns }, (_, index) => ({ x: (index % columns) / columns, y: Math.floor(index / columns) / rows, width: 1 / columns, height: 1 / rows }));
+function CutPreview({ asset, aspect = 1, grid, assetUrl, active }) {
+  const [shown, setShown] = useState(() => knownCut(asset, grid) || evenCut(grid));
+  useEffect(() => {
+    const known = knownCut(asset, grid);
+    if (known) { setShown(known); return; }
+    if (!active) return;
+    let live = true;
+    previewCut(asset, assetUrl, grid).then(cut => { if (live) setShown(cut); }, () => { if (live) setShown(evenCut(grid)); });
+    return () => { live = false; };
+  }, [asset, grid.rows, grid.columns, grid.trim, active]);
+  const numbered = shown.length <= 16, box = rect => ({ left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.width * 100}%`, height: `${rect.height * 100}%` });
+  // Shaded: the whole image less every panel.
+  const dropped = `M0 0H1V1H0Z ${shown.map(rect => `M${rect.x} ${rect.y}h${rect.width}v${rect.height}h${-rect.width}Z`).join(' ')}`;
+  return <span className="split-preview" style={{ aspectRatio: `1 / ${aspect}`, width: `min(100%, ${Math.round(200 / aspect)}px)` }} aria-hidden="true">
+    <img src={assetUrl(asset)} alt="" loading="lazy" draggable="false"/>
+    <svg viewBox="0 0 1 1" preserveAspectRatio="none"><path d={dropped} fillRule="evenodd"/></svg>
+    {shown.map((rect, index) => <i key={index} style={box(rect)}>{numbered && <b>{index + 1}</b>}</i>)}
+  </span>;
+}
 
 // A Split grid node cuts every connected image into the same grid, with no generator and no cost. The card grows with its
 // images; zoomed out it draws the same rows, inert, so its size and links stay put.
@@ -61,9 +80,9 @@ export function SplitNode({ id, data, assetUrl, Icon }) {
       </div>
       <section className="split-inputs" aria-label={t('Inputs')}>
         {state.images.length ? state.images.map(image => <div key={image.nodeId} className="split-input">
-          <span className="split-thumb" style={{ aspectRatio: `1 / ${image.aspect || 1}` }}>{image.asset && <img src={assetUrl(image.asset)} alt="" loading="lazy" draggable="false"/>}<GridLines rows={rows} columns={columns}/></span>
-          <span className="split-input-number">#{image.number}</span><span className="split-input-name">{image.label}</span>
-          <button type="button" className="split-input-remove" disabled={disabled} aria-label={t('Disconnect image #{number}', { number: image.number })} data-tooltip={t('Disconnect image #{number}', { number: image.number })} onClick={() => canvas.disconnectSplit(id, image.nodeId)}><Icon name="close" size={12}/></button>
+          <div className="split-input-head"><span className="split-input-number">#{image.number}</span><span className="split-input-name">{image.label}</span>
+            <button type="button" className="split-input-remove" disabled={disabled} aria-label={t('Disconnect image #{number}', { number: image.number })} data-tooltip={t('Disconnect image #{number}', { number: image.number })} onClick={() => canvas.disconnectSplit(id, image.nodeId)}><Icon name="close" size={12}/></button></div>
+          {image.asset && <CutPreview asset={image.asset} aspect={image.aspect} grid={{ rows, columns, trim }} assetUrl={assetUrl} active={!light}/>}
         </div>) : <p className="split-empty">{t('Connect 1–{count} images.', { count: maxSplitImages })}</p>}
       </section>
       {tooMany && <small className="split-issue" role="alert">{t('Connect at most {count} images', { count: maxSplitImages })}</small>}

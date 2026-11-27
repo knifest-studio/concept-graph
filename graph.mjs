@@ -42,9 +42,9 @@ function validateSplit(data) {
   if (!side(data.splitRows) || !side(data.splitColumns) || (data.splitRows !== undefined && data.splitColumns !== undefined && !validSplit(data.splitRows, data.splitColumns))) throw new Error('Invalid split grid.');
   if (data.splitTrim !== undefined && data.splitTrim !== false) throw new Error('Invalid split trimming.');
 }
-// The card's height for a server without the browser's measurement: 202px with one image, each further image's row 59px
-// (measured on the board, Nov 27 2026).
-export const splitCardHeight = (data, images = 1) => 202 + 59 * Math.max(0, images - 1);
+// The card's height for a server without the browser's measurement: 347px with one 5:3 sheet, each further one 205px
+// (measured on the board, Nov 27 2026; a sheet's preview is as tall as its shape makes it, at most 200px).
+export const splitCardHeight = (data, images = 1) => 142 + 205 * Math.max(1, images);
 export const isGptImage = node => node?.type === 'text' && node.data?.generator === generators.gptImage && !isDescribe(node) && !isUpscale(node) && !isModel3d(node) && !isRetopo(node) && !isVideo(node) && !isSplit(node);
 // A prompt switched to GPT Image keeps a connected main image, or takes the first image connected to it.
 export function mainImageFor(nodes, edges, node) {

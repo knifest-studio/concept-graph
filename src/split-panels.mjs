@@ -51,3 +51,24 @@ export async function cutStoredImage(asset, assetUrl, grid, upload, progress = (
   const { image } = await loadResizeImage(asset, assetUrl);
   return savePanels(image, panelRects(image, analysedPixels(image), grid), asset, upload, progress);
 }
+
+// Where a Split grid node will cut each image, for its preview: the same analysis as the cut itself, as shares of the
+// image's width and height. Results are kept per image and grid, so toggling back is instant; the analysed pixels of the
+// last few images are kept too (about 6 MB each), and images are analysed one at a time.
+const cutShares = new Map(), analysed = new Map(), keptImages = 3, keptCuts = 300;
+let queue = Promise.resolve();
+const remembered = (map, key, value, most) => { map.delete(key); map.set(key, value); if (map.size > most) map.delete(map.keys().next().value); return value; };
+const cutKey = (asset, { rows, columns, trim }) => `${asset} ${rows}x${columns}${trim ? ' trim' : ''}`;
+export const knownCut = (asset, grid) => cutShares.get(cutKey(asset, grid));
+export function previewCut(asset, assetUrl, grid) {
+  const key = cutKey(asset, grid);
+  if (cutShares.has(key)) return Promise.resolve(cutShares.get(key));
+  let pixels = analysed.get(asset);
+  if (!pixels) {
+    pixels = remembered(analysed, asset, queue.then(() => loadResizeImage(asset, assetUrl)).then(({ image }) => analysedPixels(image)), keptImages);
+    // A failed image is tried again next time and does not hold up the others.
+    queue = pixels.catch(() => { analysed.delete(asset); });
+  }
+  return pixels.then(image => remembered(cutShares, key, splitRects(image, grid.rows, grid.columns, grid.trim)
+    .map(rect => ({ x: rect.x / image.width, y: rect.y / image.height, width: rect.width / image.width, height: rect.height / image.height })), keptCuts));
+}

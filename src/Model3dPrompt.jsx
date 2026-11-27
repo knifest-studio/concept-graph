@@ -14,7 +14,9 @@ const noImages = [];
 const busy = run => ['running', 'queued'].includes(run?.status);
 const money = value => value.toFixed(2);
 export const modelerLabels = Object.freeze({ tripo: 'Tripo HD', tripoSmart: 'Smart Mesh', meshy: 'Meshy 7.1', meshySmart: 'Meshy T2.5', hunyuan: 'Hunyuan', trellis: 'TRELLIS', rodin: 'Rodin' });
-const modelerOrder = [modelers.tripo, modelers.tripoSmart, modelers.meshy, modelers.meshySmart, modelers.hunyuan, modelers.trellis, modelers.rodin];
+// Cheapest first, priced at each model's default settings; on a tie the one that can cost less (no texture) goes first.
+const priceAt = (modeler, data) => resolveModel3d({ data: { modeler, ...data } }).callUsd;
+const modelerOrder = Object.values(modelers).sort((a, b) => priceAt(a) - priceAt(b) || priceAt(a, { meshTexture: 'none' }) - priceAt(b, { meshTexture: 'none' }));
 // Analytics keep the names the chips had before Smart Mesh, so earlier clicks still group with new ones.
 export const modelerAnalytics = Object.freeze({ tripo: 'Tripo', tripoSmart: 'Tripo Smart Mesh', meshy: 'Meshy 7.1', meshySmart: 'Meshy T2.5', hunyuan: 'Hunyuan 3D', trellis: 'TRELLIS 2', rodin: 'Rodin' });
 // Chip tooltips: what each generator suits. Tripo/Hunyuan/Rodin/TRELLIS notes from 2026 comparisons read 2026-11-14
