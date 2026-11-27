@@ -210,6 +210,11 @@ button,a,.image-collapse,.image-prompt-from,.image-expand,.image-shade{transitio
 .codex-install-progress progress{display:block;width:100%;height:8px;margin:0 0 22px;accent-color:var(--purple)}.codex-install-card .codex-install-error{color:var(--error);overflow-wrap:anywhere}
 /* Zoomed-out cards (LightNode): the full cards' geometry without shadows, hover effects or controls. */
 .react-flow__node .lod-node{box-shadow:none}
+/* An invisible area round each port that can be dragged from or onto, so it is easier to hit: wide outside the card, barely
+   inside it so the card's own fields stay clickable, and never smaller on screen when zoomed out (--zoom is set on the canvas). */
+.react-flow__handle.connectable::before{--reach:calc(-1 * max(10px, 10px / var(--zoom,1)));--far:calc(-1 * max(14px, 14px / var(--zoom,1)));content:'';position:absolute;inset:var(--reach)}
+.react-flow__handle-left.connectable::before{inset:var(--reach) -4px var(--reach) var(--far)}
+.react-flow__handle-right.connectable::before{inset:var(--reach) var(--far) var(--reach) -4px}
 .lod-handle{position:absolute;top:50%;z-index:4;width:10px;height:10px;border:2px solid var(--bg);border-radius:50%;background:var(--blue);pointer-events:none}
 .lod-handle.target{left:-5px;transform:translate(-50%,-50%)}
 .lod-handle.source{right:-5px;transform:translate(50%,-50%)}

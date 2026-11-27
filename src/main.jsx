@@ -12,7 +12,7 @@ import { promptAnalytics } from './generation-analytics.mjs';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useContext, useId } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createPortal, flushSync } from 'react-dom';
-import { ReactFlow, ReactFlowProvider, Background, BaseEdge, getBezierPath, Handle, useUpdateNodeInternals, NodeResizer, NodeResizeControl, Position, SelectionMode, ViewportPortal, applyNodeChanges, applyEdgeChanges, addEdge, useReactFlow, useNodesInitialized, useStore, useStoreApi } from '@xyflow/react';
+import { ReactFlow, ReactFlowProvider, Background, BaseEdge, getBezierPath, Handle, useUpdateNodeInternals, NodeResizer, NodeResizeControl, Position, SelectionMode, ViewportPortal, applyNodeChanges, applyEdgeChanges, useReactFlow, useNodesInitialized, useStore, useStoreApi } from '@xyflow/react';
 // React Flow's own drag helper (pinned by @xyflow/react), so the selection box's inside drags a selection like React Flow does.
 import { XYDrag } from '@xyflow/system';
 import '@xyflow/react/dist/style.css';
@@ -25,6 +25,7 @@ import { historyPeople as peopleInHistory, runsBy } from './history-filter.mjs';
 import { duplicateGesture, dropDrag, handBackSelection, handOverSelection, planDragDuplicate, positionChanges, retargetDrag } from './duplicate-drag.mjs';
 import './duplicate-drag.css';
 import { connectionColor, edgeDropCreatesPrompt, promptOverflows, arrowTargetAt, boardExtent, detachArrows, slideshowState, steppedSlide, slideshowOf, frameBox, foldedShift, cleanGroups, pruneGroups, ungroupTargets, canvasView, createViewCache, viewSize as measureView, visibleTitles, lodHandleProps, moveGroup, sectionContents, captureSections, moveCaptured, wrapBounds, alignSelection, freshOutputNodes, mergeAddedGroups, preserveFreshOutputGroups, mergeRemoteImageCaptions, preserveRemoteImageCaptions, stampTargetAt, attachStampAt, boxTouches, boxSelection, reselect, selectionBounds } from './canvas.mjs';
+import { batchKinds, connectionPlan, readingOrder } from './multi-connect.mjs';
 import { cloudHelperDownload, fetchHelperArchive, helperOutdated } from './helper-download.mjs';
 import { detectPlatform, loopbackBlocked } from './platform-detection.mjs';
 import { useCanvasImage, useImageButtonZoom } from './canvas-image-hooks.jsx';
@@ -609,6 +610,23 @@ function OverEdge({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPo
   const clip = `link-over${useId().replace(/[^\w-]/g, '')}`, [path] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition }), box = data.clip;
   return <><clipPath id={clip}><rect x={box.x} y={box.y} width={box.width} height={box.height} rx="10"/></clipPath><path d={path} className="react-flow__edge-path" style={style} clipPath={`url(#${clip})`}/></>;
 }
+// Where a card's output port is on the canvas; a card scrolled out of view and never measured uses its right edge.
+const outputPoint = node => {
+  const at = node?.internals.positionAbsolute, port = node?.internals.handleBounds?.source?.[0];
+  if (!at) return null;
+  return port ? { x: at.x + port.x + port.width / 2, y: at.y + port.y + port.height / 2 } : { x: at.x + (node.measured?.width ?? node.width ?? 0), y: at.y + (node.measured?.height ?? node.height ?? 0) / 2 };
+};
+// The line being dragged, plus one from every other selected input that the drop will connect (multi-connect.mjs).
+function ConnectionLine({ fromNode, toNode, fromX, fromY, fromPosition, toX, toY, toPosition, connectionLineStyle }) {
+  const canvas = useCanvas(), lookup = useStoreApi().getState().nodeLookup;
+  const curve = (x, y, position) => getBezierPath({ sourceX: x, sourceY: y, sourcePosition: position, targetX: toX, targetY: toY, targetPosition: toPosition })[0];
+  return <g>
+    {canvas.connectionLines(fromNode.id, toNode?.id).map(flowId => { const start = outputPoint(lookup.get(flowId)); return start && <path key={flowId} d={curve(start.x, start.y, Position.Right)} fill="none" className="react-flow__connection-path" style={connectionLineStyle}/>; })}
+    <path d={curve(fromX, fromY, fromPosition)} fill="none" className="react-flow__connection-path" style={connectionLineStyle}/>
+  </g>;
+}
+// Ports snap a dragged connection from this far, in canvas units (React Flow's default is 20).
+const connectionRadius = 32;
 const edgeTypes = { feedback: FeedbackEdge, pending: PendingEdge, numbered: NumberedEdge, over: OverEdge };
 // Constant props: React Flow copies changed props into its store, and every copy re-runs every card's and edge's selector.
 // As in FigJam, Shift (or ⌘) toggles a card in or out of the selection, and a Shift drag starts on empty canvas like any box.
@@ -3018,6 +3036,38 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   };
   const agentRunRef = useRef(agentRun); agentRunRef.current = agentRun;
   const cancel = async runId => { pendingIntent.current = null; try { if (cloudSession) { if (!cloudSession.paired && !cloudSession.jobs.remote(runId)) return cloudSession.openPair(() => cancel(runId)); await cloudSession.jobs.cancel(runId); } else await api(`${boardPath}/runs/${runId}/cancel`, { method: 'POST' }); } catch (error) { notify(error.message); } };
+  // Several selected images, videos or 3D models dragged from one of them connect together, in reading order, each within
+  // the target's own limits (multi-connect.mjs). Kept from connectStart to connectEnd; `plans` caches the targets passed.
+  const connectBatch = useRef(null);
+  const selectedBatch = sourceId => {
+    const page = pageGraph(), byId = new Map(page.nodes.map(node => [node.id, node])), folded = new Set(page.groups.filter(group => group.collapsed).flatMap(group => group.nodeIds));
+    const items = new Map(), add = (node, box, flowId = node.id) => { if (batchKinds.includes(node?.type) && !items.has(node.id)) items.set(node.id, { id: node.id, flowId, ...box }); };
+    const boxOf = node => ({ x: node.position.x, y: node.position.y, ...nodeSize(node) });
+    for (const node of page.nodes) if (node.selected && !folded.has(node.id)) add(node, boxOf(node));
+    for (const group of page.groups) {
+      if (!group.selected) continue;
+      // A selected folded slideshow brings the image it shows, as a drag from its card does; a folded group brings none.
+      if (!group.collapsed) for (const nodeId of group.nodeIds) { const node = byId.get(nodeId); if (node) add(node, boxOf(node)); }
+      else if (group.slideshow) { const node = slideshowState(group, byId).node, box = frameBox(group, page.nodes, byId); if (node) add(node, { x: box.x, y: box.y, width: box.width, height: box.height }, group.id); }
+    }
+    if (!items.has(sourceId) || items.size < 2) return null;
+    return { items: readingOrder([...items.values()]).map(nodeId => items.get(nodeId)), plans: new Map() };
+  };
+  const batchFor = (sourceId, batch = connectBatch.current) => batch?.items.some(item => item.id === sourceId) ? batch.items.map(item => item.id) : [sourceId];
+  const leftOut = plan => inform(plan.kind === 'model' ? plural(plan.full, '{count} model left out: this node takes at most {max}.', '{count} models left out: this node takes at most {max}.', { max: plan.max })
+    : plan.kind === 'input' ? plural(plan.full, '{count} input left out: this node takes at most {max}.', '{count} inputs left out: this node takes at most {max}.', { max: plan.max })
+    : plural(plan.full, '{count} image left out: this node takes at most {max}.', '{count} images left out: this node takes at most {max}.', { max: plan.max }), 'connections_left_out');
+  // The cards the extra lines of a batch drag start from: over a port, the inputs it will take; over empty canvas, all.
+  const connectionLines = (fromFlowId, toNodeId) => {
+    const batch = connectBatch.current;
+    if (!batch) return [];
+    let ids = new Set(batch.items.map(item => item.id));
+    if (toNodeId) {
+      if (!batch.plans.has(toNodeId)) { const target = nodeRef.current.find(node => node.id === toNodeId); batch.plans.set(toNodeId, new Set(target ? connectionPlan({ nodes: nodeRef.current, edges: edgeRef.current }, [...ids], target).sources : [])); }
+      ids = batch.plans.get(toNodeId);
+    }
+    return batch.items.filter(item => ids.has(item.id) && item.flowId !== fromFlowId).map(item => item.flowId);
+  };
   const connect = connection => {
     if (mcpLocked.current) return;
     const source = slideSource(connection.source);
@@ -3026,21 +3076,24 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (!['text', 'image'].includes(from?.type) && !(from?.type === 'video' && isVideo(target)) && !(from?.type === 'model' && isRetopo(target))) return;
     if (isRetopo(target) && from?.type !== 'model') { notify(t('Connect 3D models to a Retopology node.')); return; }
     if (target?.type !== 'text') { notify(t('Connect inputs to a text prompt. Run creates image connections automatically.')); return; }
-    const reachable = new Set();
-    const walk = nodeId => { if (reachable.has(nodeId)) return; reachable.add(nodeId); edgeRef.current.filter(e => e.source === nodeId).forEach(e => walk(e.target)); };
-    walk(connection.target);
-    if (reachable.has(connection.source)) { notify(t('That connection would create a loop. Branch into a new prompt instead.')); return; }
+    const plan = connectionPlan({ nodes: nodeRef.current, edges: edgeRef.current }, batchFor(source), target);
+    if (!plan.sources.length) {
+      if (plan.loop) notify(t('That connection would create a loop. Branch into a new prompt instead.'));
+      else if (plan.full) leftOut(plan);
+      return;
+    }
+    // One checkpoint, so one Undo removes the whole batch.
     checkpoint();
-    const exists = edgeRef.current.some(edge => edge.source === source && edge.target === target.id);
-    const next = exists ? edgeRef.current : addEdge({ id: id(), source, target: target.id }, edgeRef.current);
-    const added = next.filter(edge => !edgeRef.current.some(item => item.id === edge.id));
-    if (cloud && added.length) track('connections_made', { count: added.length });
+    const added = plan.sources.map(sourceId => ({ id: id(), source: sourceId, target: target.id }));
+    if (cloud) track('connections_made', { count: added.length });
     effects.createEdges(added.map(edge => edge.id), added.map(edge => edge.target));
     putNodes(current => nameImageConnections(current, edgeRef.current, added));
-    putEdges(next); markDirty();
+    putEdges(current => [...current, ...added]); markDirty();
+    if (plan.full) leftOut(plan);
   };
   const connectEnd = (event, state) => {
     connecting.current = false;
+    const batch = connectBatch.current; connectBatch.current = null;
     if (mcpLocked.current) return;
     const pointer = 'changedTouches' in event ? event.changedTouches[0] : event;
     const onPane = pointer && document.elementFromPoint(pointer.clientX, pointer.clientY)?.classList.contains('react-flow__pane');
@@ -3048,10 +3101,13 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (!edgeDropCreatesPrompt({ ...state, fromNode }, onPane)) return;
     const position = flow.screenToFlowPosition({ x: pointer.clientX, y: pointer.clientY });
     // A video dragged into empty space starts a Video node that takes it as a reference; other outputs start a prompt.
+    // Selected inputs dragged together all go into it, within its limits.
     const node = addText({ x: position.x, y: position.y - 40 }, '', null, fromNode.type === 'video' ? { task: videoTask, videoModel: 'minimax' } : fromNode.type === 'model' ? { task: retopoTask, ...rememberedRetopo() } : inheritedGeneration(fromNode, runRef.current), 'drag-from-output');
-    const edge = { id: id(), source: fromNode.id, target: node.id }; effects.createEdges([edge.id], [edge.target]);
-    putNodes(current => nameImageConnections(current, edgeRef.current, [edge]));
-    putEdges(current => [...current, edge]); if (cloud) track('connections_made', { count: 1 }); setFocusId(node.id); markDirty();
+    const plan = connectionPlan({ nodes: [...nodeRef.current.filter(item => item.id !== node.id), node], edges: edgeRef.current }, batchFor(fromNode.id, batch), node);
+    const added = plan.sources.map(sourceId => ({ id: id(), source: sourceId, target: node.id })); effects.createEdges(added.map(edge => edge.id), added.map(edge => edge.target));
+    putNodes(current => nameImageConnections(current, edgeRef.current, added));
+    putEdges(current => [...current, ...added]); if (cloud) track('connections_made', { count: added.length }); setFocusId(node.id); markDirty();
+    if (plan.full) leftOut(plan);
     if (fromNode.type === 'image') guide.report({ type: 'variation' });
   };
   const saveFile = (blob, fileName) => {
@@ -3302,7 +3358,12 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const runPage = pageResolver(pages), pageNames = new Map(pages.map(page => [page.id, page.name]));
   const crowded = useMemo(() => scoped.nodes.reduce((count, node) => count + (node.type === 'image'), 0) > 600, [scoped.nodes]);
   const edgesChanged = changes => { changes = changes.filter(change => !['pending-edge', 'link-over'].includes(flow.getEdge(change.id)?.className)); if (!changes.length || mcpLocked.current) return; putEdges(current => applyEdgeChanges(changes, current)); if (marquee.current?.ids) boxSelect(); if (changes.some(c => c.type !== 'select')) markDirty(); };
-  const connectStart = (_, params) => { if (mcpLocked.current) return; connecting.current = true; setConnectionType(nodeRef.current.find(n => n.id === slideSource(params.nodeId))?.type || 'text'); };
+  const connectStart = (_, params) => {
+    if (mcpLocked.current) return;
+    const source = slideSource(params.nodeId);
+    connecting.current = true; connectBatch.current = params.handleType === 'source' ? selectedBatch(source) : null;
+    setConnectionType(nodeRef.current.find(n => n.id === source)?.type || 'text');
+  };
   const nodeDragStart = (event, node, dragged = [node]) => {
     if (mcpLocked.current) return;
     nodeDragged.current = true;
@@ -3378,7 +3439,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     editText: (nodeId, text) => { if (mcpLocked.current) return; putNodesSoon(current => current.map(node => node.id === nodeId ? { ...node, data: { ...node.data, text } } : node)); markDirty(); },
     editCaption: (nodeId, caption) => { if (mcpLocked.current) return; putNodesSoon(current => current.map(node => node.id === nodeId ? { ...node, data: { ...node.data, caption } } : node)); markDirty(); },
     run, cancel, showRun, view: setViewId, viewTemplate: setTemplateDetails, fire: (...args) => effects.fire(...args), outputReady: nodeId => effects.outputReady(nodeId), outputFailed: nodeId => effects.outputFailed(nodeId),
-    nodesChanged, edgesChanged, connect, connectStart, connectEnd, nodeDragStart, nodeDrag, nodeDragStopped, moveStart, moveEnd, paneClick: () => setViewId(null),
+    nodesChanged, edgesChanged, connect, connectStart, connectEnd, connectionLines, nodeDragStart, nodeDrag, nodeDragStopped, moveStart, moveEnd, paneClick: () => setViewId(null),
     marqueeDown, shiftTextClick, nodeClick, marqueeEnd: () => { marquee.current = null; } };
   const historyPeople = useMemo(() => peopleInHistory(runs), [runs]), { person: historyPerson, runs: historyRuns } = runsBy(runs, historyPeople, historyBy);
   const videoInputs = useMemo(() => new Map(nodes.filter(isVideo).map(node => [node.id, videoConnectionInputs(nodes, edges, node.id)])), [nodes, edges]);
@@ -3478,7 +3539,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     </aside>
     <main ref={canvasRef} data-board-tool={tool} onClickCapture={annotationClick} onDoubleClickCapture={annotationClick} onTouchStartCapture={event => { if (toolRef.current !== 'select' && event.target.closest('.react-flow')) event.stopPropagation(); }} onPointerDownCapture={annotationDown} onPointerMoveCapture={annotationMove} onPointerUpCapture={event => annotationUp(event)} onPointerCancelCapture={event => annotationUp(event, true)} onLostPointerCapture={event => annotationUp(event, true)} className={`canvas${fileOver ? ' file-drag-over' : ''}`} inert={switching || !!transfer || !loaded ? true : undefined} onPointerMove={event => { mouse.current = { x: event.clientX, y: event.clientY }; cloudSession?.pointer(flow.screenToFlowPosition(mouse.current)); }} onPointerLeave={() => cloudSession?.pointer(null)} onDragOver={event => { event.preventDefault(); if (mcpLocked.current || readOnly) return; const types = [...event.dataTransfer.types]; if (types.includes(toolType)) event.dataTransfer.dropEffect = 'copy'; else if (types.includes('Files')) { event.dataTransfer.dropEffect = 'copy'; setFileOver(true); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFileOver(false); }} onDrop={event => { event.preventDefault(); setFileOver(false); if (mcpLocked.current || readOnly) return; const position = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); if ([...event.dataTransfer.types].includes(toolType)) dropTool(event.dataTransfer.getData(toolType), position, event.target); else addFiles([...event.dataTransfer.files], position); }}>
       <div className="canvas-top"><span>{currentBoard?.name}</span>{loaded && <GenerationTray launching={!!starting} runs={runs} user={cloudSession?.user} viewer={viewer} onCancel={cancel} onFocus={showRun} onHistory={() => setTab('history')}/>}</div>
-      <ReactFlow nodes={flowNodes} edges={flowEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onlyRenderVisibleElements elevateNodesOnSelect={false} onNodesChange={canvas.nodesChanged} onEdgesChange={canvas.edgesChanged} onConnect={canvas.connect} onConnectStart={canvas.connectStart} onConnectEnd={canvas.connectEnd} connectionLineStyle={connectionLineStyle} onNodeDragStart={canvas.nodeDragStart} onNodeDrag={canvas.nodeDrag} onNodeDragStop={canvas.nodeDragStopped} onMoveStart={canvas.moveStart} onMoveEnd={canvas.moveEnd} onPaneClick={canvas.paneClick} zoomOnDoubleClick={tool === 'select'} nodesDraggable={tool === 'select' && !readOnly} nodesConnectable={tool === 'select' && !readOnly} elementsSelectable={tool === 'select'} defaultEdgeOptions={defaultEdgeOptions} translateExtent={extent} minZoom={minZoom} maxZoom={2} deleteKeyCode={null} panOnScroll selectionOnDrag={tool === 'select'} selectionMode={SelectionMode.Partial} panOnDrag={panButtons} selectionKeyCode={null} multiSelectionKeyCode={multiSelectKeys} onNodeClick={canvas.nodeClick} onPointerDownCapture={canvas.marqueeDown} onClickCapture={canvas.shiftTextClick} onPointerUp={canvas.marqueeEnd} onPointerCancel={canvas.marqueeEnd} proOptions={proOptions}>
+      <ReactFlow nodes={flowNodes} edges={flowEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onlyRenderVisibleElements elevateNodesOnSelect={false} onNodesChange={canvas.nodesChanged} onEdgesChange={canvas.edgesChanged} onConnect={canvas.connect} onConnectStart={canvas.connectStart} onConnectEnd={canvas.connectEnd} connectionLineStyle={connectionLineStyle} connectionLineComponent={ConnectionLine} connectionRadius={connectionRadius} onNodeDragStart={canvas.nodeDragStart} onNodeDrag={canvas.nodeDrag} onNodeDragStop={canvas.nodeDragStopped} onMoveStart={canvas.moveStart} onMoveEnd={canvas.moveEnd} onPaneClick={canvas.paneClick} zoomOnDoubleClick={tool === 'select'} nodesDraggable={tool === 'select' && !readOnly} nodesConnectable={tool === 'select' && !readOnly} elementsSelectable={tool === 'select'} defaultEdgeOptions={defaultEdgeOptions} translateExtent={extent} minZoom={minZoom} maxZoom={2} deleteKeyCode={null} panOnScroll selectionOnDrag={tool === 'select'} selectionMode={SelectionMode.Partial} panOnDrag={panButtons} selectionKeyCode={null} multiSelectionKeyCode={multiSelectKeys} onNodeClick={canvas.nodeClick} onPointerDownCapture={canvas.marqueeDown} onClickCapture={canvas.shiftTextClick} onPointerUp={canvas.marqueeEnd} onPointerCancel={canvas.marqueeEnd} proOptions={proOptions}>
         {!readOnly && !modalOpen.current && <CustomNodeActions node={selectedCount === 1 ? view.nodes.find(node => node.selected && !node.hidden && plainPrompt(node)) : null} tip={!discovery.used && templateTip && selectedCount === 1 ? view.nodes.find(node => node.id === templateTip.id && node.selected && !node.hidden) : null} actions={canvas} onDismiss={() => { if (cloud) track('tip_event', { tip: 'duplicate_to_custom_node', action: 'dismissed' }); setTemplateTip(null); }}/>}
         <Background color="var(--grid)" gap={24} size={1}/><ConnectionNumbers/><SectionTitles sections={view.sections}/><SelectionBounds nodes={view.nodes}/><DeckAnimation page={activePage} groups={scoped.groups} nodes={view.nodes} edges={scoped.edges} links={view.edges} copies={view.copies} src={assetUrl}/>{cloudSession?.cursors(peer => resolvePage(pages, peer.page) === activePage)}<StrokePreview ref={strokePreview}/><SectionPreview ref={sectionPreview}/>
       </ReactFlow>
