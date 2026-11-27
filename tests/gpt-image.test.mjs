@@ -245,6 +245,10 @@ test('changed JSX compiles and the real buttons render independent models, limit
   const markup = renderToStaticMarkup(React.createElement(module.exports.GeneratorButtons, props));
   assert.match(markup, />Codex<\/span>/); assert.match(markup, />Nano Banana<\/span>/); assert.match(markup, /aria-label="Generate with GPT Image"[^>]*disabled=""/);
   assert.match(markup, /Daily limit reached/);
+  // A teammate gets no team figures, only that the month's budget is used up.
+  const member = nanoState({ configured: true, allowed: true, dailyImages: 100, usedToday: 2, budgetUsedUp: true });
+  assert.deepEqual([member.ready, member.budget, member.note], [false, '', 'Team budget for this month is used up']);
+  assert.equal(nanoState({ configured: true, allowed: true, dailyImages: 100, usedToday: 2 }).budget, '');
   const describe = { ...props, describe: true, ...promptGenerators({ cloud: true, describe: true, known: true, codexReady: true, nano: ready, gpt: spent }) };
   const described = renderToStaticMarkup(React.createElement(module.exports.GeneratorButtons, describe));
   assert.match(described, /aria-label="Describe with GPT"/); assert.match(described, />Gemini<\/span>/);
@@ -324,7 +328,7 @@ function fake(t, respond = () => Response.json(answer())) {
 runtimeTest('Worker and room enforce setup, shared Team access, origin and board edit access without calling OpenAI', async t => {
   const app = setup(t), calls = fake(t), path = `/api/boards/${app.board.id}/nano`;
   const status = await (await app.request('/api/nano')).json();
-  assert.deepEqual(status.gptImage, { configured: true, allowed: true, dailyImages: 100, usedToday: 0, monthlyUsd: 100, teamSpentUsd: 0 });
+  assert.deepEqual(status.gptImage, { configured: true, allowed: true, dailyImages: 100, usedToday: 0 });
   assert.equal((await app.request(path, { method: 'POST', email: null, data: { nodeId: 'p' } })).status, 401);
   assert.equal((await app.request(path, { method: 'POST', data: { nodeId: 'p' }, headers: { Origin: 'https://evil.example' } })).status, 403);
   assert.equal((await app.request(path, { method: 'POST', email: 'outsider@example.com', data: { nodeId: 'p' } })).status, 403);

@@ -172,6 +172,14 @@ export async function nanoStatus(user, env, directory, settings = nanoSettings(e
   return { configured: true, allowed: true, dailyImages: settings.dailyImages, usedToday, monthlyUsd: settings.monthlyUsd, teamSpentUsd: Math.round(teamSpentUsd * 100) / 100, ...(pause ? { paused: pause } : {}) };
 }
 
+// The team's monthly budget and spend are for site admins. Everyone else sees only their own daily images, and that the
+// month's budget is used up when it is, so a disabled Generate still says why.
+export function personalStatus(status, siteRole) {
+  if (siteRole || !status || typeof status !== 'object' || !('monthlyUsd' in status)) return status;
+  const { monthlyUsd, teamSpentUsd, ...own } = status;
+  return teamSpentUsd >= monthlyUsd ? { ...own, budgetUsedUp: true } : own;
+}
+
 export function base64(bytes) {
   let binary = '';
   for (let offset = 0; offset < bytes.length; offset += 32768) binary += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
