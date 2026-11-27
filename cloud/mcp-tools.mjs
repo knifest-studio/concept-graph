@@ -1,10 +1,10 @@
 import { isVideo, videoTask, videoModels, videoRoles, clipRoles, videoAspects, videoResolutions, videoSpeeds, rolesForVideoInput, roleVideoInputs, resolveVideo } from '../src/video-generation.mjs';
 import { meshInputModes, meshResolutions, meshTextures, meshViews, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, modelerOf, modelSpecs, newModeler, resolveModel3d, rodinTiers, tripoVersions } from '../src/model3d-generation.mjs';
-import { connectedSources, nameImageConnections, videoConnectionInputs, videoSource } from '../graph.mjs';
+import { connectedSources, imageWidths, nameImageConnections, videoConnectionInputs, videoSource } from '../graph.mjs';
 // What an agent connected over MCP may do. It acts as the person who connected it, with that person's role on each
 // board. Board tools run inside the board's room (BoardRoom.mcp), so every edit reaches the people on the board at once.
 import { alignNodes, captureSections, detachArrows, estimatedSize, moveCaptured, moveGroup, pruneGroups, sectionContents, wrapBounds } from '../src/canvas.mjs';
-import { arrowPalette, boardAuthor, canAttachArrow, canAttachStamp, drawingFromStroke, penPalette, penWidths, reconcileArrows, shapeDefault, shapeKinds, shapePalette, shiftArrow, stamps, stickyPalette, arrowPosition } from '../src/annotations.mjs';
+import { arrowPalette, boardAuthor, canAttachArrow, canAttachStamp, drawingFromStroke, penPalette, penWidths, reconcileArrows, shapeDefault, shapeKinds, shapePalette, shiftArrow, stamps, stickyPalette, textboxPalette, textboxSize, textboxSizes, textboxWidths, arrowPosition } from '../src/annotations.mjs';
 import { withModelGeneration, withSharedGeneration, aspectRatios, byConnection, captionHeight, describeTask, duplicateNodes, generationCapabilities, generationFields, generators, isModel3d, imageSize, imageSizes, maxUpscaleImages, maxModel3dImages, model3dTask, modelers, maxVariants, nanoOnlyRatios, reconcileStampGraph, templatePalette, templateSnapshot, upscalers, upscaleTask, validateGraph, imageName, uniqueImageName, uniqueModelName } from '../graph.mjs';
 import { boardPages, defaultPages, maxPages, nextPageName, nodePage, pageContent, pageField, pageName, targetPage } from '../src/pages.mjs';
 import { maxSections, nextSectionName, sectionDefault, sectionMinimum, sectionPalette } from '../src/sections.mjs';
@@ -104,10 +104,10 @@ const videoSettings = object({ duration: integer('Requested seconds (kept when c
 function setVideoSettings(data, settings = {}) {
   for (const [from, to] of [['duration', 'duration'], ['resolution', 'videoResolution'], ['aspectRatio', 'videoAspectRatio'], ['audio', 'videoAudio']]) if (settings[from] !== undefined) data[to] = settings[from];
 }
-const end = object({ x: number('Canvas x of a free end'), y: number('Canvas y of a free end'), nodeId: text('Node this end holds on to: a prompt, image, sticky or shape', { minLength: 1, maxLength: 120 }) }, [], { description: 'An arrow end: a node to hold on to, or a point' });
+const end = object({ x: number('Canvas x of a free end'), y: number('Canvas y of a free end'), nodeId: text('Node this end holds on to: a prompt, image, sticky, shape or text box', { minLength: 1, maxLength: 120 }) }, [], { description: 'An arrow end: a node to hold on to, or a point' });
 const templateFields = { name: text('Custom node name', { minLength: 1, maxLength: 80 }), instructions: text('Instructions added to every prompt made from it', { maxLength: 100000 }),
   assets: array('Reference image asset IDs, in order', assetId, { maxItems: 10 }), color: hex('Tag colour', templatePalette) };
-const graphNode = { ...object({ id: itemId, type: text('text, image, model, video, drawing, sticky, stamp, shape or arrow'), position, page: pageId, z: layer, data: { type: 'object', properties: {}, additionalProperties: true } }, ['id', 'type', 'position', 'data']), additionalProperties: true };
+const graphNode = { ...object({ id: itemId, type: text('text (a prompt), image, model, video, drawing, sticky, stamp, shape, arrow or textbox (plain text)'), position, page: pageId, z: layer, data: { type: 'object', properties: {}, additionalProperties: true } }, ['id', 'type', 'position', 'data']), additionalProperties: true };
 const graphEdge = { ...object({ id: itemId, source: itemId, target: itemId }, ['id', 'source', 'target']), additionalProperties: true };
 const graphGroup = { ...object({ id: itemId, name: text('Group name', { minLength: 1, maxLength: 80 }), nodeIds: ids('Member node IDs'), collapsed: boolean('Folded'), slideshow: boolean('Folded, shows one image at a time'), slide: text('Image the folded slideshow shows', { minLength: 1, maxLength: 120 }) }, ['id', 'name', 'nodeIds', 'collapsed']), additionalProperties: true };
 const graphSection = object({ id: itemId, name: text('Section name', { minLength: 1, maxLength: 80 }), x: number('Left edge'), y: number('Top edge'), width: number('Width', { minimum: sectionMinimum.width }), height: number('Height', { minimum: sectionMinimum.height }), color: hex('Background', sectionPalette), page: pageId }, ['id', 'name', 'x', 'y', 'width', 'height']);
@@ -327,23 +327,26 @@ define('add_template_node', 'Add a prompt made from one of the board’s custom 
 } });
 define('add_sticky', 'Add a sticky note.', { text: text('Note text', { maxLength: 10000 }), color: hex('Colour', stickyPalette), position: at, pageId }, ['text'],
   { run: ctx => addNode(ctx, 'sticky', { text: ctx.args.text, color: ctx.args.color || stickyPalette[0] }, targetPage(ctx.graph, ctx.args.pageId), ctx.args.position) });
+define('add_textbox', 'Add plain text on the board, with no card behind it, as the Text tool does. Without width it grows with its text; with width it wraps. Without color it takes the theme\'s text colour.',
+  { text: text('The text', { minLength: 1, maxLength: 10000 }), size: number(`Font size; the board's: ${textboxSizes.join(', ')} (default ${textboxSize})`, { enum: [...textboxSizes] }), color: hex('Colour', textboxPalette), width: number(`Width, ${textboxWidths.min}–${textboxWidths.max}; the text wraps`, { minimum: textboxWidths.min, maximum: textboxWidths.max }), position: at, pageId }, ['text'],
+  { run: ctx => { const { args } = ctx; return addNode(ctx, 'textbox', { text: args.text, size: args.size ?? textboxSize, ...(args.color ? { color: args.color } : {}), ...(args.width !== undefined ? { width: args.width } : {}) }, targetPage(ctx.graph, args.pageId), args.position); } });
 define('add_shape', 'Add a shape, optionally with text inside.', { shape: choice('Shape', shapeKinds), text: text('Text inside', { maxLength: 10000 }), width: number('Width, 20–4000', { minimum: 20, maximum: 4000 }), height: number('Height, 20–4000', { minimum: 20, maximum: 4000 }), color: hex('Fill', shapePalette), position: at, pageId }, ['shape'],
   { run: ctx => { const { args } = ctx; return addNode(ctx, 'shape', { shape: args.shape, width: args.width ?? shapeDefault.width, height: args.height ?? shapeDefault.height, color: args.color || shapePalette[0], ...(args.text ? { text: args.text } : {}) }, targetPage(ctx.graph, args.pageId), args.position); } });
 define('add_arrow', 'Draw an arrow between two nodes or points. An end that holds on to a node follows it when it moves.', { from: end, to: end, color: hex('Colour', arrowPalette), dashed: boolean('Dashed line'), startArrow: boolean('Arrowhead at the start'), endArrow: boolean('Arrowhead at the end (default true)'), pageId }, ['from', 'to'], { run: ctx => {
   const { args, graph } = ctx, held = [args.from.nodeId, args.to.nodeId].filter(Boolean), page = targetPage(graph, args.pageId, held), byId = ensure(graph.nodes, held, 'Node');
   const point = value => {
-    if (value.nodeId !== undefined) { const target = byId.get(value.nodeId); if (!canAttachArrow(target)) fail('Arrows can hold on to prompts, images, stickies and shapes.'); return { node: target.id, ...centre(target) }; }
+    if (value.nodeId !== undefined) { const target = byId.get(value.nodeId); if (!canAttachArrow(target)) fail('Arrows can hold on to prompts, images, stickies, shapes and text boxes.'); return { node: target.id, ...centre(target) }; }
     if (value.x === undefined || value.y === undefined) fail('Give each arrow end a nodeId or both x and y.');
     return { x: value.x, y: value.y };
   };
   const from = point(args.from), to = point(args.to);
   return addNode(ctx, 'arrow', { from, to, color: args.color || arrowPalette[0], ...(args.dashed ? { dashed: true } : {}), ...(args.startArrow ? { startArrow: true } : {}), ...(args.endArrow === false ? { endArrow: false } : {}) }, page, arrowPosition(from, to));
 } });
-define('add_stamp', `Put a reaction stamp on a node (it follows the node) or at a point. Kinds: ${Object.entries(stamps).map(([kind, emoji]) => `${kind} ${emoji}`).join(', ')}.`, { kind: choice('Stamp', Object.keys(stamps)), nodeId: text('Node to stamp: a prompt, image, sticky or shape', { minLength: 1, maxLength: 120 }), position: at, pageId }, ['kind'], { run: ctx => {
+define('add_stamp', `Put a reaction stamp on a node (it follows the node) or at a point. Kinds: ${Object.entries(stamps).map(([kind, emoji]) => `${kind} ${emoji}`).join(', ')}.`, { kind: choice('Stamp', Object.keys(stamps)), nodeId: text('Node to stamp: a prompt, image, sticky, shape or text box', { minLength: 1, maxLength: 120 }), position: at, pageId }, ['kind'], { run: ctx => {
   const { args, graph } = ctx;
   if (args.nodeId === undefined) return addNode(ctx, 'stamp', { kind: args.kind }, targetPage(graph, args.pageId), args.position);
   const target = node(ctx, args.nodeId);
-  if (!canAttachStamp(target)) fail('Stamps can go on prompts, images, stickies and shapes.');
+  if (!canAttachStamp(target)) fail('Stamps can go on prompts, images, stickies, shapes and text boxes.');
   const { width } = sizeOf(target);
   return addNode(ctx, 'stamp', { kind: args.kind, attachedTo: target.id }, targetPage(graph, args.pageId, [target.id]), args.position || { x: target.position.x + width - 30, y: target.position.y - 18 });
 } });
@@ -356,11 +359,11 @@ define('add_drawing', 'Draw a freehand line through points on the canvas.', { po
 } });
 
 define('update_node', 'Edit, move, restack or fold a node. For 3D and video prompts, generation shows the resolved run, including prices and issues.',
-  { nodeId: itemId, pageId, position, z: layer, collapsed: boolean('Folded'), text: text('Prompt, sticky or shape text', { maxLength: 100000 }), generator, variants, ...generationArgs, describe: boolean('Prompt describes its images instead of making new ones'),
+  { nodeId: itemId, pageId, position, z: layer, collapsed: boolean('Folded'), text: text('Prompt, sticky, shape or text box text', { maxLength: 100000 }), generator, variants, ...generationArgs, describe: boolean('Prompt describes its images instead of making new ones'),
     ...model3dArgs, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
     playbackRate: number('On-board video speed; 1 clears the override', { enum: videoSpeeds }),
-    caption: text('Image caption; empty clears it', { maxLength: 120 }), label: text('Image label', { maxLength: 100000 }), color: hex('Sticky, shape, arrow or drawing colour'), shape: choice('Shape', shapeKinds),
-    width: number('Shape width', { minimum: 20, maximum: 4000 }), height: number('Shape height', { minimum: 20, maximum: 4000 }), dashed: boolean('Dashed arrow'), startArrow: boolean('Arrowhead at the start'), endArrow: boolean('Arrowhead at the end'), kind: choice('Stamp', Object.keys(stamps)) }, ['nodeId'], { prepare: model3dSetup, run: ctx => {
+    caption: text('Image caption; empty clears it', { maxLength: 120 }), label: text('Image label', { maxLength: 100000 }), color: hex('Sticky, shape, arrow, drawing or text box colour'), size: number(`Text box font size: ${textboxSizes.join(', ')}`, { enum: [...textboxSizes] }), shape: choice('Shape', shapeKinds),
+    width: number(`Shape width; text box width (${textboxWidths.min}–${textboxWidths.max}, then it wraps); image card width (${imageWidths.min}–${imageWidths.max}, default ${imageWidths.standard}, height follows)`, { minimum: 20, maximum: 4000 }), fitWidth: boolean('Text box grows with its text again; image card back to its default width'), height: number('Shape height', { minimum: 20, maximum: 4000 }), dashed: boolean('Dashed arrow'), startArrow: boolean('Arrowhead at the start'), endArrow: boolean('Arrowhead at the end'), kind: choice('Stamp', Object.keys(stamps)) }, ['nodeId'], { prepare: model3dSetup, run: ctx => {
     const { args, graph } = ctx, item = node(ctx, args.nodeId), data = item.data, type = item.type;
     targetPage(graph, args.pageId, [item.id]);
     const only = (key, types) => { if (args[key] !== undefined && !types.includes(type)) fail(`${key} does not apply to a ${type} node.`); return args[key] !== undefined; };
@@ -373,7 +376,7 @@ define('update_node', 'Edit, move, restack or fold a node. For 3D and video prom
     }
     if (args.z !== undefined) item.z = args.z;
     if (args.collapsed !== undefined) item.data.collapsed = args.collapsed;
-    if (only('text', ['text', 'sticky', 'shape'])) { if (type === 'shape' && !args.text) delete item.data.text; else item.data.text = args.text; }
+    if (only('text', ['text', 'sticky', 'shape', 'textbox'])) { if (type === 'textbox' && !args.text.trim()) fail('A text box needs text; delete it instead.'); if (type === 'shape' && !args.text) delete item.data.text; else item.data.text = args.text; }
     if (only('generator', ['text'])) setGenerator(item.data, args.generator);
     if (only('variants', ['text'])) setVariants(item.data, args.variants);
     if (only('describe', ['text'])) {
@@ -384,9 +387,16 @@ define('update_node', 'Edit, move, restack or fold a node. For 3D and video prom
     setGeneration(item.data, args);
     if (only('caption', ['image'])) { if (args.caption) item.data.caption = args.caption; else delete item.data.caption; }
     if (only('label', ['image'])) item.data.label = args.label;
-    if (only('color', ['sticky', 'shape', 'arrow', 'drawing'])) item.data.color = args.color;
+    if (only('color', ['sticky', 'shape', 'arrow', 'drawing', 'textbox'])) item.data.color = args.color;
+    if (only('size', ['textbox'])) item.data.size = args.size;
     if (only('shape', ['shape'])) item.data.shape = args.shape;
-    if (only('width', ['shape'])) item.data.width = args.width;
+    if (args.width !== undefined && args.fitWidth) fail('Give width or fitWidth, not both.');
+    if (only('width', ['shape', 'textbox', 'image'])) {
+      const range = type === 'textbox' ? textboxWidths : type === 'image' ? imageWidths : { min: 20, max: 4000 };
+      if (args.width < range.min || args.width > range.max) fail(`A ${type} node's width is ${range.min}–${range.max}.`);
+      item.data.width = args.width;
+    }
+    if (only('fitWidth', ['textbox', 'image']) && args.fitWidth) delete item.data.width;
     if (only('height', ['shape'])) item.data.height = args.height;
     for (const key of ['dashed', 'startArrow']) if (only(key, ['arrow'])) { if (args[key]) item.data[key] = true; else delete item.data[key]; }
     if (only('endArrow', ['arrow'])) { if (args.endArrow) delete item.data.endArrow; else item.data.endArrow = false; }

@@ -4,7 +4,7 @@ import { Model3dPrompt } from './Model3dPrompt.jsx';
 import { meshViews, rememberModel3d, rememberedModel3d } from './model3d-generation.mjs';
 import { videoTask, isVideo, videoModels, videoRoles, clipRoles, videoSpeeds, videoSpeedOf } from './video-generation.mjs';
 import { videoState } from './generator.mjs';
-import { connectedSources, imageReference, videoConnectionInputs } from '../graph.mjs';
+import { connectedSources, imageReference, imageWidths, videoConnectionInputs } from '../graph.mjs';
 import { track, analyticsView, analyticsReady, analyticsViewport, analyticsVia } from './analytics.mjs';
 import { promptAnalytics } from './generation-analytics.mjs';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useContext, useId } from 'react';
@@ -19,6 +19,7 @@ import { formatDuration, runElapsed } from '../timing.mjs';
 import { codexGenerator, withGenerator, onePromptImages, sameGeneration, withModelGeneration, inheritedGeneration, generatorOf, takesGenerationSettings, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, describeTask, isDescribe, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, uniqueModelName } from '../graph.mjs';
 import { ButtonHelp } from './ButtonHelp.jsx';
 import { nodeClipboardType, selectedGraph, readNodeClipboard, cloneSelection, copyImageToClipboard } from './clipboard.mjs';
+import { historyPeople as peopleInHistory, runsBy } from './history-filter.mjs';
 import { duplicateGesture, dropDrag, handBackSelection, handOverSelection, planDragDuplicate, positionChanges, retargetDrag } from './duplicate-drag.mjs';
 import './duplicate-drag.css';
 import { connectionColor, edgeDropCreatesPrompt, promptOverflows, arrowTargetAt, boardExtent, detachArrows, slideshowState, steppedSlide, frameBox, foldedShift, cleanGroups, pruneGroups, ungroupTargets, canvasView, createViewCache, viewSize as measureView, visibleTitles, lodHandleProps, moveGroup, sectionContents, captureSections, moveCaptured, wrapBounds, alignSelection, freshOutputNodes, mergeAddedGroups, preserveFreshOutputGroups, mergeRemoteImageCaptions, preserveRemoteImageCaptions, stampTargetAt, attachStampAt, boxTouches, boxSelection, reselect, selectionBounds } from './canvas.mjs';
@@ -29,8 +30,8 @@ import { archiveEntries, downloadAsset, downloadTargets, fileBase, zipImages } f
 import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { agoForms, boardFromPath, nodeFromHash, nodePath, relativeTime } from './cloud-boards.mjs';
 import { agentShownMs } from './BoardPresence.jsx';
-import { AnnotationTools, ArrowNode, AuthorBadge, ColorPicker, DrawingNode, LightAnnotation, SectionPreview, ShapeNode, StickyNode, StampNode, StrokePreview } from './BoardAnnotations.jsx';
-import { arrowPalette, arrowPosition, shiftArrow, boardAuthor, stamps, drawingFromStroke, isAnnotation, penPalette, reconcileArrows, shapeDefault, shapePalette, simplifyStroke, stickyPalette, contrastColor, reconcileStampAttachments } from './annotations.mjs';
+import { AnnotationTools, ArrowNode, AuthorBadge, ColorPicker, DrawingNode, TextboxNode, LightAnnotation, SectionPreview, ShapeNode, StickyNode, StampNode, StrokePreview } from './BoardAnnotations.jsx';
+import { arrowPalette, arrowPosition, shiftArrow, boardAuthor, stamps, drawingFromStroke, isAnnotation, penPalette, reconcileArrows, shapeDefault, shapePalette, simplifyStroke, textboxSize, textboxWidths, stickyPalette, contrastColor, reconcileStampAttachments } from './annotations.mjs';
 import { cleanSections, maxSections, mergeSections, nextSectionName, sectionDefault, sectionMinimum, sectionPalette } from './sections.mjs';
 import { captureHistory, cleanEdges, cleanNodes, historySignature, snapshotSignature } from './history.mjs';
 import { NodeTemplatePicker } from './NodeTemplatePicker.jsx';
@@ -124,7 +125,7 @@ const revealPause = 1500;
 const bulkDeleteCount = 20;
 // Only an explicit selection is aligned, so drawings and stamps around other nodes never shift by accident.
 const alignIds = scoped => new Set([...scoped.nodes.filter(node => node.selected).map(node => node.id), ...scoped.groups.filter(group => group.selected).flatMap(group => group.nodeIds)]);
-const finishBoardEdit = () => { const element = document.activeElement; if (element?.matches('.sticky-node textarea,.group-name-input,.section-name-input')) flushSync(() => element.blur()); };
+const finishBoardEdit = () => { const element = document.activeElement; if (element?.matches('.sticky-node textarea,.textbox-editor,.group-name-input,.section-name-input')) flushSync(() => element.blur()); };
 
 function Icon({ name, size = 18 }) {
   const paths = {
@@ -291,7 +292,7 @@ function ExpandedImageNode({ id, data, selected }) {
     }
   }, [data.caption]);
   const zoom = useImageButtonZoom(hovered || focused);
-  const image = useCanvasImage(assetUrl(data.asset));
+  const image = useCanvasImage(assetUrl(data.asset), { wide: data.width > 512 });
   const imageElement = useRef(null);
   // The 44px button keeps its screen size, but never grows past a third of the image when zoomed out. It shows only on
   // hover or focus, so other cards skip the layout read.
@@ -305,7 +306,8 @@ function ExpandedImageNode({ id, data, selected }) {
     return () => clearTimeout(timer);
   }, [view.variation, id]);
   const aspectRatio = image.aspectRatio || (data.aspect ? `1 / ${data.aspect}` : undefined);
-  return <NodeContextMenu id={id} type="image" actions={canvas} masked={!!data.mask} resized={!!data.unresized}><div className="image-node-wrapper">
+  return <NodeContextMenu id={id} type="image" actions={canvas} masked={!!data.mask} resized={!!data.unresized} widened={data.width !== undefined}><div className="image-node-wrapper" style={data.width ? { width: data.width } : undefined}>
+    {selected && !view.readOnly && <ImageResize/>}
     <input ref={captionInput} className={`image-node-caption nodrag${data.caption?.trim() ? '' : ' unnamed'}`} aria-label={t('Image name')} title={view.readOnly ? undefined : t('Edit image name')} readOnly={view.readOnly} maxLength={120} value={captionFocused ? caption : imageName({ data })} onFocus={() => { setCaption(imageName({ data })); captionEdited.current = false; captionBeforeEdit.current = data.caption; setCaptionFocused(true); captionCheckpoint.current = canvas.checkpoint(); }} onBlur={() => { if (!view.readOnly && !captionEdited.current && !data.caption?.trim()) canvas.editCaption(id, imageName({ data })); setCaptionFocused(false); }} onChange={event => { captionEdited.current = true; setCaption(event.target.value); canvas.editCaption(id, event.target.value); }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); } else if (event.key === 'Escape') { event.stopPropagation(); captionEdited.current = true; setCaption(canvas.cancelCaption(id, captionBeforeEdit.current, captionCheckpoint.current) || ''); event.currentTarget.blur(); } }}/><article className="node-card image-node" onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)} onFocusCapture={() => setFocused(true)} onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }} onDoubleClick={() => canvas.view(id)}>
     {(data.runId || fromModel) && <Handle type="target" position={Position.Left} isConnectable={false}/>}
     {image.src ? <img ref={imageElement} className="image-content" src={image.src} style={{ aspectRatio }} referrerPolicy="no-referrer" crossOrigin={hosted ? 'anonymous' : undefined} alt={imageName({ data })} draggable="false"/> : <span className="image-content image-placeholder" style={{ aspectRatio: aspectRatio || '1' }}/>}
@@ -316,6 +318,13 @@ function ExpandedImageNode({ id, data, selected }) {
     <button ref={variationButton} type="button" className={`image-prompt-from nodrag ${view.highlight ? 'onboarding-highlight' : ''}`} data-tooltip={t('New prompt that uses this image as a reference')} onClick={event => { event.stopPropagation(); canvas.promptFrom(id); }} onDoubleClick={event => event.stopPropagation()}>{t('+ Prompt from this')}</button>
     <Handle type="source" position={Position.Right} aria-label={t('Connect image as reference')}/>
   </article></div></NodeContextMenu>;
+}
+
+// The corners of a selected image resize its card, keeping the picture's proportions; the edges stay free for connections.
+function ImageResize() {
+  const canvas = useCanvas();
+  return ['top-left', 'top-right', 'bottom-left', 'bottom-right'].map(position => <NodeResizeControl key={position} position={position} keepAspectRatio minWidth={imageWidths.min} maxWidth={imageWidths.max}
+    className="image-resize" onResizeStart={canvas.sectionResizeStart} onResizeEnd={canvas.sectionResizeEnd}/>);
 }
 
 function useOutputReady(ref, source, id) {
@@ -423,7 +432,7 @@ function LightNode({ id, type, data, selected }) {
     {isImage && data.mask && <ImageMask data={data} preview={false}/>} {view.working && <span className="collapsed-run-dot"/>}{view.error && <span className="collapsed-run-dot failed"/>}<LodHandle type="source"/>
   </article>;
   // Captions are left out zoomed out: at this size they would only be specks of text over the board.
-  if (isImage) return <div data-feel-node={id} className="image-node-wrapper lod-node"><article className="node-card image-node">{(data.runId || fromModel) && <LodHandle type="target"/>}<LightImage id={id} asset={data.asset} aspect={data.aspect} create={view.create}/>{data.mask && <ImageMask data={data} preview={false}/>}<ResolutionBadge pixels={data.pixels}/><LodHandle type="source"/></article></div>;
+  if (isImage) return <div data-feel-node={id} className="image-node-wrapper lod-node" style={data.width ? { width: data.width } : undefined}><article className="node-card image-node">{(data.runId || fromModel) && <LodHandle type="target"/>}<LightImage id={id} asset={data.asset} aspect={data.aspect} create={view.create}/>{data.mask && <ImageMask data={data} preview={false}/>}<ResolutionBadge pixels={data.pixels}/><LodHandle type="source"/></article></div>;
   // Same rows as the full card, so the card keeps its height (and its links stay put) when zooming in or out.
   if (data.task === videoTask) return <VideoPrompt id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
   if (data.task === upscaleTask) {
@@ -575,10 +584,10 @@ function SectionTitles({ sections }) {
 }
 
 function AnnotationNode(props) {
-  const canvas = useCanvas(), Component = useDetail(props.id) === 'full' ? { drawing: DrawingNode, sticky: StickyNode, stamp: StampNode, shape: ShapeNode, arrow: ArrowNode }[props.type] : LightAnnotation;
+  const canvas = useCanvas(), Component = useDetail(props.id) === 'full' ? { drawing: DrawingNode, sticky: StickyNode, stamp: StampNode, shape: ShapeNode, arrow: ArrowNode, textbox: TextboxNode }[props.type] : LightAnnotation;
   return <Component {...props} actions={canvas}/>;
 }
-const nodeTypes = { text: TextNode, image: ImageNode, model: ModelNode, video: props => <VideoCard {...props} assetUrl={assetUrl}/>, pending: PendingNode, group: GroupNode, section: SectionNode, drawing: AnnotationNode, sticky: AnnotationNode, stamp: AnnotationNode, shape: AnnotationNode, arrow: AnnotationNode };
+const nodeTypes = { text: TextNode, image: ImageNode, model: ModelNode, video: props => <VideoCard {...props} assetUrl={assetUrl}/>, pending: PendingNode, group: GroupNode, section: SectionNode, drawing: AnnotationNode, sticky: AnnotationNode, stamp: AnnotationNode, shape: AnnotationNode, arrow: AnnotationNode, textbox: AnnotationNode };
 function FeedbackEdge(props) {
   const [path] = getBezierPath(props);
   return <BaseEdge id={props.id} path={path} pathLength="1" style={props.style} markerStart={props.markerStart} markerEnd={props.markerEnd}/>;
@@ -871,7 +880,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const [sections, setSections] = useState(noSections), [renaming, setRenaming] = useState(null), [tool, setTool] = useState('select');
   const [viewerSlides, setViewerSlides] = useState(() => new Map()), [learnedAspects, setLearnedAspects] = useState(() => new Map());
   const [pen, setPen] = useState({ color: penPalette[0], width: 4 }), [stickyColor, setStickyColor] = useState(stickyPalette[0]), [stamp, setStamp] = useState('like');
-  const [shape, setShape] = useState({ kind: 'rectangle', color: shapePalette[0] }), [arrowColor, setArrowColor] = useState(arrowPalette[0]), arrowDraft = useRef(null);
+  const [shape, setShape] = useState({ kind: 'rectangle', color: shapePalette[0] }), [arrowColor, setArrowColor] = useState(arrowPalette[0]), arrowDraft = useRef(null), [textStyle, setTextStyle] = useState({ size: textboxSize }), freshText = useRef(null);
   const strokePreview = useRef(null), stroke = useRef(null), toolRef = useRef('select'), sectionPreview = useRef(null), sectionDraft = useRef(null), sectionMoves = useRef(new Map());
   const chooseTool = value => { if (stroke.current || sectionDraft.current || arrowDraft.current) moving.current = false; toolRef.current = value; setTool(value); stroke.current = null; sectionDraft.current = null; arrowDraft.current = null; strokePreview.current?.show([]); sectionPreview.current?.show(null); };
   const [focusControl, setFocusControl] = useState('text'), [highlight, setHighlight] = useState(null), [helperOffline, setHelperOffline] = useState(false);
@@ -890,7 +899,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const [limitsVersion, setLimitsVersion] = useState(0);
   const [toast, setToast] = useState(''), [viewId, setViewId] = useState(null), [viewSize, setViewSize] = useState(null), [starting, setStarting] = useState(null);
   const [imageEdit, setImageEdit] = useState(null), [modelView, setModelView] = useState(null);
-  const [tab, setTab] = useState('canvas');
+  const [tab, setTab] = useState('canvas'), [historyBy, setHistoryBy] = useState(null);
   // Node IDs on the board, so History can mark generations whose results were deleted; only while History is open.
   const boardNodeIds = useMemo(() => tab === 'history' ? new Set(nodes.map(node => node.id)) : null, [tab, nodes]);
   const [diagnosticsId, setDiagnosticsId] = useState(null);
@@ -1679,12 +1688,30 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     setTemplateForm(null);
   };
   // Sidebar items can be dragged onto the board as well as clicked; what is dropped lands under the pointer.
-  const toolDrag = value => ({ draggable: true, onDragStart: event => { event.dataTransfer.setData(toolType, JSON.stringify(value)); event.dataTransfer.effectAllowed = 'copy'; } });
-  const dropTool = (raw, point) => {
+  const toolDrag = value => ({ draggable: true, onDragStart: event => { event.dataTransfer.setData(toolType, JSON.stringify(value)); event.dataTransfer.effectAllowed = 'copy'; dragGhost(event, value.kind); } });
+  // A sticky or shape dragged from the board toolbar looks like what it will drop, at the board's zoom.
+  const dragGhost = (event, kind) => {
+    const box = kind === 'sticky' ? { width: 200, height: 200, color: stickyColor } : kind === 'shape' ? { ...shapeDefault, color: shape.color } : null;
+    if (!box || !event.dataTransfer.setDragImage) return;
+    const zoom = flow.getZoom(), width = Math.round(Math.min(320, Math.max(28, box.width * zoom))), height = Math.round(width * box.height / box.width);
+    const ghost = Object.assign(document.createElement('div'), { className: `drag-ghost ${kind === 'shape' ? `shape-${shape.kind}` : 'sticky'}` });
+    Object.assign(ghost.style, { width: `${width}px`, height: `${height}px`, background: box.color });
+    document.body.append(ghost); event.dataTransfer.setDragImage(ghost, width / 2, height / 2);
+    setTimeout(() => ghost.remove());
+  };
+  const dropTool = (raw, point, target) => {
     let value;
     try { value = JSON.parse(raw); } catch { return; }
     const at = { x: point.x - 155, y: point.y - 40 };
-    if (value?.kind === 'text') addText(at);
+    // Board toolbar items land only on the board itself, centred under the pointer (text starts there).
+    if (['sticky', 'shape', 'textbox'].includes(value?.kind)) {
+      if (!target?.closest?.('.react-flow')) return;
+      finishBoardEdit();
+      if (value.kind === 'sticky') addAnnotation({ type: 'sticky', position: { x: point.x - 100, y: point.y - 100 }, data: { text: '', color: stickyColor } });
+      else if (value.kind === 'shape') addAnnotation({ type: 'shape', position: { x: point.x - shapeDefault.width / 2, y: point.y - shapeDefault.height / 2 }, data: { shape: shape.kind, ...shapeDefault, color: shape.color, text: '' } });
+      else addTextbox(point);
+      chooseTool('select');
+    } else if (value?.kind === 'text') addText(at);
     else if (value?.kind === 'describe') addText(at, '', null, { task: describeTask });
     else if (value?.kind === 'video' && cloud) addText(at, '', null, { task: videoTask, videoModel: Object.hasOwn(videoModels, value.model) ? value.model : 'minimax' });
     else if (value?.kind === 'model3d' && cloud) addText(at, '', null, { task: model3dTask, ...rememberedModel3d() });
@@ -2036,7 +2063,9 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (mcpLocked.current) return;
     const node = nodeRef.current.find(node => node.id === nodeId);
     if (!isAnnotation(node)) return;
-    checkpoint(); putNodes(current => current.map(node => node.id === nodeId ? { ...node, data: { ...node.data, ...patch } } : node)); markDirty();
+    // A value of undefined clears that setting (a text's own colour or width).
+    const apply = data => Object.fromEntries(Object.entries({ ...data, ...patch }).filter(([, value]) => value !== undefined));
+    checkpoint(); putNodes(current => current.map(node => node.id === nodeId ? { ...node, data: apply(node.data) } : node)); markDirty();
   };
   // Moves one end of an arrow; on a node it holds on to that node, elsewhere it stays where it was dropped.
   const setArrowEnd = (arrowId, end, value) => {
@@ -2051,10 +2080,25 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (cloud) track('node_created', { nodeType: value.type, via: analyticsVia('toolbar') });
     const author = value.type !== 'drawing' && boardAuthor(cloudSession?.user);
     const node = placeOnPage({ ...value, id: id(), z: nextLayer(nodeRef.current), selected: true, data: { ...value.data, createdAt: new Date().toISOString(), ...(author ? { author } : {}) } });
-    checkpoint();
+    const depth = cloudSession?.undo.undoStack.length, snapshot = checkpoint();
     putNodes(current => [...current.map(deselected), node]);
     putGroups(current => current.map(deselected)); deselectSections(); markDirty();
-    if (['sticky', 'shape'].includes(node.type)) { setFocusControl('sticky'); setFocusId(node.id); }
+    if (['sticky', 'shape', 'textbox'].includes(node.type)) { setFocusControl('sticky'); setFocusId(node.id); }
+    freshText.current = node.type === 'textbox' ? { id: node.id, depth, snapshot } : null;
+  };
+  // Text left empty goes away, as in FigJam. Text that was never written leaves no undo step behind either.
+  const discardText = nodeId => {
+    const fresh = freshText.current?.id === nodeId ? freshText.current : null;
+    freshText.current = null;
+    if (mcpLocked.current || nodeRef.current.find(node => node.id === nodeId)?.type !== 'textbox') return;
+    if (!fresh) { removeNodes([nodeId]); return; }
+    putNodes(current => current.filter(node => node.id !== nodeId)); markDirty();
+    if (cloudSession) { syncCloud(); const undo = cloudSession.undo; while (undo.undoStack.length > fresh.depth) undo.undoStack.pop(); undo.stopCapturing(); }
+    else if (fresh.snapshot && history.current.at(-1) === fresh.snapshot) {
+      history.current.pop();
+      const previous = history.current.at(-1) && JSON.parse(history.current.at(-1));
+      lastHistory.current = previous ? snapshotSignature(previous) : '';
+    }
   };
   // Menu actions on an unselected node arrange only that node, like Figma's right-click selection.
   const arrange = (action, nodeId) => {
@@ -2078,7 +2122,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     } else if (toolRef.current === 'sticky') {
       finishBoardEdit();
       addAnnotation({ type: 'sticky', position: { x: position.x - 100, y: position.y - 100 }, data: { text: '', color: stickyColor } }); chooseTool('select');
-    } else if (toolRef.current === 'section' || toolRef.current === 'shape') {
+    } else if (['section', 'shape', 'textbox'].includes(toolRef.current)) {
       finishBoardEdit(); moving.current = true;
       sectionDraft.current = { pointerId: event.pointerId, start: position, screen: { x: event.clientX, y: event.clientY }, tool: toolRef.current };
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -2092,6 +2136,12 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
       const attachedTo = stampTargetAt(flow.getNodes(), position);
       addAnnotation({ type: 'stamp', position: { x: position.x - 24, y: position.y - 24 }, data: { kind: stamp, ...(attachedTo === undefined ? {} : { attachedTo }) } });
     }
+  };
+  // A click starts text whose first line sits on the pointer; a drag (or a drop) of a box fixes its width, as in FigJam.
+  const addTextbox = (point, sized = false) => {
+    const size = textStyle.size || textboxSize;
+    addAnnotation({ type: 'textbox', position: { x: point.x, y: sized ? point.y : point.y - Math.round(size * .65 + 4) },
+      data: { text: '', size, ...(textStyle.color ? { color: textStyle.color } : {}), ...(sized ? { width: Math.round(Math.min(textboxWidths.max, Math.max(textboxWidths.min, point.width))) } : {}) } });
   };
   const draftRect = (draft, event) => {
     const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
@@ -2130,9 +2180,10 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
       if (draft.tool === 'shape') {
         const rect = dragged ? draftRect(draft, event) : { x: draft.start.x - shapeDefault.width / 2, y: draft.start.y - shapeDefault.height / 2, ...shapeDefault };
         addAnnotation({ type: 'shape', position: { x: rect.x, y: rect.y }, data: { shape: shape.kind, width: Math.min(4000, Math.max(40, rect.width)), height: Math.min(4000, Math.max(40, rect.height)), color: shape.color, text: '' } });
-      } else addSection(dragged ? draftRect(draft, event) : { ...draft.start, ...sectionDefault });
+      } else if (draft.tool === 'textbox') addTextbox(dragged ? draftRect(draft, event) : draft.start, dragged);
+      else addSection(dragged ? draftRect(draft, event) : { ...draft.start, ...sectionDefault });
       // Back to Select after the click this release produces, so that click cannot deselect the new item.
-      setTimeout(() => { if (['section', 'shape'].includes(toolRef.current)) chooseTool('select'); });
+      setTimeout(() => { if (['section', 'shape', 'textbox'].includes(toolRef.current)) chooseTool('select'); });
       return;
     }
     const line = arrowDraft.current;
@@ -2440,10 +2491,13 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
       if (list !== sectionRef.current) putSections(list);
     }
     // A shape's resize handles change its stored size, and a prompt's bottom edge its stored height; cards are drawn from these.
-    const resizedShapes = changes.filter(change => change.type === 'dimensions' && change.dimensions && (change.resizing !== undefined || change.setAttributes) && ['shape', 'text'].includes(before.find(node => node.id === change.id)?.type));
+    // Text and image cards store only a width: text then wraps, and an image keeps its proportions.
+    const resizedShapes = changes.filter(change => change.type === 'dimensions' && change.dimensions && (change.resizing !== undefined || change.setAttributes) && ['shape', 'text', 'textbox', 'image'].includes(before.find(node => node.id === change.id)?.type));
     if (resizedShapes.length) {
-      const sizes = new Map(resizedShapes.map(change => [change.id, change.dimensions])), fit = (value, min) => Math.round(Math.min(4000, Math.max(min, value)));
+      const sizes = new Map(resizedShapes.map(change => [change.id, change.dimensions])), fit = (value, min, max = 4000) => Math.round(Math.min(max, Math.max(min, value)));
       next = next.map(node => !sizes.has(node.id) ? node : node.type === 'text' ? { ...node, data: { ...node.data, height: fit(sizes.get(node.id).height, textHeights.min) } }
+        : node.type === 'textbox' ? { ...node, data: { ...node.data, width: fit(sizes.get(node.id).width, textboxWidths.min, textboxWidths.max) } }
+        : node.type === 'image' ? { ...node, data: { ...node.data, width: fit(sizes.get(node.id).width, imageWidths.min, imageWidths.max) } }
         : { ...node, data: { ...node.data, width: fit(sizes.get(node.id).width, 40), height: fit(sizes.get(node.id).height, 40) } });
     }
     putNodes(reconcileArrows(before, reconcileStampAttachments(before, applyNodeChanges(changes.filter(change => !groupIds.has(change.id) && !sectionIds.has(change.id) && !resizedShapes.includes(change) && !(change.type === 'position' && moved.has(change.id))), next))));
@@ -2680,7 +2734,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
       }
       // Copying and Escape above are all a viewer's shortcuts do.
       if (readOnlyRef.current) return;
-      const tools = { 'tool.select': 'select', 'tool.pen': 'pen', 'tool.sticky': 'sticky', 'tool.stamp': 'stamp', 'tool.rectangle': 'shape', 'tool.ellipse': 'shape', 'tool.arrow': 'arrow' };
+      const tools = { 'tool.select': 'select', 'tool.pen': 'pen', 'tool.sticky': 'sticky', 'tool.text': 'textbox', 'tool.stamp': 'stamp', 'tool.rectangle': 'shape', 'tool.ellipse': 'shape', 'tool.arrow': 'arrow' };
       if (Object.hasOwn(tools, action)) {
         event.preventDefault();
         if (tools[action] === 'shape') setShape(current => ({ ...current, kind: action === 'tool.rectangle' ? 'rectangle' : 'ellipse' }));
@@ -3178,7 +3232,8 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   // re-renders no card by itself; changing values reach cards through the canvas store below.
   const latest = useRef(null);
   const rename = value => { if (value === null || !readOnlyRef.current) setRenaming(value); };
-  latest.current = { cropImage: nodeId => editImage(nodeId, 'crop'), maskImage: nodeId => editImage(nodeId, 'mask'), resizeImage: nodeId => editImage(nodeId, 'resize'), splitImage, restoreImageSize, removeMask, renameGroup: rename, renameSection: rename, editGroup, editSection, unwrapSection, wrapInSection, sectionResizeStart, sectionResizeEnd, editAnnotation, removeNode: nodeId => removeNodes([nodeId]), fixReadiness, promptFrom, describeImage: imageId => addDescribe([imageId]), upscaleImage: imageId => addUpscale([imageId]), model3dImage: imageId => addModel3d([imageId]), videoImage: imageId => addVideo([imageId]), setVideo, setVideoSpeed, setVideoRole, disconnectVideo, learnVideoMetadata, setModeler, setModel3d, setMeshView, disconnectModel3d: disconnectVideo, saveModelView, turnModel, focusModelSource: id => { if (nodeRef.current.some(node => node.id === id && node.type === 'image')) { setModelView(null); focusNode(id, 'image'); } }, openModel: (id, orbit) => setModelView({ id, orbit }), setUpscale, openRunDetails, checkpoint, cancelCaption, copyImage, copyNodeId,
+  latest.current = { cropImage: nodeId => editImage(nodeId, 'crop'), maskImage: nodeId => editImage(nodeId, 'mask'), resizeImage: nodeId => editImage(nodeId, 'resize'), splitImage, restoreImageSize, removeMask, renameGroup: rename, renameSection: rename, editGroup, editSection, unwrapSection, wrapInSection, sectionResizeStart, sectionResizeEnd, editAnnotation, discardText, removeNode: nodeId => removeNodes([nodeId]),
+    resetImageWidth: nodeId => { if (mcpLocked.current || readOnlyRef.current || nodeRef.current.find(node => node.id === nodeId)?.data.width === undefined) return; checkpoint(); putNodes(current => current.map(node => { if (node.id !== nodeId) return node; const { width, ...data } = node.data; return { ...node, data }; })); markDirty(); }, fixReadiness, promptFrom, describeImage: imageId => addDescribe([imageId]), upscaleImage: imageId => addUpscale([imageId]), model3dImage: imageId => addModel3d([imageId]), videoImage: imageId => addVideo([imageId]), setVideo, setVideoSpeed, setVideoRole, disconnectVideo, learnVideoMetadata, setModeler, setModel3d, setMeshView, disconnectModel3d: disconnectVideo, saveModelView, turnModel, focusModelSource: id => { if (nodeRef.current.some(node => node.id === id && node.type === 'image')) { setModelView(null); focusNode(id, 'image'); } }, openModel: (id, orbit) => setModelView({ id, orbit }), setUpscale, openRunDetails, checkpoint, cancelCaption, copyImage, copyNodeId,
     // The card's Download saves the image as shown, at full size: a resized copy's original, never the smaller copy.
     downloadNodeImage: nodeId => { const node = nodeRef.current.find(item => item.id === nodeId && item.type === 'image'); if (node?.data.asset) downloadImage(downloadAsset(node), imageName(node)); },
     downloadImages, downloadCount: id => imagesToDownload(id).length, arrange, duplicateNode, saveTemplateFromNode, switchTemplate, setGenerator, requestAccess, setGenerationSettings, clearFocus: () => setFocusId(null), followPeer, returnTo, setVariants, setPromptHeight, setArrowEnd, learnAspect: (asset, aspect) => setLearnedAspects(current => Math.abs((current.get(asset) || 0) - aspect) < .005 ? current : new Map(current).set(asset, aspect)), toggleNodeCollapsed, toggleGroup, ungroup, toggleSlideshow, showSlide,
@@ -3188,6 +3243,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     run, cancel, showRun, view: setViewId, viewTemplate: setTemplateDetails, fire: (...args) => effects.fire(...args), outputReady: nodeId => effects.outputReady(nodeId), outputFailed: nodeId => effects.outputFailed(nodeId),
     nodesChanged, edgesChanged, connect, connectStart, connectEnd, nodeDragStart, nodeDrag, nodeDragStopped, moveStart, moveEnd, paneClick: () => setViewId(null),
     marqueeDown, shiftTextClick, nodeClick, marqueeEnd: () => { marquee.current = null; } };
+  const historyPeople = useMemo(() => peopleInHistory(runs), [runs]), { person: historyPerson, runs: historyRuns } = runsBy(runs, historyPeople, historyBy);
   const videoInputs = useMemo(() => new Map(nodes.filter(isVideo).map(node => [node.id, videoConnectionInputs(nodes, edges, node.id)])), [nodes, edges]);
   // Images feeding each 3D node, in the order the run numbers them (graph.mjs runInputs).
   const model3dInputs = useMemo(() => {
@@ -3259,10 +3315,13 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
 
       <BoardPages pages={pages} active={activePage} peers={cloudSession?.peers || []} readOnly={readOnly} disabled={!loaded || switching || !!transfer || mcpBusy} onSelect={pageId => showPage(pageId)} onAdd={addPage} onRename={renamePage} onDelete={requestPageDelete}/>
       <div className="sidebar-tabs"><button data-tooltip={t('Show creation tools')} className={tab === 'canvas' ? 'active' : ''} onClick={() => setTab('canvas')}>{t('Create')}</button><button data-tooltip={t('View generation history')} className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')}>{t('History')} <small>{runs.length}</small></button></div>
-      {tab === 'canvas' ? <>{!readOnly && <div className="tool-list"><button disabled={!loaded || switching || !!transfer} data-tooltip={withShortcut(t('Add text prompt'), 'prompt.add', shortcuts, mac)} aria-label={t('Add text prompt')} className="add-prompt-tool" {...toolDrag({ kind: 'text' })} onClick={() => addText()}><span className="tool-icon text"><Icon name="text"/></span><span className="tool-name">{t('+ Add text prompt')}</span><span className="tool-short">{t('+ Text prompt')}</span>{shortcutHint('prompt.add', shortcuts, mac) && <kbd>{shortcutHint('prompt.add', shortcuts, mac)}</kbd>}</button><button disabled={!loaded || switching || !!transfer} data-tooltip={cloud ? t('Upload reference images or MP4 videos') : t('Upload reference images')} aria-label={t('Add reference image')} {...toolDrag({ kind: 'image' })} onClick={() => { imageDrop.current = null; fileInput.current.click(); }}><span className="tool-icon image"><Icon name="image"/></span><span className="tool-name">{t('Reference image')}</span><span className="tool-short">{t('Reference')}</span></button><button disabled={!loaded || switching || !!transfer} data-tooltip={t('Describe connected or selected images as text')} aria-label={t('Add describe image node')} {...toolDrag({ kind: 'describe' })} onClick={() => addDescribe()}><span className="tool-icon describe"><Icon name="describe"/></span><span className="tool-name">{t('Describe image')}</span><span className="tool-short">{t('Describe')}</span></button>{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Make larger copies of connected or selected images')} aria-label={t('Add upscale image node')} {...toolDrag({ kind: 'upscale' })} onClick={() => addUpscale()}><span className="tool-icon describe upscale"><Icon name="upscale"/></span><span className="tool-name">{t('Upscale image')}</span><span className="tool-short">{t('Upscale')}</span></button>}{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Turn connected or selected images into 3D models')} aria-label={t('Add 3D model node')} {...toolDrag({ kind: 'model3d' })} onClick={() => addModel3d()}><span className="tool-icon describe"><Icon name="cube"/></span><span className="tool-name">{t('3D model')}</span><span className="tool-short">{t('3D')}</span></button>}{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Make a video from text, images or videos: MiniMax, Omni, Kling or Seedance')} aria-label={t('Add video node')} {...toolDrag({ kind: 'video' })} onClick={() => addVideo()}><span className="tool-icon describe video"><Icon name="film"/></span><span className="tool-name">{t('Video')}</span><span className="tool-short">{t('Video')}</span></button>}{cloud && <button disabled={!loaded || switching || !!transfer} aria-label={t('Upload 3D model')} {...toolDrag({ kind: 'upload-model' })} onClick={() => { imageDrop.current = null; modelInput.current.click(); }}><span className="tool-icon describe"><Icon name="cube"/></span><span className="tool-name">{t('Upload 3D model')}</span><span className="tool-short">{t('Upload 3D')}</span></button>}</div>}<CustomNodesCard cloud={cloud} hosted={hosted} readOnly={readOnly} disabled={!loaded || switching || !!transfer || mcpBusy} templates={templates} error={templatesError} retry={refreshTemplates} toolDrag={toolDrag} add={template => addText(undefined, '', template)} edit={template => setTemplateForm({ template })} view={setTemplateDetails} create={(source = 'sidebar') => { setTemplateInvitation(false); setTemplateForm({ template: null, source }); }} copy={() => setCopyTemplates(true)} invitation={templateInvitation && !readOnly && !modalOpen.current} dismiss={() => { if (cloud) track('tip_event', { tip: 'custom_nodes_invite', action: 'dismissed' }); recordDiscovery({ invitationSeen: true }); setTemplateInvitation(false); }} Icon={Icon}/>{readOnly ? <p className="paste-hint">{t('You can view this board. Ask its owner for edit access to change it.')}</p> : <p className="paste-hint"><kbd>{bindingLabel('Mod+KeyV', mac)}</kbd> {t('Paste text or an image.')}<br/>{t('Drag a node’s output into empty space to add a prompt.')}<br/>{t('Select nodes, then group them with the bottom toolbar.')}</p>}</> : <div className="history-list">{!runs.length && <p className="empty-history">{t('Generations on this board will appear here.')}</p>}{[...runs].reverse().map(run => { const remains = !busy(run) && boardNodeIds ? runRemains(run, boardNodeIds) : null; return <HistoryItem key={run.id} run={run} now={busy(run) ? now : 0} page={pages.length > 1 ? pageNames.get(runPage(run.page)) : ''} canCancel={!readOnly && (!cloud || run.by?.name === cloudSession.user.name)} canvas={canvas} deleted={remains?.deleted || 0} nowhere={!!remains?.nowhere}/>; })}</div>}
+      {tab === 'canvas' ? <>{!readOnly && <div className="tool-list"><button disabled={!loaded || switching || !!transfer} data-tooltip={withShortcut(t('Add text prompt'), 'prompt.add', shortcuts, mac)} aria-label={t('Add text prompt')} className="add-prompt-tool" {...toolDrag({ kind: 'text' })} onClick={() => addText()}><span className="tool-icon text"><Icon name="text"/></span><span className="tool-name">{t('+ Add text prompt')}</span><span className="tool-short">{t('+ Text prompt')}</span>{shortcutHint('prompt.add', shortcuts, mac) && <kbd>{shortcutHint('prompt.add', shortcuts, mac)}</kbd>}</button><button disabled={!loaded || switching || !!transfer} data-tooltip={cloud ? t('Upload reference images or MP4 videos') : t('Upload reference images')} aria-label={t('Add reference image')} {...toolDrag({ kind: 'image' })} onClick={() => { imageDrop.current = null; fileInput.current.click(); }}><span className="tool-icon image"><Icon name="image"/></span><span className="tool-name">{t('Reference image')}</span><span className="tool-short">{t('Reference')}</span></button><button disabled={!loaded || switching || !!transfer} data-tooltip={t('Describe connected or selected images as text')} aria-label={t('Add describe image node')} {...toolDrag({ kind: 'describe' })} onClick={() => addDescribe()}><span className="tool-icon describe"><Icon name="describe"/></span><span className="tool-name">{t('Describe image')}</span><span className="tool-short">{t('Describe')}</span></button>{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Make larger copies of connected or selected images')} aria-label={t('Add upscale image node')} {...toolDrag({ kind: 'upscale' })} onClick={() => addUpscale()}><span className="tool-icon describe upscale"><Icon name="upscale"/></span><span className="tool-name">{t('Upscale image')}</span><span className="tool-short">{t('Upscale')}</span></button>}{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Turn connected or selected images into 3D models')} aria-label={t('Add 3D model node')} {...toolDrag({ kind: 'model3d' })} onClick={() => addModel3d()}><span className="tool-icon describe"><Icon name="cube"/></span><span className="tool-name">{t('3D model')}</span><span className="tool-short">{t('3D')}</span></button>}{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Make a video from text, images or videos: MiniMax, Omni, Kling or Seedance')} aria-label={t('Add video node')} {...toolDrag({ kind: 'video' })} onClick={() => addVideo()}><span className="tool-icon describe video"><Icon name="film"/></span><span className="tool-name">{t('Video')}</span><span className="tool-short">{t('Video')}</span></button>}{cloud && <button disabled={!loaded || switching || !!transfer} aria-label={t('Upload 3D model')} {...toolDrag({ kind: 'upload-model' })} onClick={() => { imageDrop.current = null; modelInput.current.click(); }}><span className="tool-icon describe"><Icon name="cube"/></span><span className="tool-name">{t('Upload 3D model')}</span><span className="tool-short">{t('Upload 3D')}</span></button>}</div>}<CustomNodesCard cloud={cloud} hosted={hosted} readOnly={readOnly} disabled={!loaded || switching || !!transfer || mcpBusy} templates={templates} error={templatesError} retry={refreshTemplates} toolDrag={toolDrag} add={template => addText(undefined, '', template)} edit={template => setTemplateForm({ template })} view={setTemplateDetails} create={(source = 'sidebar') => { setTemplateInvitation(false); setTemplateForm({ template: null, source }); }} copy={() => setCopyTemplates(true)} invitation={templateInvitation && !readOnly && !modalOpen.current} dismiss={() => { if (cloud) track('tip_event', { tip: 'custom_nodes_invite', action: 'dismissed' }); recordDiscovery({ invitationSeen: true }); setTemplateInvitation(false); }} Icon={Icon}/>{readOnly ? <p className="paste-hint">{t('You can view this board. Ask its owner for edit access to change it.')}</p> : <p className="paste-hint"><kbd>{bindingLabel('Mod+KeyV', mac)}</kbd> {t('Paste text or an image.')}<br/>{t('Drag a node’s output into empty space to add a prompt.')}<br/>{t('Select nodes, then group them with the bottom toolbar.')}</p>}</> : <div className="history-list">{!runs.length && <p className="empty-history">{t('Generations on this board will appear here.')}</p>}
+        {historyPeople.length > 1 && <div className="history-people" role="group" aria-label={t('Show generations by')}><button type="button" aria-pressed={!historyPerson} onClick={() => setHistoryBy(null)}>{t('Everyone')}<small>{runs.length}</small></button>
+          {historyPeople.map(person => <button type="button" key={person.name} aria-pressed={historyPerson === person.name} onClick={() => setHistoryBy(person.name)}><i style={person.color ? { background: person.color } : undefined}/>{person.name}<small>{person.count}</small></button>)}</div>}
+        {[...historyRuns].reverse().map(run => { const remains = !busy(run) && boardNodeIds ? runRemains(run, boardNodeIds) : null; return <HistoryItem key={run.id} run={run} now={busy(run) ? now : 0} page={pages.length > 1 ? pageNames.get(runPage(run.page)) : ''} canCancel={!readOnly && (!cloud || run.by?.name === cloudSession.user.name)} canvas={canvas} deleted={remains?.deleted || 0} nowhere={!!remains?.nowhere}/>; })}</div>}
       <div className="sidebar-bottom"><span className="legend-text"/> {t('Text')} <span className="legend-image"/> {t('Image')}</div>
     </aside>
-    <main ref={canvasRef} data-board-tool={tool} onClickCapture={annotationClick} onDoubleClickCapture={annotationClick} onTouchStartCapture={event => { if (toolRef.current !== 'select' && event.target.closest('.react-flow')) event.stopPropagation(); }} onPointerDownCapture={annotationDown} onPointerMoveCapture={annotationMove} onPointerUpCapture={event => annotationUp(event)} onPointerCancelCapture={event => annotationUp(event, true)} onLostPointerCapture={event => annotationUp(event, true)} className={`canvas${fileOver ? ' file-drag-over' : ''}`} inert={switching || !!transfer || !loaded ? true : undefined} onPointerMove={event => { mouse.current = { x: event.clientX, y: event.clientY }; cloudSession?.pointer(flow.screenToFlowPosition(mouse.current)); }} onPointerLeave={() => cloudSession?.pointer(null)} onDragOver={event => { event.preventDefault(); if (mcpLocked.current || readOnly) return; const types = [...event.dataTransfer.types]; if (types.includes(toolType)) event.dataTransfer.dropEffect = 'copy'; else if (types.includes('Files')) { event.dataTransfer.dropEffect = 'copy'; setFileOver(true); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFileOver(false); }} onDrop={event => { event.preventDefault(); setFileOver(false); if (mcpLocked.current || readOnly) return; const position = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); if ([...event.dataTransfer.types].includes(toolType)) dropTool(event.dataTransfer.getData(toolType), position); else addFiles([...event.dataTransfer.files], position); }}>
+    <main ref={canvasRef} data-board-tool={tool} onClickCapture={annotationClick} onDoubleClickCapture={annotationClick} onTouchStartCapture={event => { if (toolRef.current !== 'select' && event.target.closest('.react-flow')) event.stopPropagation(); }} onPointerDownCapture={annotationDown} onPointerMoveCapture={annotationMove} onPointerUpCapture={event => annotationUp(event)} onPointerCancelCapture={event => annotationUp(event, true)} onLostPointerCapture={event => annotationUp(event, true)} className={`canvas${fileOver ? ' file-drag-over' : ''}`} inert={switching || !!transfer || !loaded ? true : undefined} onPointerMove={event => { mouse.current = { x: event.clientX, y: event.clientY }; cloudSession?.pointer(flow.screenToFlowPosition(mouse.current)); }} onPointerLeave={() => cloudSession?.pointer(null)} onDragOver={event => { event.preventDefault(); if (mcpLocked.current || readOnly) return; const types = [...event.dataTransfer.types]; if (types.includes(toolType)) event.dataTransfer.dropEffect = 'copy'; else if (types.includes('Files')) { event.dataTransfer.dropEffect = 'copy'; setFileOver(true); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFileOver(false); }} onDrop={event => { event.preventDefault(); setFileOver(false); if (mcpLocked.current || readOnly) return; const position = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); if ([...event.dataTransfer.types].includes(toolType)) dropTool(event.dataTransfer.getData(toolType), position, event.target); else addFiles([...event.dataTransfer.files], position); }}>
       <div className="canvas-top"><span>{currentBoard?.name}</span>{loaded && <GenerationTray launching={!!starting} runs={runs} user={cloudSession?.user} viewer={viewer} onCancel={cancel} onFocus={showRun} onHistory={() => setTab('history')}/>}</div>
       <ReactFlow nodes={flowNodes} edges={flowEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onlyRenderVisibleElements elevateNodesOnSelect={false} onNodesChange={canvas.nodesChanged} onEdgesChange={canvas.edgesChanged} onConnect={canvas.connect} onConnectStart={canvas.connectStart} onConnectEnd={canvas.connectEnd} connectionLineStyle={connectionLineStyle} onNodeDragStart={canvas.nodeDragStart} onNodeDrag={canvas.nodeDrag} onNodeDragStop={canvas.nodeDragStopped} onMoveStart={canvas.moveStart} onMoveEnd={canvas.moveEnd} onPaneClick={canvas.paneClick} zoomOnDoubleClick={tool === 'select'} nodesDraggable={tool === 'select' && !readOnly} nodesConnectable={tool === 'select' && !readOnly} elementsSelectable={tool === 'select'} defaultEdgeOptions={defaultEdgeOptions} translateExtent={extent} minZoom={minZoom} maxZoom={2} deleteKeyCode={null} panOnScroll selectionOnDrag={tool === 'select'} selectionMode={SelectionMode.Partial} panOnDrag={panButtons} selectionKeyCode={null} multiSelectionKeyCode={multiSelectKeys} onNodeClick={canvas.nodeClick} onPointerDownCapture={canvas.marqueeDown} onClickCapture={canvas.shiftTextClick} onPointerUp={canvas.marqueeEnd} onPointerCancel={canvas.marqueeEnd} proOptions={proOptions}>
         {!readOnly && !modalOpen.current && <CustomNodeActions node={selectedCount === 1 ? view.nodes.find(node => node.selected && !node.hidden && plainPrompt(node)) : null} tip={!discovery.used && templateTip && selectedCount === 1 ? view.nodes.find(node => node.id === templateTip.id && node.selected && !node.hidden) : null} actions={canvas} onDismiss={() => { if (cloud) track('tip_event', { tip: 'duplicate_to_custom_node', action: 'dismissed' }); setTemplateTip(null); }}/>}
@@ -3278,7 +3337,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
       })()}
       {!readOnly && <GettingStarted effects={effects} guide={guide} helperNeeded={helperNeeded} steps={gettingStartedSteps} onStep={gettingStartedStep} onDownloadHelper={openHelperDownloads} disabled={!loaded || switching || !!transfer}/>}
       <div className="canvas-bottom"><span className="canvas-stats">{plural(scoped.nodes.length, '{count} node', '{count} nodes')} <i/> {plural(scoped.edges.length, '{count} connection', '{count} connections')}</span>
-        {!readOnly && <div className="board-toolbar" data-analytics-area="bottom-toolbar" role="toolbar" aria-label={t('Board tools')}><AnnotationTools tool={tool} onTool={chooseTool} pen={pen} setPen={setPen} stickyColor={stickyColor} setStickyColor={setStickyColor} stamp={stamp} setStamp={setStamp} shape={shape} setShape={setShape} arrowColor={arrowColor} setArrowColor={setArrowColor}/><i className="toolbar-divider"/>
+        {!readOnly && <div className="board-toolbar" data-analytics-area="bottom-toolbar" role="toolbar" aria-label={t('Board tools')}><AnnotationTools tool={tool} onTool={chooseTool} pen={pen} setPen={setPen} stickyColor={stickyColor} setStickyColor={setStickyColor} stamp={stamp} setStamp={setStamp} shape={shape} setShape={setShape} arrowColor={arrowColor} setArrowColor={setArrowColor} text={textStyle} setText={setTextStyle} drag={toolDrag}/><i className="toolbar-divider"/>
           <div className="toolbar-group"><button className="tool-button" data-tooltip={withShortcut(t('Undo'), 'edit.undo', shortcuts, mac)} aria-label={t('Undo')} onClick={() => undo()}><Icon name="undo" size={19}/></button><button className="tool-button" data-tooltip={withShortcut(t('Redo'), 'edit.redo', shortcuts, mac)} aria-label={t('Redo')} onClick={() => undo(true)}><Icon name="redo" size={19}/></button>
             <button className="tool-button" data-tooltip={canAlign ? t('Align selected nodes left to right') : t('Select nodes to align them')} aria-label={t('Auto-align selected nodes')} disabled={!canAlign} onClick={autoAlign}><Icon name="align" size={20}/></button><button className="tool-button" data-tooltip={canGroup ? withShortcut(t('Group selected nodes'), 'group.create', shortcuts, mac) : t('Select 2+ ungrouped nodes')} aria-label={t('Group selected nodes')} disabled={!canGroup} onClick={groupSelected}><Icon name="group" size={20}/></button>{selectedCount > 0 && <button className="tool-button" data-tooltip={t('Delete selected')} aria-label={t('Delete selected')} onClick={removeSelected}><Icon name="trash" size={18}/></button>}</div></div>}
         <div className="zoom-controls" role="group" aria-label={t('Zoom')}><button data-tooltip={t('Zoom out')} data-analytics-repeat aria-label={t('Zoom out')} onClick={() => flow.zoomOut({ duration: 150 })}><Icon name="minus" size={18}/></button><i/><button data-tooltip={fitNodes.length ? t('Fit selected nodes in view') : t('Fit all nodes in view')} aria-label={t('Fit canvas')} onClick={() => flow.fitView({ nodes: fitNodes.length ? fitNodes : undefined, duration: 300, padding: .2, maxZoom: 1 })}><Icon name="expand" size={17}/></button><i/><button data-tooltip={t('Zoom in')} data-analytics-repeat aria-label={t('Zoom in')} onClick={() => flow.zoomIn({ duration: 150 })}><Icon name="plus" size={18}/></button></div></div>

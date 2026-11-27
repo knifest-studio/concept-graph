@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from '@xyflow/react';
-import { canvasThumbnailCache, thumbnailWidth } from './canvas-thumbnails.mjs';
+import { canvasThumbnailCache, thumbnailWidth, thumbnailWidths } from './canvas-thumbnails.mjs';
 
 // Only the image currently under the pointer or keyboard focus needs exact zoom.
 export function useImageButtonZoom(active) {
@@ -9,8 +9,8 @@ export function useImageButtonZoom(active) {
 
 // A card shows a light placeholder until its thumbnail exists, never the full original. `small` picks the zoomed-out size;
 // without `create` only thumbnails that already exist are shown, so a far zoom-out over a huge board downloads nothing.
-export function useCanvasImage(source, { small = false, create = true } = {}) {
-  const width = thumbnailWidth(small), [, refresh] = useState(0), held = useRef(null);
+export function useCanvasImage(source, { small = false, create = true, wide = false } = {}) {
+  const width = wide && !small ? thumbnailWidths.wide : thumbnailWidth(small), [, refresh] = useState(0), held = useRef(null);
   useEffect(() => {
     let mounted = true;
     const release = canvasThumbnailCache.hold(source), handle = create ? canvasThumbnailCache.acquire(source, width) : null;

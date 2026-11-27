@@ -107,6 +107,19 @@ test('format 7 round trips shapes and arrows; an older format claiming none is r
   await assert.rejects(importBoardArchive(await pack(files), destination), /shapes or arrows/);
 });
 
+test('format 12 round trips text boxes and resized image cards; an older format claiming neither is refused', async t => {
+  const { source, destination } = await fixture(t), saved = structuredClone(board);
+  saved.graph.nodes.push({ id: 'words', type: 'textbox', position: { x: 0, y: 400 }, data: { text: 'Read me', size: 40, color: '#e63946', width: 300 } });
+  saved.graph.nodes.find(node => node.id === 'reference').data.width = 620;
+  const archive = await collect(await exportBoardArchive(saved, source)), files = await unpack(archive), manifest = JSON.parse(files.get('board.json'));
+  assert.equal(manifest.version, 12);
+  const imported = (await importBoardArchive(archive, destination)).graph.nodes;
+  assert.deepEqual(imported.find(node => node.id === 'words').data, saved.graph.nodes.at(-1).data);
+  assert.equal(imported.find(node => node.id === 'reference').data.width, 620);
+  manifest.version = 11; files.set('board.json', Buffer.from(JSON.stringify(manifest)));
+  await assert.rejects(importBoardArchive(await pack(files), destination), /text boxes or resized images/);
+});
+
 test('format 6 round trips sections; an older format claiming no sections is refused', async t => {
   const { source, destination } = await fixture(t), saved = structuredClone(board);
   saved.graph.sections = [{ id: 'section', name: 'References', x: -440, y: -40, width: 1200, height: 600, color: '#dceaff' }];
@@ -174,7 +187,7 @@ test('invalid archives, missing/history images, checksums and malformed history 
   const originalFiles = await unpack(await collect(await exportBoardArchive(board, source)));
   await assert.rejects(importBoardArchive(Buffer.from('not a zip'), destination), /damaged/);
   const invalid = [Buffer.from('not a zip'), Buffer.from('PK')];
-  const version = new Map(originalFiles), future = JSON.parse(version.get('board.json')); future.version = 12;
+  const version = new Map(originalFiles), future = JSON.parse(version.get('board.json')); future.version = 13;
   version.set('board.json', Buffer.from(JSON.stringify(future))); invalid.push(await pack(version));
   const missing = new Map(originalFiles); missing.delete(`assets/${historical}`); invalid.push(await pack(missing));
   const corrupt = new Map(originalFiles); corrupt.set(`assets/${historical}`, Buffer.alloc(corrupt.get(`assets/${historical}`).length)); invalid.push(await pack(corrupt));

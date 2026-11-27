@@ -12,6 +12,8 @@ export const shortcutRegistry = Object.freeze([
   entry('tool.select', 'Select', tools, 'canvas', ['KeyV']),
   entry('tool.pen', 'Pen', tools, 'canvas', ['KeyP']),
   entry('tool.sticky', 'Sticky note', tools, 'canvas', ['KeyS']),
+  // T already adds a prompt, so plain text (FigJam's T) takes Shift+T.
+  entry('tool.text', 'Text', tools, 'canvas', ['Shift+KeyT']),
   entry('tool.stamp', 'Stamp', tools, 'canvas', ['KeyE']),
   entry('tool.rectangle', 'Rectangle', tools, 'canvas', ['KeyR']),
   entry('tool.ellipse', 'Ellipse', tools, 'canvas', ['KeyO']),

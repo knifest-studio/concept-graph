@@ -1,6 +1,7 @@
 // Thumbnails are an in-memory rendering cache. Originals remain the source of truth.
 // Small ones serve zoomed-out cards (a 310px card is under 125px on screen there); large ones serve normal zoom.
-export const thumbnailWidths = Object.freeze({ small: 256, large: 1024 });
+// `wide` is for image cards someone dragged larger than about 512 board units, which 1024 pixels would leave soft.
+export const thumbnailWidths = Object.freeze({ small: 256, large: 1024, wide: 2048 });
 export const thumbnailWidth = small => small ? thumbnailWidths.small : thumbnailWidths.large;
 // Cloud boards keep each image's small thumbnail next to the original: the first viewer stores it, and everyone else
 // zooming out over the board downloads that instead of the original.
@@ -66,7 +67,7 @@ const otherWidth = width => width === thumbnailWidths.small ? thumbnailWidths.la
 
 export class CanvasThumbnailCache {
   // `maxEntries` bounds the finished, unused thumbnails kept per size; a number applies to every size.
-  constructor({ create = createCanvasThumbnail, revoke = value => URL.revokeObjectURL(value), concurrency = 3, maxEntries = { [thumbnailWidths.small]: 1500, [thumbnailWidths.large]: 160 } } = {}) {
+  constructor({ create = createCanvasThumbnail, revoke = value => URL.revokeObjectURL(value), concurrency = 3, maxEntries = { [thumbnailWidths.small]: 1500, [thumbnailWidths.large]: 160, [thumbnailWidths.wide]: 24 } } = {}) {
     this.create = create;
     this.revoke = revoke;
     this.concurrency = concurrency;
@@ -88,7 +89,7 @@ export class CanvasThumbnailCache {
   }
 
   // The requested size, or the other size while it is being made.
-  shown(source, width = thumbnailWidths.large) { return this.peek(source, width) || this.peek(source, otherWidth(width)); }
+  shown(source, width = thumbnailWidths.large) { return this.peek(source, width) || (width > thumbnailWidths.large && this.peek(source, thumbnailWidths.large)) || this.peek(source, otherWidth(width)); }
   aspect(source) { return this.aspects.get(source); }
 
   // Keeps every finished size of `source` from eviction while a card may display it.

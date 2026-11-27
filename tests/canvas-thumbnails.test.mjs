@@ -173,3 +173,15 @@ test('cloud previews: a stored small thumbnail is used without the original, and
     fetchImage: async (url, init) => { requests.push([url, init?.method || 'GET']); return { ok: true, blob: async () => ({ type: 'image/png' }) }; } });
   assert.deepEqual(requests, [['/assets/00000000-0000-0000-0000-000000000001.png', 'GET']]);
 });
+
+test('an enlarged image card asks for a 2048-pixel thumbnail and shows the 1024 one until it is ready', async () => {
+  const made = [];
+  const cache = new CanvasThumbnailCache({ create: (source, { maximumWidth }) => { made.push(maximumWidth); return Promise.resolve({ src: `${source}@${maximumWidth}`, aspectRatio: '3 / 2' }); } });
+  const large = cache.acquire('/assets/a.png', thumbnailWidths.large); await large.ready;
+  const wide = cache.acquire('/assets/a.png', thumbnailWidths.wide);
+  assert.equal(cache.shown('/assets/a.png', thumbnailWidths.wide).src, '/assets/a.png@1024');
+  await wide.ready;
+  assert.equal(cache.shown('/assets/a.png', thumbnailWidths.wide).src, '/assets/a.png@2048');
+  assert.deepEqual(made, [1024, 2048]);
+  assert.equal(cache.limit(thumbnailWidths.wide), 24);
+});

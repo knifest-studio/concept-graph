@@ -54,7 +54,9 @@ test('US layout presses match by the typed character with exact modifiers', () =
   assert.equal(match(press('r', 'KeyR')), 'tool.rectangle'); assert.equal(match(press('o', 'KeyO')), 'tool.ellipse');
   assert.equal(match(press('S', 'KeyS', { shiftKey: true })), 'section.wrap');
   assert.equal(match(press('t', 'KeyT')), 'prompt.add');
-  for (const extra of [{ shiftKey: true }, { altKey: true }, { ctrlKey: true }, { metaKey: true }]) assert.equal(match(press('T', 'KeyT', extra)), null, JSON.stringify(extra));
+  // Shift+T is FigJam's T (plain text): T itself already adds a prompt here.
+  assert.equal(match(press('T', 'KeyT', { shiftKey: true })), 'tool.text');
+  for (const extra of [{ altKey: true }, { ctrlKey: true }, { metaKey: true }]) assert.equal(match(press('T', 'KeyT', extra)), null, JSON.stringify(extra));
   assert.equal(match(press('z', 'KeyZ', { ctrlKey: true })), 'edit.undo');
   assert.equal(match(press('Z', 'KeyZ', { ctrlKey: true, shiftKey: true })), 'edit.redo');
   assert.equal(match(press('y', 'KeyY', { ctrlKey: true })), 'edit.redo', 'Ctrl+Y redoes away from a Mac');

@@ -12,7 +12,7 @@ const layers = [['front', 'Bring to front', 'layer.front'], ['forward', 'Bring f
 const Key = ({ id }) => { const label = shortcutHint(id); return label ? <kbd>{label}</kbd> : null; };
 const menuNames = { text: 'Prompt options', image: 'image options', model: '3D model options', video: 'Video options', group: 'group options', section: 'section options', sticky: 'sticky options', shape: 'shape options', stamp: 'stamp options', arrow: 'arrow options', drawing: 'drawing options' };
 
-export function NodeContextMenu({ children, id, type, actions, slideshow, masked, resized }) {
+export function NodeContextMenu({ children, id, type, actions, slideshow, masked, resized, widened }) {
   const [position, setPosition] = useState(null);
   const menu = useRef(null);
 
@@ -81,6 +81,7 @@ export function NodeContextMenu({ children, id, type, actions, slideshow, masked
       {type === 'image' && actions.upscale && <button type="button" role="menuitem" onClick={() => choose(actions.upscaleImage)}>{t('Upscale image')}</button>}
       {type === 'image' && actions.imageEditing && <><button type="button" role="menuitem" onClick={() => choose(actions.cropImage)}>{t('Crop')}</button><button type="button" role="menuitem" onClick={() => choose(actions.resizeImage)}>{t('Resize…')}</button>{resized && <button type="button" role="menuitem" onClick={() => choose(actions.restoreImageSize)}>{t('Restore original size')}</button>}<button type="button" role="menuitem" onClick={() => choose(actions.maskImage)}>{masked ? t('Edit mask') : t('Mask')}</button>{masked && <button type="button" role="menuitem" onClick={() => choose(actions.removeMask)}>{t('Remove mask')}</button>}</>}
       {type === 'image' && <button type="button" role="menuitem" onClick={() => choose(actions.splitImage)}>{t('Split into panels…')}</button>}
+      {type === 'image' && widened && <button type="button" role="menuitem" onClick={() => choose(actions.resetImageWidth)}>{t('Default card size')}</button>}
       {['model', 'video'].includes(type) && <button type="button" role="menuitem" onClick={() => choose(actions.duplicateNode)}>{t('Duplicate')}</button>}
       {type === 'text' && <><button type="button" role="menuitem" onClick={() => choose(actions.duplicateNode)}>{t('Duplicate')}</button><button type="button" role="menuitem" onClick={() => choose(actions.saveTemplateFromNode)}>{t('Save as custom node')}</button></>}
       {type === 'group' && <button type="button" role="menuitem" onClick={() => choose(actions.renameGroup)}>{t('Rename')}</button>}

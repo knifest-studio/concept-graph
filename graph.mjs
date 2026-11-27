@@ -270,7 +270,7 @@ export function validateGraph(value) {
   for (const node of value.nodes) {
     if (!node || typeof node.id !== 'string' || node.id.length > 120 || ids.has(node.id)) throw new Error('Invalid or duplicate node.');
     ids.add(node.id);
-    if (!['text', 'image', 'model', 'video', 'drawing', 'sticky', 'stamp', 'shape', 'arrow'].includes(node.type) || !Number.isFinite(node.position?.x) || !Number.isFinite(node.position?.y)
+    if (!['text', 'image', 'model', 'video', 'drawing', 'sticky', 'stamp', 'shape', 'arrow', 'textbox'].includes(node.type) || !Number.isFinite(node.position?.x) || !Number.isFinite(node.position?.y)
       || !node.data || typeof node.data !== 'object' || Array.isArray(node.data)) throw new Error('Invalid node.');
     if (node.page !== undefined && !validPageId(node.page)) throw new Error('Invalid node page.');
     if (node.z !== undefined && !validLayer(node.z)) throw new Error('Invalid node layer.');
@@ -333,6 +333,7 @@ export function validateGraph(value) {
     if (node.type === 'image') validateImageEdits(node.data);
     if (node.type === 'image' && node.data.caption !== undefined && (typeof node.data.caption !== 'string' || node.data.caption.length > 120)) throw new Error('Invalid image caption.');
     if (node.type === 'image' && node.data.aspect !== undefined && (!Number.isFinite(node.data.aspect) || node.data.aspect < 0.1 || node.data.aspect > 10)) throw new Error('Invalid image aspect.');
+    if (node.type === 'image' && node.data.width !== undefined && (!Number.isFinite(node.data.width) || node.data.width < imageWidths.min || node.data.width > imageWidths.max)) throw new Error('Invalid image width.');
     if (node.type === 'image' && node.data.pixels !== undefined && !['width', 'height'].every(side => Number.isInteger(node.data.pixels?.[side]) && node.data.pixels[side] > 0 && node.data.pixels[side] <= 100000)) throw new Error('Invalid image size.');
   }
   const edgeIds = new Set(), byId = new Map(value.nodes.map(node => [node.id, node]));
@@ -712,10 +713,13 @@ export function onePromptImages(nodes, edges = [], runs = []) {
   return nodes.length > 1 && prompts.size === 1;
 }
 
+// An image card is 310 wide unless someone dragged its corner; the picture keeps its proportions.
+export const imageWidths = Object.freeze({ standard: 310, min: 120, max: 2000 });
+export const imageWidth = node => node?.type === 'image' && Number.isFinite(node.data?.width) ? node.data.width : imageWidths.standard;
 export const captionHeight = node => node.type === 'image' && !node.data?.collapsed ? 24 : 0;
 export const nodeSize = node => isAnnotation(node) ? annotationSize(node) : node.data?.collapsed === true ? { width: 72, height: 72 }
   : ['model', 'video'].includes(node.type) ? { width: 310, height: 386 }
-  : { width: node.measured?.width || 310, height: node.measured?.height || (node.type === 'text' ? node.data?.height || 80 : 310 * (node.data?.aspect || 1)) };
+  : { width: node.measured?.width || imageWidth(node), height: node.measured?.height || (node.type === 'text' ? node.data?.height || 80 : imageWidth(node) * (node.data?.aspect || 1)) };
 
 // Prompt buttons sit below settings; describe nodes have the same model row, while upscale/3D keep their own controls.
 export const promptRowHeight = node => (takesGenerationSettings(node) ? 28 : 0) + (isUpscale(node) || isModel3d(node) ? 0 : 39);
