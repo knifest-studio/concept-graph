@@ -979,6 +979,7 @@ export default {
   'File name copied.': 'Назву файлу скопійовано.',
   'Custom node': 'Власна нода',
   'Model': 'Модель',
+  'Type': 'Тип',
   'Reasoning effort': 'Зусилля міркування',
   'Generation time': 'Час генерації',
   'Whole run, {count} image': ['Уся генерація, {count} зображення', 'Уся генерація, {count} зображення', 'Уся генерація, {count} зображень', 'Уся генерація, {count} зображення'],

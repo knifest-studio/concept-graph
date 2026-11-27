@@ -43,12 +43,14 @@ export const tripoVersions = Object.freeze({
   p1: { name: 'P1', path: 'tripo3d/p1', textures: ['none', 'standard'], faces: [48, 20000], views: 'roles', tripoModel: 'P1-20260311' },
 });
 export const meshyVersions = Object.freeze({
+  // Meshy 7.1 reads the first image as the front and the rest in any order (https://docs.meshy.ai/en/api/multi-image-to-3d, read 2026-11-27).
+  'v7.1': { name: '7.1', endpoint: 'meshy/v7.1/image-to-3d', viewsEndpoint: 'meshy/v7.1/multi-image-to-3d', textures: ['none', 'standard'], pbr: true, quad: true, faces: [100, 300000], quadFaces: [100, 300000], views: 'front', poses: true },
   't2.5': { name: 'T2.5', endpoint: 'meshy/t2.5/image-to-3d', textures: ['none', 'standard'], pbr: true, faces: [100, 30000], poses: true },
   t2: { name: 'T2', endpoint: 'meshy/t2/image-to-3d', textures: ['none', 'standard'], pbr: true, faces: [100, 15000], poses: true },
 });
 // Every model that comes in versions, by version key (keys are unique across models).
 export const model3dVersionSpecs = Object.freeze({ ...tripoVersions, ...meshyVersions });
-const versionsOf = { tripo: ['h3.1'], tripoSmart: ['p2', 'p1'], meshySmart: ['t2.5', 't2'] };
+const versionsOf = { tripo: ['h3.1'], tripoSmart: ['p2', 'p1'], meshy: ['v7.1'], meshySmart: ['t2.5', 't2'] };
 export const model3dVersions = modeler => versionsOf[modeler] || [];
 // The run's endpoint for the plain one-image call; a resolved node names its real endpoint.
 export const model3dModels = Object.freeze({ hunyuan: 'fal-ai/hunyuan-3d/v3.1/pro/image-to-3d', trellis: 'fal-ai/trellis-2', rodin: 'fal-ai/hyper3d/rodin/v2.5', tripo: 'tripo3d/h3.1/image-to-3d', tripoSmart: 'tripo3d/p2/image-to-3d', meshy: 'meshy/v7.1/image-to-3d', meshySmart: 'meshy/t2.5/image-to-3d' });
@@ -65,8 +67,7 @@ export const meshResolutions = Object.freeze([512, 1024, 1536]);
 export const rodinTiers = Object.freeze({ 'extreme-low': 'Gen-2.5-Extreme-Low', low: 'Gen-2.5-Low', medium: 'Gen-2.5-Medium', high: 'Gen-2.5-High', 'extreme-high': 'Gen-2.5-Extreme-High' });
 export const modelSpecs = Object.freeze({
   hunyuan: { textures: ['none', 'standard'], pbr: true, pbrOff: true, faces: [40000, 1500000], views: 'roles' },
-  // Meshy 7.1 reads the first image as the front and the rest in any order (https://docs.meshy.ai/en/api/multi-image-to-3d, read 2026-11-27).
-  meshy: { textures: ['none', 'standard'], pbr: true, quad: true, faces: [100, 300000], quadFaces: [100, 300000], views: 'front', poses: true },
+  meshy: meshyVersions['v7.1'],
   meshySmart: meshyVersions['t2.5'],
   trellis: { resolutions: meshResolutions, faces: [5000, 2000000], facesLabel: 'Vertices' },
   rodin: { textures: ['none', 'standard'], pbr: true, quad: true, tiers: Object.keys(rodinTiers), faceOptions: { quad: [4000, 8000, 18000, 50000, 100000, 200000], triangle: [2000, 20000, 50000, 150000, 500000, 1000000, 2000000] }, views: 'images' },
@@ -219,7 +220,7 @@ export function resolveModel3d(node, images = [], { tripoApi = true } = {}) {
   const calls = Array.from({ length: applied.meshCount }, () => groups).flat();
   // Multiview Smart Mesh is the one call that goes to Tripo itself rather than fal.
   const endpoint = provider === 'tripo' ? `tripo/${spec.tripoModel}/multiview-to-model` : tripo ? `${spec.path}/${views && spec.views ? 'multiview' : 'image'}-to-3d`
-    : modeler === modelers.meshy && views && spec.views ? 'meshy/v7.1/multi-image-to-3d' : spec.endpoint || model3dModels[modeler];
+    : views && spec.viewsEndpoint ? spec.viewsEndpoint : spec.endpoint || model3dModels[modeler];
   const callUsd = model3dCallUsd(modeler, applied), usd = Math.round(calls.length * callUsd * 10000) / 10000;
   return { modeler, tripo, provider, version: applied.meshVersion, spec, endpoint, requested, applied, unsupported, inputs, views, calls, issues, blocked: !!issues.length, callUsd, usd };
 }

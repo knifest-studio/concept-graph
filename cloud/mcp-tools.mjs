@@ -72,7 +72,7 @@ function setGeneration(data, args) {
 }
 const modelerArg = choice('3D generator', Object.values(modelers));
 const model3dSettings = {
-  version: choice('Model version: h3.1 for Tripo HD, p2 or p1 for Smart Mesh, t2.5 or t2 for Meshy Smart', Object.keys(model3dVersionSpecs)), texture: choice('Texture quality', meshTextures), pbr: boolean('Generate PBR materials'),
+  version: choice('Model version: h3.1 for Tripo HD, p2 or p1 for Tripo Smart Mesh, v7.1 for Meshy High Detail, t2.5 or t2 for Meshy Smart Topology', Object.keys(model3dVersionSpecs)), texture: choice('Texture quality', meshTextures), pbr: boolean('Generate PBR materials'),
   geometry: choice('Tripo H3.1 geometry quality', ['standard', 'detailed']), quad: boolean('Request quad topology'), faces: integer('Target faces, clamped by model and topology; null means automatic', { minimum: 1, maximum: 5000000 }),
   count: integer('Models per image or combined set', { enum: model3dCounts }), inputs: choice('Separate models or combined views (Tripo H3.1, Smart Mesh, Meshy 7.1, Hunyuan, Rodin; Meshy 7.1 needs only which image is front)', meshInputModes),
   resolution: integer('TRELLIS 2 resolution', { enum: meshResolutions }), tier: choice('Rodin quality tier', Object.keys(rodinTiers)), pose: choice('Meshy pose: as-is keeps the drawn pose, a-pose or t-pose for rigging', meshPoses),

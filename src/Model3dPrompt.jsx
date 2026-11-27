@@ -13,10 +13,20 @@ import './model3d-node.css';
 const noImages = [];
 const busy = run => ['running', 'queued'].includes(run?.status);
 const money = value => value.toFixed(2);
-export const modelerLabels = Object.freeze({ tripo: 'Tripo HD', tripoSmart: 'Smart Mesh', meshy: 'Meshy 7.1', meshySmart: 'Meshy Smart', hunyuan: 'Hunyuan', trellis: 'TRELLIS', rodin: 'Rodin' });
+export const modelerLabels = Object.freeze({ tripo: 'Tripo HD', tripoSmart: 'Tripo Smart Mesh', meshy: 'Meshy', meshySmart: 'Meshy Smart', hunyuan: 'Hunyuan', trellis: 'TRELLIS', rodin: 'Rodin' });
+// Chips name the service, as people know it from Tripo's and Meshy's own sites; a service with two kinds of model (detailed
+// or game-ready low-poly) then shows them under Type, with the names those sites use.
+const providerOf = { tripo: 'Tripo', tripoSmart: 'Tripo', meshy: 'Meshy', meshySmart: 'Meshy', hunyuan: 'Hunyuan', trellis: 'TRELLIS', rodin: 'Rodin' };
+const typeLabels = { tripo: 'HD Model', tripoSmart: 'Smart Mesh', meshy: 'High Detail', meshySmart: 'Smart Topology' };
 // Cheapest first, priced at each model's default settings; on a tie the one that can cost less (no texture) goes first.
 const priceAt = (modeler, data) => resolveModel3d({ data: { modeler, ...data } }).callUsd;
 const modelerOrder = Object.values(modelers).sort((a, b) => priceAt(a) - priceAt(b) || priceAt(a, { meshTexture: 'none' }) - priceAt(b, { meshTexture: 'none' }));
+const typesOf = modeler => modelerOrder.filter(key => providerOf[key] === providerOf[modeler]);
+// Services in order of the least one of their models can cost (no texture), then of their default price; each chip picks
+// that service's cheapest type.
+const providerPrice = (modeler, data) => Math.min(...typesOf(modeler).map(key => priceAt(key, data)));
+const providerFirst = modelerOrder.filter((key, index) => modelerOrder.findIndex(other => providerOf[other] === providerOf[key]) === index)
+  .sort((a, b) => providerPrice(a, { meshTexture: 'none' }) - providerPrice(b, { meshTexture: 'none' }) || providerPrice(a) - providerPrice(b));
 // Analytics keep the names the chips had before Smart Mesh, so earlier clicks still group with new ones.
 export const modelerAnalytics = Object.freeze({ tripo: 'Tripo', tripoSmart: 'Tripo Smart Mesh', meshy: 'Meshy 7.1', meshySmart: 'Meshy Smart', hunyuan: 'Hunyuan 3D', trellis: 'TRELLIS 2', rodin: 'Rodin' });
 // Chip tooltips: what each generator suits. Tripo/Hunyuan/Rodin/TRELLIS notes from 2026 comparisons read 2026-11-14
@@ -42,7 +52,7 @@ const count = value => Number(value).toLocaleString(language());
 function Segments({ label, value, options, disabled, onChange, hint }) {
   if (options.length === 1) return <div className="mesh-field mesh-fixed"><span>{label}</span><strong>{options[0][1]}</strong>{hint && <small>{hint}</small>}</div>;
   return <div className="mesh-field"><span>{label}</span><div className="mesh-segments" role="radiogroup" aria-label={label}>
-    {options.map(([key, text, tip]) => <button key={String(key)} type="button" role="radio" aria-checked={value === key} disabled={disabled} data-tooltip={tip} onClick={() => onChange(key)}>{text}</button>)}
+    {options.map(([key, text, tip, analytics]) => <button key={String(key)} type="button" role="radio" aria-checked={value === key} disabled={disabled} data-tooltip={tip} data-analytics-name={analytics} onClick={() => onChange(key)}>{text}</button>)}
   </div>{hint && <small>{hint}</small>}</div>;
 }
 
@@ -83,13 +93,16 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
   const pickFront = image => { const before = state.images.find(other => resolved.inputs.find(input => input.nodeId === other.nodeId)?.view === 'front');
     if (image && before && image !== before) set({ meshViews: { ...data.meshViews, [image.nodeId]: 'front', [before.nodeId]: sideOf(image) } }); };
   const failed = ['error', 'failed'].includes(state.status) && <div className="node-error" role="alert">{t(state.error)}</div>;
-  const chips = <div className="upscale-options" role="radiogroup" aria-label={t('3D generator')}>{modelerOrder.map(key => <button type="button" role="radio" key={key} data-analytics-name={`3D generator: ${modelerAnalytics[key]}`}
-    aria-checked={modeler === key} data-tooltip={t(modelerTips[key])} disabled={disabled} onClick={() => canvas.setModeler(id, key)}>{modelerLabels[key]}</button>)}</div>;
+  const chips = <div className="upscale-options" role="radiogroup" aria-label={t('3D generator')}>{providerFirst.map(key => <button type="button" role="radio" key={key} data-analytics-name={`3D generator: ${modelerAnalytics[key]}`}
+    aria-checked={providerOf[modeler] === providerOf[key]} data-tooltip={typesOf(key).length > 1 ? undefined : t(modelerTips[key])} disabled={disabled} onClick={() => { if (providerOf[modeler] !== providerOf[key]) canvas.setModeler(id, key); }}>{providerOf[key]}</button>)}</div>;
+  const types = typesOf(modeler);
   const settingsToggle = <button className="text-node-collapse mesh-settings-toggle nodrag" type="button" aria-expanded={!hidden} aria-label={toggle} data-tooltip={toggle} disabled={light || state.readOnly} onClick={() => set({ settingsHidden: hidden ? undefined : true })}><Icon name="chevron" size={15}/></button>;
   const body = hidden ? <div className="mesh-body mesh-compact nodrag nopan">
     <div className="upscale-settings mesh-models"><div className="upscale-options"><span data-on="">{version}</span></div>{settingsToggle}</div>{failed}
   </div> : <div className="mesh-body nodrag nopan" inert={light ? '' : undefined}>
     <div className="upscale-settings mesh-models">{chips}{settingsToggle}</div>
+    {types.length > 1 && <Segments label={t('Type')} value={modeler} disabled={disabled} onChange={key => canvas.setModeler(id, key)}
+      options={types.map(key => [key, typeLabels[key], t(modelerTips[key]), `3D generator: ${modelerAnalytics[key]}`])}/>}
     {versions.length > 0 && <Segments label={t('Model')} value={applied.meshVersion} disabled={disabled} onChange={value => set({ meshVersion: value })} options={versions.map(key => [key, model3dVersionSpecs[key].name])}/>}
     <section className="mesh-inputs" aria-label={t('Inputs')}>
       <Segments label={t('Images')} value={views ? 'views' : 'separate'} disabled={disabled} onChange={value => set({ meshInputs: value === 'views' ? 'views' : undefined })}

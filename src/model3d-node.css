@@ -60,4 +60,10 @@
 .mesh-body .node-error{margin:0 16px}
 .mesh-light-inputs{margin:0 16px;font-size:12px;line-height:1.6;color:var(--muted)}
 .model3d-prompt-collapsed{color:var(--upscale,#b45309)}
+/* 3D in its own colour, like the Video card: the 3D and Retopology cards, their sidebar tools and the model cards' icon.
+   Doubled classes outrank the upscale card's colour, which these cards share classes with. */
+.model3d-prompt.model3d-prompt,.model3d-prompt-collapsed.model3d-prompt-collapsed,.tool-icon.describe.mesh,.model-node>header>svg{--upscale:#15803d}
+:root[data-theme=dark] :is(.model3d-prompt.model3d-prompt.model3d-prompt,.model3d-prompt-collapsed.model3d-prompt-collapsed,.tool-icon.describe.mesh.mesh,.model-node>header>svg){--upscale:#4ade80}
+.tool-icon.describe.mesh{color:var(--upscale);background:color-mix(in srgb,var(--upscale) 14%,transparent)}
+.model-node>header>svg{color:var(--upscale)}
 .model3d-prompt-collapsed .collapsed-node-expand{position:absolute;right:4px;top:4px}

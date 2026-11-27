@@ -43,7 +43,7 @@ const retopoRows = settings => [
 export function modelInfo(node, run, { stats, formatDate = value => new Date(value).toLocaleString(language()) } = {}) {
   const data = node.data, mesh = data.meshSettings || {}, retopo = data.retopoSettings, modelId = value => Object.hasOwn(model3dModels, value) ? model3dModels[value] : undefined;
   const version = Object.hasOwn(model3dVersionSpecs, mesh.version) ? model3dVersionSpecs[mesh.version] : undefined;
-  const model = version?.endpoint ? version.endpoint : version ? mesh.views && version.tripoModel ? `tripo/${version.tripoModel}/multiview-to-model` : `${version.path}/${mesh.views ? 'multiview' : 'image'}-to-3d`
+  const model = version?.endpoint ? (mesh.views && version.viewsEndpoint) || version.endpoint : version ? mesh.views && version.tripoModel ? `tripo/${version.tripoModel}/multiview-to-model` : `${version.path}/${mesh.views ? 'multiview' : 'image'}-to-3d`
     : (retopo && retopoEndpoints[retopo.retopo]) || modelId(data.modeler) || run?.model || modelId(run?.modeler);
   const created = data.createdAt || run?.finishedAt || run?.startedAt, author = boardAuthor(data.author) || boardAuthor(run?.by);
   const duration = run?.startedAt && run?.finishedAt ? formatDuration(Date.parse(run.finishedAt) - Date.parse(run.startedAt)) : undefined;
