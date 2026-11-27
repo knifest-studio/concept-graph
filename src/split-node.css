@@ -11,8 +11,12 @@
 .split-custom-row{display:flex;align-items:flex-end;gap:6px}
 .split-side{display:flex;flex-direction:column;gap:4px}
 .split-side>span{font-size:10px;font-weight:600;color:var(--muted)}
-.split-side input{width:52px;height:26px;padding:0 6px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit;font-size:11px;font-variant-numeric:tabular-nums}
+.split-side :is(input,.split-value){width:52px;height:26px;padding:0 6px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit;font-size:11px;font-variant-numeric:tabular-nums}
 .split-side input:disabled{opacity:.55}
+.split-value{display:flex;align-items:center;box-sizing:border-box}
+/* Zoomed out, the trimming checkbox as a plain square of the same size. */
+.split-box{width:13px;height:13px;flex:none;box-sizing:border-box;border:1px solid var(--muted);border-radius:3px}
+.split-box[data-on]{border-color:var(--upscale);background:var(--upscale)}
 .split-times{padding-bottom:5px;font-size:11px;color:var(--muted)}
 .split-node .split-trim{height:26px;margin-left:auto;white-space:normal;line-height:1.3}
 .split-inputs{display:flex;flex-direction:column;gap:5px}
@@ -23,9 +27,9 @@
 .split-preview{position:relative;display:block;margin:0 auto;border-radius:5px;overflow:hidden;background:var(--bg)}
 .split-preview img{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;user-select:none}
 .split-preview svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
-.split-preview path{fill:#000;fill-opacity:.62}
-.split-preview i{position:absolute;box-sizing:border-box;border:1.5px solid var(--upscale);box-shadow:0 0 0 .5px #0006 inset;pointer-events:none}
-.split-preview b{position:absolute;left:3px;top:3px;min-width:14px;padding:0 4px;border-radius:4px;font-size:9px;font-weight:700;line-height:14px;text-align:center;color:#fff;background:var(--upscale)}
+.split-preview .split-dropped{fill:#000;fill-opacity:.62}
+.split-preview .split-cuts{fill:none;stroke:var(--upscale);stroke-width:1.5px;vector-effect:non-scaling-stroke}
+.split-preview b{position:absolute;margin:3px 0 0 3px;min-width:14px;padding:0 4px;border-radius:4px;font-size:9px;font-weight:700;line-height:14px;text-align:center;color:#fff;background:var(--upscale);pointer-events:none}
 :root[data-theme=dark] .split-preview b{color:#1d1406}
 .split-input-number{font-size:11px;font-weight:650;color:var(--muted);font-variant-numeric:tabular-nums}
 .split-input-name{min-width:0;font-size:11px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
