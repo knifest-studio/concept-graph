@@ -99,7 +99,7 @@ test('upscaler, size, 3D generator and variant buttons inside a prompt carry fix
   const card = await readFile(new URL('../src/Model3dPrompt.jsx', import.meta.url), 'utf8');
   assert.match(card, /data-analytics-name=\{`3D generator: \$\{modelerAnalytics\[key\]\}`\}/);
   const table = /export const modelerAnalytics = Object\.freeze\((\{.*?\})\);/.exec(card)[1];
-  assert.deepEqual(Object.values(run('', {}, `(${table})`)).map(name => `3D generator: ${name}`), ['3D generator: Tripo', '3D generator: Tripo Smart Mesh', '3D generator: Meshy 7.1', '3D generator: Meshy T2.5', '3D generator: Hunyuan 3D', '3D generator: TRELLIS 2', '3D generator: Rodin']);
+  assert.deepEqual(Object.values(run('', {}, `(${table})`)).map(name => `3D generator: ${name}`), ['3D generator: Tripo', '3D generator: Tripo Smart Mesh', '3D generator: Meshy 7.1', '3D generator: Meshy Smart', '3D generator: Hunyuan 3D', '3D generator: TRELLIS 2', '3D generator: Rodin']);
   for (const name of ['Upscaler: Topaz', 'Upscale size: ×2', '3D generator: TRELLIS 2', 'Variants: 4']) assert.equal(details({ target: name }).target, name, 'the name survives the analytics filter');
   const vite = await createServer({ configFile: false, appType: 'custom', server: { middlewareMode: true, ws: false }, optimizeDeps: { noDiscovery: true, include: [] } });
   try {

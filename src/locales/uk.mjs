@@ -1967,7 +1967,7 @@ export default {
   "Camera": "Камера",
   "Shading": "Шейдинг",
   "Meshy 7.1: detailed models, quads or triangles up to 300,000 faces, A- or T-pose, several views.": "Meshy 7.1: деталізовані моделі, квади або трикутники до 300 000 полігонів, A- або T-поза, кілька ракурсів.",
-  "Meshy T2.5: cheap low-poly with Smart Topology and parts split, triangles up to 30,000.": "Meshy T2.5: дешева лоу-полі зі Smart Topology й розбивкою на частини, трикутники до 30 000.",
+  "Meshy Smart Topology: cheap low-poly split into parts, triangles only. T2.5 up to 30,000 faces; T2 faster, up to 15,000.": "Meshy Smart Topology: дешева лоу-полі, одразу поділена на частини, лише трикутники. T2.5 до 30 000 полігонів; T2 швидша, до 15 000.",
   "As drawn": "Як на фото",
   "A-pose": "A-поза",
   "T-pose": "T-поза",

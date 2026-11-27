@@ -16,6 +16,9 @@
 //   topology quad/triangle remesh, target_polycount 100–300,000 (default 30,000), enable_pbr, pose_mode a-pose/t-pose, 1–4 images)
 // https://fal.ai/models/meshy/t2.5/image-to-3d/llms.txt (Smart Topology: triangles only, parts split, target_polycount 100–30,000
 //   (default 15,000); $0.20 untextured, $0.60 textured, PBR included)
+// https://fal.ai/models/meshy/t2/image-to-3d/llms.txt (Smart Topology, faster than T2.5: target_polycount 100–15,000 (default
+//   4,000), same inputs and prices). Meshy's own site offers the two as Smart Topology models
+//   (https://docs.meshy.ai/en/webapp/image-to-3d), so the card offers them as versions of one Meshy Smart choice.
 // The other fal models, read 2026-11-27:
 // https://fal.ai/models/fal-ai/hunyuan-3d/v3.1/pro/image-to-3d/llms.txt ($0.375; +$0.15 each for PBR, extra views and a custom
 //   face count; generate_type Geometry = no texture; face_count 40,000–1,500,000; front plus back/left/right views)
@@ -39,12 +42,18 @@ export const tripoVersions = Object.freeze({
   p2: { name: 'P2', path: 'tripo3d/p2', textures: ['none', 'standard', 'detailed', 'extreme'], pbr: true, quad: true, faces: [48, 50000], quadFaces: [48, 25000], views: 'roles', tripoModel: 'P2-20260801' },
   p1: { name: 'P1', path: 'tripo3d/p1', textures: ['none', 'standard'], faces: [48, 20000], views: 'roles', tripoModel: 'P1-20260311' },
 });
-const versionsOf = { tripo: ['h3.1'], tripoSmart: ['p2', 'p1'] };
+export const meshyVersions = Object.freeze({
+  't2.5': { name: 'T2.5', endpoint: 'meshy/t2.5/image-to-3d', textures: ['none', 'standard'], pbr: true, faces: [100, 30000], poses: true },
+  t2: { name: 'T2', endpoint: 'meshy/t2/image-to-3d', textures: ['none', 'standard'], pbr: true, faces: [100, 15000], poses: true },
+});
+// Every model that comes in versions, by version key (keys are unique across models).
+export const model3dVersionSpecs = Object.freeze({ ...tripoVersions, ...meshyVersions });
+const versionsOf = { tripo: ['h3.1'], tripoSmart: ['p2', 'p1'], meshySmart: ['t2.5', 't2'] };
 export const model3dVersions = modeler => versionsOf[modeler] || [];
 // The run's endpoint for the plain one-image call; a resolved node names its real endpoint.
 export const model3dModels = Object.freeze({ hunyuan: 'fal-ai/hunyuan-3d/v3.1/pro/image-to-3d', trellis: 'fal-ai/trellis-2', rodin: 'fal-ai/hyper3d/rodin/v2.5', tripo: 'tripo3d/h3.1/image-to-3d', tripoSmart: 'tripo3d/p2/image-to-3d', meshy: 'meshy/v7.1/image-to-3d', meshySmart: 'meshy/t2.5/image-to-3d' });
 export const model3dNames = Object.freeze({
-  'meshy/v7.1/image-to-3d': 'Meshy 7.1', 'meshy/v7.1/multi-image-to-3d': 'Meshy 7.1 multi-image', 'meshy/t2.5/image-to-3d': 'Meshy T2.5',
+  'meshy/v7.1/image-to-3d': 'Meshy 7.1', 'meshy/v7.1/multi-image-to-3d': 'Meshy 7.1 multi-image', 'meshy/t2.5/image-to-3d': 'Meshy T2.5', 'meshy/t2/image-to-3d': 'Meshy T2',
   [model3dModels.hunyuan]: 'Hunyuan 3D 3.1 Pro', [model3dModels.trellis]: 'TRELLIS 2', [model3dModels.rodin]: 'Rodin Gen-2.5',
   'tripo3d/h3.1/image-to-3d': 'Tripo H3.1', 'tripo3d/h3.1/multiview-to-3d': 'Tripo H3.1 multiview',
   'tripo3d/p2/image-to-3d': 'Tripo Smart Mesh P2', 'tripo3d/p1/image-to-3d': 'Tripo Smart Mesh P1',
@@ -58,7 +67,7 @@ export const modelSpecs = Object.freeze({
   hunyuan: { textures: ['none', 'standard'], pbr: true, pbrOff: true, faces: [40000, 1500000], views: 'roles' },
   // Meshy 7.1 reads the first image as the front and the rest in any order (https://docs.meshy.ai/en/api/multi-image-to-3d, read 2026-11-27).
   meshy: { textures: ['none', 'standard'], pbr: true, quad: true, faces: [100, 300000], quadFaces: [100, 300000], views: 'front', poses: true },
-  meshySmart: { textures: ['none', 'standard'], pbr: true, faces: [100, 30000], poses: true },
+  meshySmart: meshyVersions['t2.5'],
   trellis: { resolutions: meshResolutions, faces: [5000, 2000000], facesLabel: 'Vertices' },
   rodin: { textures: ['none', 'standard'], pbr: true, quad: true, tiers: Object.keys(rodinTiers), faceOptions: { quad: [4000, 8000, 18000, 50000, 100000, 200000], triangle: [2000, 20000, 50000, 150000, 500000, 1000000, 2000000] }, views: 'images' },
 });
@@ -69,7 +78,7 @@ export const model3dSettingsKeys = Object.freeze(['meshVersion', 'meshTexture', 
 export const meshPoses = Object.freeze(['as-is', 'a-pose', 't-pose']);
 const maxFaces = 5000000;
 const geometryQualities = ['standard', 'detailed'];
-const isVersion = value => typeof value === 'string' && Object.hasOwn(tripoVersions, value);
+const isVersion = value => typeof value === 'string' && Object.hasOwn(model3dVersionSpecs, value);
 const integerIn = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
 
 // The card grows with its rows (measured on the board, Nov 27 2026: hidden settings 86 px, Tripo with one image ≈530 px,
@@ -156,10 +165,10 @@ export function resolveModel3d(node, images = [], { tripoApi = true } = {}) {
   if (data.meshViews !== undefined) requested.meshViews = data.meshViews;
   const versions = model3dVersions(modeler), version = versions.includes(requested.meshVersion) ? requested.meshVersion : versions[0];
   // Views someone chose on another model stay stored for when they switch back; a model without views uses Each image.
-  const spec = tripo ? tripoVersions[version] : modelSpecs[modeler], views = requested.meshInputs === 'views' && !!spec.views;
+  const spec = versions.length ? model3dVersionSpecs[version] : modelSpecs[modeler], views = requested.meshInputs === 'views' && !!spec.views;
   const provider = views && spec.tripoModel ? 'tripo' : 'fal';
   const applied = { meshCount: model3dCounts.includes(requested.meshCount) ? requested.meshCount : 1, meshInputs: views ? 'views' : 'separate' };
-  if (tripo) applied.meshVersion = version;
+  if (versions.length) applied.meshVersion = version;
   if (spec.textures) applied.meshTexture = spec.textures.includes(requested.meshTexture) ? requested.meshTexture
     : requested.meshTexture === 'none' ? 'none' : spec.textures.includes('detailed') ? 'detailed' : 'standard';
   // Hunyuan's PBR is a paid add-on that fal leaves off, so it starts off there; elsewhere PBR comes with the texture.
@@ -210,7 +219,7 @@ export function resolveModel3d(node, images = [], { tripoApi = true } = {}) {
   const calls = Array.from({ length: applied.meshCount }, () => groups).flat();
   // Multiview Smart Mesh is the one call that goes to Tripo itself rather than fal.
   const endpoint = provider === 'tripo' ? `tripo/${spec.tripoModel}/multiview-to-model` : tripo ? `${spec.path}/${views && spec.views ? 'multiview' : 'image'}-to-3d`
-    : modeler === modelers.meshy && views && spec.views ? 'meshy/v7.1/multi-image-to-3d' : model3dModels[modeler];
+    : modeler === modelers.meshy && views && spec.views ? 'meshy/v7.1/multi-image-to-3d' : spec.endpoint || model3dModels[modeler];
   const callUsd = model3dCallUsd(modeler, applied), usd = Math.round(calls.length * callUsd * 10000) / 10000;
   return { modeler, tripo, provider, version: applied.meshVersion, spec, endpoint, requested, applied, unsupported, inputs, views, calls, issues, blocked: !!issues.length, callUsd, usd };
 }

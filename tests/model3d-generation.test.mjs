@@ -112,3 +112,14 @@ test('Hunyuan, TRELLIS and Rodin take their own fal settings and prices', () => 
   assert.equal(resolve('rodin', { meshFaces: 2000000, meshTier: 'low' }).applied.meshFaces, 1000000, 'lower tiers stop at 1M');
   assert.equal(model3dInput(resolve('rodin', { meshTexture: 'none' }), ['U']).material, 'None');
 });
+
+test('Meshy Smart offers Smart Topology T2.5 and the faster T2 as versions', () => {
+  const t25 = resolve('meshySmart', { meshFaces: 25000 });
+  assert.equal(t25.endpoint, 'meshy/t2.5/image-to-3d'); assert.equal(t25.applied.meshVersion, 't2.5'); assert.equal(t25.applied.meshFaces, 25000);
+  const t2 = resolve('meshySmart', { meshVersion: 't2', meshFaces: 25000, meshTexture: 'none' });
+  assert.equal(t2.endpoint, 'meshy/t2/image-to-3d'); assert.equal(t2.applied.meshFaces, 15000); assert.equal(t2.callUsd, .20);
+  assert.equal(model3dInput(t2, ['a'], 1).target_polycount, 15000);
+  assert.equal(model3dOutputSettings(t2, 1).version, 't2');
+  // A Tripo version stored on the node doesn't carry over to Meshy Smart.
+  assert.equal(resolve('meshySmart', { meshVersion: 'p1' }).applied.meshVersion, 't2.5');
+});

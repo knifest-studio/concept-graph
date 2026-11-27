@@ -1,6 +1,6 @@
 import { LineBasicMaterial, LineSegments, WireframeGeometry } from 'three';
 import { imageName, modelNames } from '../graph.mjs';
-import { model3dModels, tripoVersions } from './model3d-generation.mjs';
+import { model3dModels, model3dVersionSpecs } from './model3d-generation.mjs';
 import { retopoEndpoints } from './retopo-generation.mjs';
 import { boardAuthor } from './annotations.mjs';
 import { formatDuration } from './image-info.mjs';
@@ -17,7 +17,7 @@ export function formatBytes(bytes) {
 const textureNames = { none: 'No texture', standard: 'Standard', detailed: 'HD', extreme: '8K' };
 const tierNames = { 'extreme-low': 'Lowest detail', low: 'Low detail', medium: 'Medium detail', high: 'High detail', 'extreme-high': 'Highest detail' };
 const meshRows = mesh => [
-  mesh.version && { key: 'version', label: t('Tripo version'), value: tripoVersions[mesh.version]?.name || mesh.version },
+  mesh.version && { key: 'version', label: t('Model'), value: model3dVersionSpecs[mesh.version]?.name || mesh.version },
   mesh.texture && { key: 'texture', label: t('Texture'), value: t(textureNames[mesh.texture]) },
   typeof mesh.pbr === 'boolean' && { key: 'pbr', label: t('PBR materials'), value: mesh.pbr ? t('On') : t('Off') },
   mesh.geometry && { key: 'geometry', label: t('Geometry'), value: mesh.geometry === 'detailed' ? t('Detailed') : t('Standard') },
@@ -42,8 +42,8 @@ const retopoRows = settings => [
 
 export function modelInfo(node, run, { stats, formatDate = value => new Date(value).toLocaleString(language()) } = {}) {
   const data = node.data, mesh = data.meshSettings || {}, retopo = data.retopoSettings, modelId = value => Object.hasOwn(model3dModels, value) ? model3dModels[value] : undefined;
-  const version = Object.hasOwn(tripoVersions, mesh.version) ? tripoVersions[mesh.version] : undefined;
-  const model = version ? mesh.views && version.tripoModel ? `tripo/${version.tripoModel}/multiview-to-model` : `${version.path}/${mesh.views ? 'multiview' : 'image'}-to-3d`
+  const version = Object.hasOwn(model3dVersionSpecs, mesh.version) ? model3dVersionSpecs[mesh.version] : undefined;
+  const model = version?.endpoint ? version.endpoint : version ? mesh.views && version.tripoModel ? `tripo/${version.tripoModel}/multiview-to-model` : `${version.path}/${mesh.views ? 'multiview' : 'image'}-to-3d`
     : (retopo && retopoEndpoints[retopo.retopo]) || modelId(data.modeler) || run?.model || modelId(run?.modeler);
   const created = data.createdAt || run?.finishedAt || run?.startedAt, author = boardAuthor(data.author) || boardAuthor(run?.by);
   const duration = run?.startedAt && run?.finishedAt ? formatDuration(Date.parse(run.finishedAt) - Date.parse(run.startedAt)) : undefined;

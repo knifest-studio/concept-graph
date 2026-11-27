@@ -1,5 +1,5 @@
 import { isVideo, videoTask, videoModels, videoRoles, clipRoles, videoAspects, videoResolutions, videoSpeeds, rolesForVideoInput, roleVideoInputs, resolveVideo } from '../src/video-generation.mjs';
-import { meshInputModes, meshPoses, meshResolutions, meshTextures, meshViews, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, modelerOf, modelSpecs, newModeler, resolveModel3d, rodinTiers, tripoVersions } from '../src/model3d-generation.mjs';
+import { meshInputModes, meshPoses, meshResolutions, meshTextures, meshViews, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, modelerOf, modelSpecs, newModeler, resolveModel3d, rodinTiers, model3dVersionSpecs } from '../src/model3d-generation.mjs';
 import { isRetopo, retopoTask, retopoDefaults, retopoProviders, retopoVersions, retopoTopologies, retopoResolutions, maxRetopoModels, resolveRetopo } from '../src/retopo-generation.mjs';
 import { connectedSources, modelSource, nameImageConnections, videoConnectionInputs, videoSource, isSplit, maxSplitImages, splitGrid, splitTask } from '../graph.mjs';
 // What an agent connected over MCP may do. It acts as the person who connected it, with that person's role on each
@@ -72,7 +72,7 @@ function setGeneration(data, args) {
 }
 const modelerArg = choice('3D generator', Object.values(modelers));
 const model3dSettings = {
-  version: choice('Tripo model version', Object.keys(tripoVersions)), texture: choice('Texture quality', meshTextures), pbr: boolean('Generate PBR materials'),
+  version: choice('Model version: h3.1 for Tripo HD, p2 or p1 for Smart Mesh, t2.5 or t2 for Meshy Smart', Object.keys(model3dVersionSpecs)), texture: choice('Texture quality', meshTextures), pbr: boolean('Generate PBR materials'),
   geometry: choice('Tripo H3.1 geometry quality', ['standard', 'detailed']), quad: boolean('Request quad topology'), faces: integer('Target faces, clamped by model and topology; null means automatic', { minimum: 1, maximum: 5000000 }),
   count: integer('Models per image or combined set', { enum: model3dCounts }), inputs: choice('Separate models or combined views (Tripo H3.1, Smart Mesh, Meshy 7.1, Hunyuan, Rodin; Meshy 7.1 needs only which image is front)', meshInputModes),
   resolution: integer('TRELLIS 2 resolution', { enum: meshResolutions }), tier: choice('Rodin quality tier', Object.keys(rodinTiers)), pose: choice('Meshy pose: as-is keeps the drawn pose, a-pose or t-pose for rigging', meshPoses),

@@ -4,7 +4,7 @@ import { useCanvas, useCanvasValue, useDetail } from './canvas-context.jsx';
 import { shallowEqual, nodeStarting } from './canvas-store.mjs';
 import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { lodHandleProps } from './canvas.mjs';
-import { resolveModel3d, model3dCounts, model3dVersions, meshViews, meshPoses, tripoVersions, modelers, rodinFaceOptions } from './model3d-generation.mjs';
+import { resolveModel3d, model3dCounts, model3dVersions, meshViews, meshPoses, model3dVersionSpecs, modelers, rodinFaceOptions } from './model3d-generation.mjs';
 import { formatDuration, runElapsed } from '../timing.mjs';
 import { language, plural, t } from './i18n.mjs';
 import { FacesField } from './FacesField.jsx';
@@ -13,12 +13,12 @@ import './model3d-node.css';
 const noImages = [];
 const busy = run => ['running', 'queued'].includes(run?.status);
 const money = value => value.toFixed(2);
-export const modelerLabels = Object.freeze({ tripo: 'Tripo HD', tripoSmart: 'Smart Mesh', meshy: 'Meshy 7.1', meshySmart: 'Meshy T2.5', hunyuan: 'Hunyuan', trellis: 'TRELLIS', rodin: 'Rodin' });
+export const modelerLabels = Object.freeze({ tripo: 'Tripo HD', tripoSmart: 'Smart Mesh', meshy: 'Meshy 7.1', meshySmart: 'Meshy Smart', hunyuan: 'Hunyuan', trellis: 'TRELLIS', rodin: 'Rodin' });
 // Cheapest first, priced at each model's default settings; on a tie the one that can cost less (no texture) goes first.
 const priceAt = (modeler, data) => resolveModel3d({ data: { modeler, ...data } }).callUsd;
 const modelerOrder = Object.values(modelers).sort((a, b) => priceAt(a) - priceAt(b) || priceAt(a, { meshTexture: 'none' }) - priceAt(b, { meshTexture: 'none' }));
 // Analytics keep the names the chips had before Smart Mesh, so earlier clicks still group with new ones.
-export const modelerAnalytics = Object.freeze({ tripo: 'Tripo', tripoSmart: 'Tripo Smart Mesh', meshy: 'Meshy 7.1', meshySmart: 'Meshy T2.5', hunyuan: 'Hunyuan 3D', trellis: 'TRELLIS 2', rodin: 'Rodin' });
+export const modelerAnalytics = Object.freeze({ tripo: 'Tripo', tripoSmart: 'Tripo Smart Mesh', meshy: 'Meshy 7.1', meshySmart: 'Meshy Smart', hunyuan: 'Hunyuan 3D', trellis: 'TRELLIS 2', rodin: 'Rodin' });
 // Chip tooltips: what each generator suits. Tripo/Hunyuan/Rodin/TRELLIS notes from 2026 comparisons read 2026-11-14
 // (https://www.vitalify.asia/en/blog/ai-image-to-3d-generators-comparison, https://fuser.studio/articles/best-ai-3d-model-generators);
 // Smart Mesh from Tripo's model table (https://developers.tripo3d.ai/en/docs/models-and-versions, read 2026-11-27).
@@ -26,7 +26,7 @@ const modelerTips = {
   tripo: 'Tripo H3.1: high-detail models with the most faithful faces, hair and skin. Several views of one object can make one model.',
   tripoSmart: 'Tripo Smart Mesh: clean, low-poly topology ready for games. P2 makes quads; P1 is the cheaper low-poly model.',
   meshy: 'Meshy 7.1: detailed models, quads or triangles up to 300,000 faces, A- or T-pose, several views.',
-  meshySmart: 'Meshy T2.5: cheap low-poly with Smart Topology and parts split, triangles up to 30,000.',
+  meshySmart: 'Meshy Smart Topology: cheap low-poly split into parts, triangles only. T2.5 up to 30,000 faces; T2 faster, up to 15,000.',
   hunyuan: 'All-rounder for characters and objects: clean geometry and detailed textures. Faces can look a little stiff.',
   trellis: 'A quick base mesh from a concept image, to refine later. Weak on faces, hair and thin parts; may leave holes.',
   rodin: 'Hard-surface props, weapons, vehicles and stylised characters with PBR materials. Not for photoreal people.',
@@ -67,7 +67,7 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
   }, shallowEqual);
   const resolved = resolveModel3d({ data }, state.images, { tripoApi: state.tripoApi }), { applied, requested, spec, modeler } = resolved, pending = state.active || state.starting;
   const light = detail !== 'full', disabled = state.readOnly || pending || light, set = change => canvas.setModel3d(id, change);
-  const models = resolved.calls.length, price = money(resolved.usd), version = resolved.tripo ? `${modelerLabels[modeler]} ${spec.name}` : modelerLabels[modeler];
+  const models = resolved.calls.length, price = money(resolved.usd), version = resolved.version ? `${modelerLabels[modeler]} ${spec.name}` : modelerLabels[modeler];
   if (data.collapsed) return <NodeContextMenu id={id} type="text" actions={canvas}><article className="collapsed-node lod-node model3d-prompt-collapsed">
     <i {...lodHandleProps('target')}/><Icon name="cube" size={26}/>{pending && <span className="collapsed-run-dot"/>}
     {!light && <button type="button" className="collapsed-node-expand nodrag" aria-label={t('Expand node')} data-tooltip={t('Expand node')} onClick={() => canvas.toggleNodeCollapsed(id)}><Icon name="expand" size={15}/></button>}<i {...lodHandleProps('source')}/>
@@ -90,7 +90,7 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
     <div className="upscale-settings mesh-models"><div className="upscale-options"><span data-on="">{version}</span></div>{settingsToggle}</div>{failed}
   </div> : <div className="mesh-body nodrag nopan" inert={light ? '' : undefined}>
     <div className="upscale-settings mesh-models">{chips}{settingsToggle}</div>
-    {versions.length > 0 && <Segments label={t('Model')} value={applied.meshVersion} disabled={disabled} onChange={value => set({ meshVersion: value })} options={versions.map(key => [key, tripoVersions[key].name])}/>}
+    {versions.length > 0 && <Segments label={t('Model')} value={applied.meshVersion} disabled={disabled} onChange={value => set({ meshVersion: value })} options={versions.map(key => [key, model3dVersionSpecs[key].name])}/>}
     <section className="mesh-inputs" aria-label={t('Inputs')}>
       <Segments label={t('Images')} value={views ? 'views' : 'separate'} disabled={disabled} onChange={value => set({ meshInputs: value === 'views' ? 'views' : undefined })}
         options={[['separate', t('Each image'), t('Every image becomes its own model.')], ...spec.views ? [['views', t('Multiview'), t('2–4 images of the same object from different sides make one model.')]] : []]}/>
