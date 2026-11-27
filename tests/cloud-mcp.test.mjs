@@ -1023,3 +1023,47 @@ runtimeTest('cloud MCP splits a storyboard into a folded slideshow of exact pane
   directory.changeSharing(boardId, 'lead@studio.example', { member: { email: 'viewer@studio.example', role: 'view' } });
   assert.match((await viewer.tool('split_image', { boardId, nodeId: image.nodeId, rows: 2, columns: 2 })).error, /only view/);
 });
+
+runtimeTest('cloud MCP adds a Split grid node, sets its grid and runs it to place connected panels for every image', async t => {
+  const { request, files } = setup(t, { IMAGES: fakeImages([]) });
+  const lead = await connect(request, 'lead@studio.example'), boardId = (await lead.tool('create_board', { name: 'Shots' })).board.id;
+  const sheets = [storyboard(2, 3), storyboard(2, 3, { panel: [100, 60] })], images = [];
+  for (const [index, sheet] of sheets.entries()) {
+    const uploaded = await lead.tool('upload_image', { data: Buffer.from(sheet.bytes).toString('base64') });
+    images.push(await lead.tool('add_image_node', { boardId, asset: uploaded.asset, caption: ['Act one', 'Act two'][index], position: { x: 0, y: index * 600 } }));
+  }
+  const empty = await lead.tool('add_split_node', { boardId });
+  assert.deepEqual(empty.split, { rows: 3, columns: 3, trim: true, imageIds: [], panels: 0 });
+  assert.match((await lead.tool('start_run', { boardId, nodeId: empty.nodeId })).error, /Connect an image/);
+  const added = await lead.tool('add_split_node', { boardId, imageIds: images.map(image => image.nodeId), rows: 3, columns: 3 });
+  assert.deepEqual(added.split, { rows: 3, columns: 3, trim: true, imageIds: images.map(image => image.nodeId), panels: 18 });
+  const set = await lead.tool('update_node', { boardId, nodeId: added.nodeId, rows: 2, columns: 3 });
+  assert.deepEqual(set.split, { rows: 2, columns: 3, trim: true, imageIds: images.map(image => image.nodeId), panels: 12 });
+  assert.match((await lead.tool('update_node', { boardId, nodeId: added.nodeId, rows: 1, columns: 1 })).error, /at least two panels/);
+  assert.match((await lead.tool('update_node', { boardId, nodeId: images[0].nodeId, rows: 2 })).error, /Split grid nodes only/);
+  let board = await lead.tool('get_board', { boardId });
+  assert.deepEqual(['task', 'splitRows', 'splitColumns', 'splitTrim'].map(key => board.nodes.find(item => item.id === added.nodeId).data[key]), ['split', 2, 3, undefined]);
+
+  const run = await lead.tool('start_run', { boardId, nodeId: added.nodeId });
+  assert.equal(run.runId, undefined);
+  assert.deepEqual([run.rows, run.columns, run.trim, run.images.map(image => image.imageId)], [2, 3, true, images.map(image => image.nodeId)]);
+  assert.deepEqual(run.images.map(image => image.panels.map(panel => [panel.width, panel.height])), [Array(6).fill([120, 80]), Array(6).fill([100, 60])]);
+  board = await lead.tool('get_board', { boardId });
+  const node = board.nodes.find(item => item.id === added.nodeId);
+  for (const [index, image] of run.images.entries()) {
+    const group = board.groups.find(item => item.id === image.groupId), panels = image.panels.map(panel => board.nodes.find(item => item.id === panel.nodeId));
+    assert.deepEqual([group.name, group.nodeIds, group.collapsed, group.slideshow], [`${['Act one', 'Act two'][index]} panels`, image.panels.map(panel => panel.nodeId), true, true]);
+    assert.ok(panels.every(item => item.type === 'image' && item.data.author && files.has(`assets/${item.data.asset}`) && item.position.x >= node.position.x + node.size.width));
+    // Each panel is connected from the node, as a run's results are.
+    assert.ok(image.panels.every(panel => board.edges.some(edge => edge.source === added.nodeId && edge.target === panel.nodeId)));
+    assert.deepEqual(panels.map(item => item.data.caption), [1, 2, 3, 4, 5, 6].map(number => `${['Act one', 'Act two'][index]} ${number}`));
+  }
+  // The second image's panels sit below the first's.
+  const top = id => board.nodes.find(item => item.id === id).position.y;
+  assert.ok(top(run.images[1].panels[0].nodeId) > top(run.images[0].panels[5].nodeId));
+  // Running again adds another set clear of the first.
+  const again = await lead.tool('start_run', { boardId, nodeId: added.nodeId });
+  assert.notDeepEqual((await lead.tool('get_board', { boardId })).nodes.find(item => item.id === again.images[0].panels[0].nodeId).position, board.nodes.find(item => item.id === run.images[0].panels[0].nodeId).position);
+  const prompt = await lead.tool('add_text_node', { boardId, text: 'A shot' });
+  assert.match((await lead.tool('add_split_node', { boardId, imageIds: [prompt.nodeId] })).error, /Split images only/);
+});

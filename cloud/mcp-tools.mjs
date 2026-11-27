@@ -1,7 +1,7 @@
 import { isVideo, videoTask, videoModels, videoRoles, clipRoles, videoAspects, videoResolutions, videoSpeeds, rolesForVideoInput, roleVideoInputs, resolveVideo } from '../src/video-generation.mjs';
 import { meshInputModes, meshPoses, meshResolutions, meshTextures, meshViews, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, modelerOf, modelSpecs, newModeler, resolveModel3d, rodinTiers, tripoVersions } from '../src/model3d-generation.mjs';
 import { isRetopo, retopoTask, retopoDefaults, retopoProviders, retopoVersions, retopoTopologies, retopoResolutions, maxRetopoModels, resolveRetopo } from '../src/retopo-generation.mjs';
-import { connectedSources, modelSource, nameImageConnections, videoConnectionInputs, videoSource } from '../graph.mjs';
+import { connectedSources, modelSource, nameImageConnections, videoConnectionInputs, videoSource, isSplit, maxSplitImages, splitGrid, splitTask } from '../graph.mjs';
 // What an agent connected over MCP may do. It acts as the person who connected it, with that person's role on each
 // board. Board tools run inside the board's room (BoardRoom.mcp), so every edit reaches the people on the board at once.
 import { alignNodes, captureSections, detachArrows, estimatedSize, moveCaptured, moveGroup, pruneGroups, sectionContents, wrapBounds } from '../src/canvas.mjs';
@@ -13,7 +13,8 @@ import { maxLayer, nextLayer } from '../src/layers.mjs';
 import { switchNodeTemplate } from '../src/node-template.mjs';
 import { upscaleSettings } from './upscale.mjs';
 import { mp4Info } from '../src/video-assets.mjs';
-import { maxSplitSide, panelLayout } from '../src/storyboard-split.mjs';
+import { maxSplitSide, panelLayout, validSplit } from '../src/storyboard-split.mjs';
+import { splitPlacement, splitSources } from '../src/split-node.mjs';
 import { imageAspect } from '../src/image-edits.mjs';
 import { freeSpot as openSpot } from '../src/node-placement.mjs';
 import { discardPanels, splitStoredImage } from './split-image.mjs';
@@ -336,7 +337,7 @@ define('add_image_node', 'Put an uploaded image on the board, e.g. as a referenc
     const { args } = ctx, { aspect, pixels } = ctx.prepared;
     return addNode(ctx, 'image', { asset: args.asset, label: args.label || 'Reference image', caption: uniqueImageName(ctx.graph.nodes, args.caption?.trim() || imageName({ data: { label: args.label } })), ...(aspect ? { aspect } : {}), ...(pixels ? { pixels } : {}) }, targetPage(ctx.graph, args.pageId), args.position);
   } });
-define('split_image', 'Cut an image node, such as a storyboard, into a rows × columns grid of separate images, as Split into panels does on the board. With trim (the default) the plain gutters, outer margin and caption lines between panels are dropped. Each panel becomes an image node named after the image (e.g. "Storyboard 1"), placed beside it in the sheet\'s layout and grouped into a folded slideshow in reading order; the image itself stays. Look at it with get_image first to count the rows and columns. No generator access or cost.',
+define('split_image', 'Cut an image node, such as a storyboard, into a rows × columns grid of separate images, as Split into panels does on the board. With trim (the default) the plain gutters, outer margin and caption lines between panels are dropped. Each panel becomes an image node named after the image (e.g. "Storyboard 1"), placed beside it in the sheet\'s layout and grouped into a folded slideshow in reading order; the image itself stays. Look at it with get_image first to count the rows and columns. No generator access or cost. A Split grid node (add_split_node) keeps a grid on the board for several images and runs again with start_run.',
   { nodeId: itemId, rows: integer(`Rows of panels, 1–${maxSplitSide}`, { minimum: 1, maximum: maxSplitSide }), columns: integer(`Columns of panels, 1–${maxSplitSide}`, { minimum: 1, maximum: maxSplitSide }),
     trim: boolean('Drop plain gutters, the outer margin and caption lines between panels (default true)'), position: object({ x: number('Canvas x'), y: number('Canvas y') }, ['x', 'y'], { description: 'Top-left corner of the panels. Omitted, they go to the nearest free space right of the image' }) }, ['nodeId', 'rows', 'columns'], {
     work: (env, args, source) => source?.type === 'image' ? splitStoredImage(env, source.data.asset, args) : fail(source ? 'Split image nodes only.' : `Node not found: ${args.nodeId}`),
@@ -352,6 +353,29 @@ define('split_image', 'Cut an image node, such as a storyboard, into a rows × c
       (graph.groups ||= []).push({ id: groupId, name: `${base} panels`.slice(0, 80).trim() || 'Panels', nodeIds, collapsed: true, slideshow: true });
       return { groupId, pageId: page, panels: prepared.panels.map((panel, index) => ({ nodeId: nodeIds[index], asset: panel.asset, ...panel.pixels })) };
     } });
+// A Split grid node keeps its grid on the board; start_run cuts every connected image with it, here in the Worker as the
+// node's button does in the browser, and both place the panels through splitPlacement (src/split-node.mjs).
+const splitArgs = { rows: integer(`Rows of panels, 1–${maxSplitSide}`, { minimum: 1, maximum: maxSplitSide }), columns: integer(`Columns of panels, 1–${maxSplitSide}`, { minimum: 1, maximum: maxSplitSide }),
+  trim: boolean('Drop plain gutters, the outer margin and caption lines between panels (default true)') };
+function setSplit(data, args) {
+  const grid = splitGrid(data), rows = args.rows ?? grid.rows, columns = args.columns ?? grid.columns;
+  if (!validSplit(rows, columns)) fail('Choose 1 to 8 rows and columns, at least two panels.');
+  data.splitRows = rows; data.splitColumns = columns;
+  if (args.trim === false) data.splitTrim = false; else if (args.trim === true) delete data.splitTrim;
+}
+const splitSummary = (graph, item) => { const { rows, columns, trim } = splitGrid(item.data), images = splitSources(graph, item.id).map(source => source.id); return { rows, columns, trim, imageIds: images, panels: images.length * rows * columns }; };
+define('add_split_node', `Add a Split grid node: it cuts each connected image, such as a storyboard, into a rows × columns grid of separate images, like its button on the board. Connect up to ${maxSplitImages} images now with imageIds or later with connect_nodes; change the grid with update_node (rows, columns, trim); run it with start_run, which cuts at once, with no generator access or cost, and returns the panels. Each image's panels land beside the node in the sheet's layout, connected from it and folded into a slideshow in reading order; the images themselves stay. Without a grid it uses 3 × 3 with trimming. Use split_image for a one-off cut without a node.`,
+  { imageIds: array('Images to split, on one page, in order', itemId, { maxItems: maxSplitImages, uniqueItems: true }), ...splitArgs, position: at, pageId }, [], { run: ctx => {
+    const { args, graph } = ctx, imageIds = args.imageIds || [], found = ensure(graph.nodes, imageIds, 'Node');
+    if (imageIds.some(nodeId => found.get(nodeId).type !== 'image')) fail('Split images only.');
+    const data = { text: '', task: splitTask };
+    setSplit(data, args);
+    const page = targetPage(graph, args.pageId, imageIds), source = found.get(imageIds[0]);
+    const where = args.position || (source && { x: Math.round(source.position.x + sizeOf(source).width + 90), y: Math.round(source.position.y) });
+    const added = addNode(ctx, 'text', data, page, where, { author: false });
+    for (const nodeId of imageIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
+    return { ...added, split: splitSummary(graph, node(ctx, added.nodeId)) };
+  } });
 define('add_template_node', 'Add a prompt made from one of the board’s custom nodes, optionally with extra text.', { templateId, text: text('Extra prompt text', { maxLength: 100000 }), position: at, pageId, generator, ...generationArgs }, ['templateId'], { run: ctx => {
   const { args } = ctx, data = { text: args.text || '', template: templateSnapshot(templateOf(ctx, args.templateId)) };
   setGenerator(data, args.generator); setGeneration(data, args);
@@ -389,17 +413,18 @@ define('add_drawing', 'Draw a freehand line through points on the canvas.', { po
 
 define('update_node', 'Edit, move, restack or fold a node. For 3D, Retopology and Video nodes, generation shows the resolved run, including prices and issues.',
   { nodeId: itemId, pageId, position, z: layer, collapsed: boolean('Folded'), text: text('Prompt, sticky or shape text', { maxLength: 100000 }), generator, variants, ...generationArgs, describe: boolean('Prompt describes its images instead of making new ones'),
-    ...model3dArgs, provider: retopoProvider, retopoSettings, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
+    ...model3dArgs, ...splitArgs, provider: retopoProvider, retopoSettings, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
     playbackRate: number('On-board video speed; 1 clears the override', { enum: videoSpeeds }),
     caption: text('Image caption; empty clears it', { maxLength: 120 }), label: text('Image label', { maxLength: 100000 }), color: hex('Sticky, shape, arrow or drawing colour'), shape: choice('Shape', shapeKinds),
     width: number('Shape width', { minimum: 20, maximum: 4000 }), height: number('Shape height', { minimum: 20, maximum: 4000 }), dashed: boolean('Dashed arrow'), startArrow: boolean('Arrowhead at the start'), endArrow: boolean('Arrowhead at the end'), kind: choice('Stamp', Object.keys(stamps)) }, ['nodeId'], { prepare: model3dSetup, run: ctx => {
     const { args, graph } = ctx, item = node(ctx, args.nodeId), data = item.data, type = item.type;
     targetPage(graph, args.pageId, [item.id]);
     const only = (key, types) => { if (args[key] !== undefined && !types.includes(type)) fail(`${key} does not apply to a ${type} node.`); return args[key] !== undefined; };
-    const mesh = isModel3d(item), retopo = isRetopo(item), video = isVideo(item);
+    const mesh = isModel3d(item), retopo = isRetopo(item), video = isVideo(item), split = isSplit(item);
     if (!mesh && (args.modeler !== undefined || args.settings !== undefined)) fail('modeler and settings apply to 3D generator nodes only.');
     if (!mesh && !retopo && args.settingsHidden !== undefined) fail('settingsHidden applies to 3D generator and Retopology nodes only.');
     if (!retopo && (args.provider !== undefined || args.retopoSettings !== undefined)) fail('provider and retopoSettings apply to Retopology nodes only.');
+    if (!split && Object.keys(splitArgs).some(key => args[key] !== undefined)) fail('rows, columns and trim apply to Split grid nodes only.');
     if (!video && ['videoModel', 'videoSettings', 'videoRoles'].some(key => args[key] !== undefined)) fail('videoModel, videoSettings and videoRoles apply to video generator nodes only.');
     if (args.position) {
       if (type === 'arrow') item.data = shiftArrow(data, args.position.x - item.position.x, args.position.y - item.position.y);
@@ -427,6 +452,7 @@ define('update_node', 'Edit, move, restack or fold a node. For 3D, Retopology an
     if (only('endArrow', ['arrow'])) { if (args.endArrow) delete item.data.endArrow; else item.data.endArrow = false; }
     if (only('kind', ['stamp'])) item.data.kind = args.kind;
     if (only('playbackRate', ['video'])) { if (args.playbackRate === 1) delete data.playbackRate; else data.playbackRate = args.playbackRate; }
+    if (split) { setSplit(data, args); return { nodeId: item.id, split: splitSummary(graph, item) }; }
     if (mesh) {
       const images = new Set(graph.nodes.filter(node => node.type === 'image').map(node => node.id));
       const sources = connectedSources(graph.edges, item.id).filter(id => images.has(id));
@@ -622,7 +648,31 @@ define('clear_node_template', 'Turn a prompt made from a custom node back into a
   ctx.graph.nodes = ctx.graph.nodes.map(value => value.id === item.id ? switchNodeTemplate(value, null) : value);
   return { nodeId: item.id };
 } });
-define('start_run', 'Generate as the person’s Generate button would. Video nodes use fal.ai with separate Video access. 3D and Retopology nodes use fal.ai or the Tripo API with shared per-person 3D access. Each video or model uses one daily image and counts toward the team budget. Nano Banana and GPT Image use the team’s API keys and the same daily and monthly limits. Codex runs through the person’s open board with their helper and Codex, or a teammate’s Codex they can use. Results appear beside the node. Poll get_run for status.', { nodeId: itemId }, ['nodeId']);
+define('start_run', 'Generate as the person’s Generate button would. Video nodes use fal.ai with separate Video access. 3D and Retopology nodes use fal.ai or the Tripo API with shared per-person 3D access. Each video or model uses one daily image and counts toward the team budget. Nano Banana and GPT Image use the team’s API keys and the same daily and monthly limits. Codex runs through the person’s open board with their helper and Codex, or a teammate’s Codex they can use. Results appear beside the node. Poll get_run for status. A Split grid node instead cuts its connected images at once, free, and returns the panels it placed (per image: its slideshow group and each panel’s node, file and size) with no runId.', { nodeId: itemId }, ['nodeId'], {
+  // Only a split node has work here: its images are cut in the Worker before the room places them. Other nodes start a run.
+  work: async (env, args, target, room) => {
+    if (!isSplit(target)) return undefined;
+    const sources = await room.mcpSplitSources(args.nodeId), grid = splitGrid(target.data), cut = [];
+    if (!sources.length) fail('Connect an image to this Split grid node first.');
+    if (sources.length > maxSplitImages) fail(`Connect at most ${maxSplitImages} images to one Split grid node.`);
+    try { for (const source of sources) cut.push({ nodeId: source.id, asset: source.data.asset, panels: (await splitStoredImage(env, source.data.asset, grid)).panels }); }
+    catch (cause) { await Promise.all(cut.map(item => discardPanels(env, item.panels))); throw cause; }
+    return { split: true, grid, sources: cut };
+  },
+  discard: (env, prepared) => prepared?.split ? Promise.all(prepared.sources.map(item => discardPanels(env, item.panels))) : null,
+  run: ctx => {
+    const { args, graph, prepared } = ctx, item = node(ctx, args.nodeId), sources = splitSources(graph, item.id);
+    if (!isSplit(item)) fail('This node is no longer a Split grid node. Read the board and try again.');
+    if (sources.length !== prepared.sources.length || sources.some((source, index) => source.id !== prepared.sources[index].nodeId || source.data.asset !== prepared.sources[index].asset)) fail('The images changed while they were being split. Read the board and try again.');
+    const page = targetPage(graph, undefined, [item.id]), size = sizeOf(item), by = boardAuthor(ctx.user);
+    const placed = splitPlacement({ nodeId: item.id, box: { x: item.position.x, y: item.position.y, ...size }, cuts: sources.map((source, index) => ({ source, panels: prepared.sources[index].panels })), columns: prepared.grid.columns,
+      area: pageContent(graph, page), names: graph.nodes, makeId: id, data: { createdAt: now(), ...(by ? { author: by } : {}) } });
+    for (const added of placed.nodes) graph.nodes.push({ ...added, z: nextLayer(graph.nodes), ...pageField(page) });
+    graph.edges.push(...placed.edges); (graph.groups ||= []).push(...placed.groups);
+    const assets = new Map(placed.nodes.map(added => [added.id, added.data]));
+    return { nodeId: item.id, pageId: page, ...prepared.grid, images: placed.groups.map((group, index) => ({ imageId: sources[index].id, groupId: group.id,
+      panels: group.nodeIds.map(nodeId => ({ nodeId, asset: assets.get(nodeId).asset, ...assets.get(nodeId).pixels })) })) };
+  } });
 define('list_versions', 'List the board’s saved versions, newest first: a copy every ten minutes while it changes, one kept just before any large deletion or restore, and a daily backup. Each says when, why, how many nodes and images it held, and who edited.', { limit: integer('How many (1–500, default 50)', { minimum: 1, maximum: 500 }) }, [], { access: 'view' });
 define('restore_version', 'Put the whole board back as it was in a saved version, for everyone. The board as it is now is saved first, so this can be undone by restoring that copy. Generation history is kept. Ask the user first.', { versionId: text('Version ID from list_versions', { minLength: 1, maxLength: 64 }) }, ['versionId'], { destructive: true });
 define('cancel_run', 'Stop a generation this person started. A Codex run is stopped through their open board. Images that already arrived stay.', { runId }, ['runId'], { destructive: true });
