@@ -21,12 +21,14 @@ const typeLabels = { tripo: 'HD Model', tripoSmart: 'Smart Mesh', meshy: 'High D
 // Cheapest first, priced at each model's default settings; on a tie the one that can cost less (no texture) goes first.
 const priceAt = (modeler, data) => resolveModel3d({ data: { modeler, ...data } }).callUsd;
 const modelerOrder = Object.values(modelers).sort((a, b) => priceAt(a) - priceAt(b) || priceAt(a, { meshTexture: 'none' }) - priceAt(b, { meshTexture: 'none' }));
-const typesOf = modeler => modelerOrder.filter(key => providerOf[key] === providerOf[modeler]);
+// Every service lists its types the same way: the detailed model first, then the game-ready low-poly one.
+const typeOrder = [modelers.tripo, modelers.tripoSmart, modelers.meshy, modelers.meshySmart];
+const typesOf = modeler => typeOrder.includes(modeler) ? typeOrder.filter(key => providerOf[key] === providerOf[modeler]) : [modeler];
 // Services in order of the least one of their models can cost (no texture), then of their default price; each chip picks
-// that service's cheapest type.
+// that service's first type.
 const providerPrice = (modeler, data) => Math.min(...typesOf(modeler).map(key => priceAt(key, data)));
 const providerFirst = modelerOrder.filter((key, index) => modelerOrder.findIndex(other => providerOf[other] === providerOf[key]) === index)
-  .sort((a, b) => providerPrice(a, { meshTexture: 'none' }) - providerPrice(b, { meshTexture: 'none' }) || providerPrice(a) - providerPrice(b));
+  .map(key => typesOf(key)[0]).sort((a, b) => providerPrice(a, { meshTexture: 'none' }) - providerPrice(b, { meshTexture: 'none' }) || providerPrice(a) - providerPrice(b));
 // Analytics keep the names the chips had before Smart Mesh, so earlier clicks still group with new ones.
 export const modelerAnalytics = Object.freeze({ tripo: 'Tripo', tripoSmart: 'Tripo Smart Mesh', meshy: 'Meshy 7.1', meshySmart: 'Meshy Smart', hunyuan: 'Hunyuan 3D', trellis: 'TRELLIS 2', rodin: 'Rodin' });
 // Chip tooltips: what each generator suits. Tripo/Hunyuan/Rodin/TRELLIS notes from 2026 comparisons read 2026-11-14
