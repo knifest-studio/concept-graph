@@ -273,6 +273,8 @@ button,a,.image-collapse,.image-prompt-from,.image-expand,.image-shade{transitio
 .zoom-hint{position:absolute;left:50%;top:14px;z-index:2;transform:translateX(-50%);width:max-content;max-width:calc(100% - 24px);padding:5px 10px;border-radius:8px;background:rgba(14,14,24,.6);color:#fff;font-size:11px;line-height:1.4;text-align:center;pointer-events:none;animation:zoom-hint 4s ease forwards}
 @keyframes zoom-hint{0%,75%{opacity:1}100%{opacity:0}}
 @media(prefers-reduced-motion:reduce){.zoom-hint{animation:none;opacity:.85}}
+.lightbox-step{position:absolute;top:50%;z-index:2;display:grid;place-items:center;width:40px;height:40px;margin-top:-20px;padding:0;border:1px solid var(--border);border-radius:50%;background:var(--panel);color:var(--text);box-shadow:var(--shadow)}.lightbox-step.previous{left:16px}.lightbox-step.previous svg{transform:rotate(180deg)}.lightbox-step.next{right:16px}.lightbox-step:hover{background:var(--soft-purple);color:var(--purple)}
+.lightbox-slide-count{position:absolute;left:14px;top:14px;z-index:2;padding:5px 10px;border-radius:8px;background:rgba(14,14,24,.6);color:#fff;font-size:12px;font-weight:650;line-height:1.4;font-variant-numeric:tabular-nums;pointer-events:none}.zoom-stage:has(.lightbox-slide-count) .zoom-hint{max-width:calc(100% - 160px)}
 
 /* Waiting slots are a canvas projection, with no editing affordances. */
 .react-flow__node-pending,.react-flow__node-pending .pending-node{cursor:default;pointer-events:none}

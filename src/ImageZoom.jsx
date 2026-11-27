@@ -8,8 +8,10 @@ const clampScale = (scale, fit) => Math.min(Math.max(maxScale, fit), Math.max(fi
 // The original image in the fullscreen viewer, to look at closely: the wheel or a pinch zooms where the pointer is, dragging
 // moves it, a double-click switches between the whole image and its real pixels, and + − 0 1 and the arrows do the same
 // from the keyboard. Past 300% pixels are drawn square, so detail is not blurred. Scale 1 means one image pixel per screen pixel.
-export function ZoomableImage({ src, alt, crossOrigin, onLoad }) {
-  const stage = useRef(null), pointers = useRef(new Map()), pinch = useRef(null);
+// An image of a slideshow (`slides`) has arrows to its neighbours; ← and → page while the whole image is shown and pan once zoomed in.
+export function ZoomableImage({ src, alt, crossOrigin, onLoad, slides, hint = true, Icon }) {
+  const stage = useRef(null), pointers = useRef(new Map()), pinch = useRef(null), paging = useRef(slides);
+  paging.current = slides;
   const [natural, setNatural] = useState(null), [view, setShown] = useState(null), [moving, setMoving] = useState(false);
   // The view is kept here as well, so wheel steps and keys that arrive before the next render build on each other.
   const latest = useRef({ natural: null, view: null });
@@ -59,7 +61,10 @@ export function ZoomableImage({ src, alt, crossOrigin, onLoad }) {
     const key = event => {
       const action = matchShortcut(event, { scopes: ['zoom'] });
       const moves = { 'pan.left': [80, 0], 'pan.right': [-80, 0], 'pan.up': [0, 80], 'pan.down': [0, -80] };
-      if (action === 'zoom.in') zoom(step);
+      const page = { 'pan.left': -1, 'pan.right': 1 }[action];
+      // A held arrow pages once, not through the whole slideshow.
+      if (page && paging.current && latest.current.view?.fit !== false) { if (!event.repeat) paging.current.step(page); }
+      else if (action === 'zoom.in') zoom(step);
       else if (action === 'zoom.out') zoom(1 / step);
       else if (action === 'zoom.fit') fit();
       else if (action === 'zoom.actual') zoom(1, undefined, undefined, 1);
@@ -115,6 +120,11 @@ export function ZoomableImage({ src, alt, crossOrigin, onLoad }) {
       <button type="button" className="zoom-text" aria-pressed={view.fit} data-tooltip={t('Fit the whole image · 0')} onClick={() => fit()}>{t('Fit')}</button>
       <button type="button" className="zoom-text" aria-pressed={Math.abs(scale - 1) < 1e-6} data-tooltip={t('Real pixels, one to one · 1')} onClick={() => zoom(1, undefined, undefined, 1)}>1:1</button>
     </div>}
-    {natural && view?.fit && <span className="zoom-hint" aria-hidden="true">{t('Scroll or pinch to zoom · drag to move · double-click for detail')}</span>}
+    {slides && <>
+      <span className="lightbox-slide-count">{slides.index + 1} / {slides.count}</span>
+      {[-1, 1].map(page => <button key={page} type="button" className={`lightbox-step ${page < 0 ? 'previous' : 'next'}`} data-analytics-repeat aria-label={page < 0 ? t('Previous image') : t('Next image')} data-tooltip={page < 0 ? t('Previous image · ←') : t('Next image · →')}
+        onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onClick={() => slides.step(page)}><Icon name="chevron" size={20}/></button>)}
+    </>}
+    {hint && natural && view?.fit && <span className="zoom-hint" aria-hidden="true">{t('Scroll or pinch to zoom · drag to move · double-click for detail')}</span>}
   </div>;
 }

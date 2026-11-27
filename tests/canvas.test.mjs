@@ -16,7 +16,7 @@ test('a GPT Image prompt has one input dot like any prompt, and an image once wi
   view = canvasView([prompt, image], [edge], [{ id: 'g', name: 'Folded', nodeIds: ['p'], collapsed: true }], cache);
   assert.equal(view.edges[0].target, 'g'); assert.equal(view.edges[0].targetHandle, undefined);
 });
-import { boardExtent, slideshowState, steppedSlide, frameBox, foldedShift, cleanGroups, canvasView, createViewCache, visibleTitles, lodHandleProps, estimatedSize, nodeHandles, alignNodes, moveGroup, groupBounds, pruneGroups, connectionColor, freshOutputNodes, mergeAddedGroups, preserveFreshOutputGroups, preserveRemoteImageCaptions, mergeRemoteImageCaptions, boxTouches, boxSelection, reselect, selectionBounds } from '../src/canvas.mjs';
+import { boardExtent, slideshowState, steppedSlide, slideshowOf, frameBox, foldedShift, cleanGroups, canvasView, createViewCache, visibleTitles, lodHandleProps, estimatedSize, nodeHandles, alignNodes, moveGroup, groupBounds, pruneGroups, connectionColor, freshOutputNodes, mergeAddedGroups, preserveFreshOutputGroups, preserveRemoteImageCaptions, mergeRemoteImageCaptions, boxTouches, boxSelection, reselect, selectionBounds } from '../src/canvas.mjs';
 
 test('server result placement clears the same multiline prompt bounds the canvas draws', () => {
   const source = { id: 'source', type: 'text', position: { x: 0, y: 0 }, data: { text: 'A bird' } };
@@ -547,4 +547,15 @@ test('a card lying on another draws its links again over each card it covers, cu
   view = canvasView([prompt, card('under', 450, 50, 2), card('a', 400, 0, 6), card('b', 400, 400, 7)], into, [{ ...open, collapsed: true }], createViewCache());
   assert.equal(view.edges[0].target, 'g');
   assert.deepEqual(view.copies.map(copy => [copy.data.edge, copy.target, copy.data.clip.x]), [['pa', 'g', 450]]);
+});
+
+test('an image of a slideshow pages through its finished images fullscreen; other images do not page', () => {
+  const image = (id, asset = `${id}.png`) => ({ id, type: 'image', data: asset ? { asset } : {} });
+  const nodes = [image('a'), { id: 'note', type: 'text', data: {} }, image('b'), image('pending', null), image('c'), image('loose')], byId = new Map(nodes.map(node => [node.id, node]));
+  const show = { id: 'show', nodeIds: ['c', 'note', 'a', 'pending', 'b'], slideshow: true, collapsed: true }, plain = { id: 'plain', nodeIds: ['loose', 'a'] };
+  const pages = slideshowOf([plain, show], byId, 'a');
+  assert.equal(pages.group, show); assert.deepEqual(pages.images.map(node => node.id), ['c', 'a', 'b']); assert.equal(pages.index, 1);
+  assert.equal(slideshowOf([plain, show], byId, 'loose'), null);
+  assert.equal(slideshowOf([{ ...show, nodeIds: ['a', 'pending'] }], byId, 'a'), null);
+  assert.deepEqual(slideshowOf([show], byId, 'pending').images.map(node => node.id), ['c', 'a', 'pending', 'b']);
 });
