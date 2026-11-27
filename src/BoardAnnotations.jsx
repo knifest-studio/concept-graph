@@ -1,6 +1,6 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { NodeResizer, ViewportPortal, useReactFlow } from '@xyflow/react';
+import { NodeResizeControl, NodeResizer, ViewportPortal, useReactFlow } from '@xyflow/react';
 import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { useCanvasValue } from './canvas-context.jsx';
 import './annotations.css';
@@ -8,7 +8,7 @@ import { arrowTargetAt } from './canvas.mjs';
 import { t } from './i18n.mjs';
 import { shortcutHint, withShortcut } from './shortcuts.mjs';
 import { useShortcutOverrides } from './useShortcutOverrides.jsx';
-import { annotationSize, arrowPalette, authorInitials, boardAuthor, contrastColor, penPalette, penWidths, shapeKinds, shapePalette, stamps, stickyPalette, strokePath } from './annotations.mjs';
+import { annotationSize, arrowPalette, authorInitials, boardAuthor, contrastColor, textboxPalette, textboxSize, textboxSizes, textboxWidths, penPalette, penWidths, shapeKinds, shapePalette, stamps, stickyPalette, strokePath } from './annotations.mjs';
 
 export function ColorPicker({ color, colors, label, onChange, allowDefault = false, custom = false }) {
   const root = useRef(null), popup = useRef(null), [position, setPosition] = useState(null);
@@ -73,7 +73,7 @@ export function StampNode({ id, data, actions }) {
 }
 
 // Text typed into a sticky or a shape: Enter edits a selected one, Escape cancels, a blur or panning away saves.
-function useAnnotationText(id, text, actions) {
+function useAnnotationText(id, text, actions, { empty, finish = false } = {}) {
   const autoEdit = useCanvasValue(state => state.focusId === id && state.focusControl === 'sticky'), readOnly = useCanvasValue(state => state.readOnly);
   const [editing, setEditing] = useState(autoEdit), [draft, setDraft] = useState(text);
   const editor = useRef(null), cancelled = useRef(false), unsaved = useRef(null);
@@ -93,10 +93,16 @@ function useAnnotationText(id, text, actions) {
     return () => cancelAnimationFrame(frame);
   }, [editing, autoEdit]);
   const edit = () => { if (readOnly) return; cancelled.current = false; setDraft(text); setEditing(true); };
-  const save = () => { if (!cancelled.current && draft !== text) actions.editAnnotation(id, { text: draft }); setEditing(false); };
+  // Text left empty is removed, as in FigJam; a sticky or shape keeps its empty card.
+  const save = () => {
+    const value = cancelled.current ? text : draft;
+    setEditing(false);
+    if (empty && !value.trim()) empty();
+    else if (!cancelled.current && draft !== text) actions.editAnnotation(id, { text: draft });
+  };
   const field = props => <textarea ref={editor} className="nodrag nowheel" maxLength={10000} value={draft} onChange={event => setDraft(event.target.value)} onBlur={save}
-    onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') { cancelled.current = true; setEditing(false); } }} {...props}/>;
-  return { editing, edit, field, readOnly };
+    onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') { cancelled.current = true; event.currentTarget.blur(); } else if (finish && (event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); } }} {...props}/>;
+  return { editing, edit, field, readOnly, draft };
 }
 
 const shapeNames = { rectangle: 'Rectangle', ellipse: 'Ellipse', diamond: 'Diamond', triangle: 'Triangle' };
@@ -121,6 +127,27 @@ export function ShapeNode({ id, data, selected, actions }) {
       {shapeKinds.map(kind => <button type="button" key={kind} aria-label={shapeName(kind)} aria-pressed={data.shape === kind} data-tooltip={shapeName(kind)} onClick={() => actions.editAnnotation(id, { shape: kind })}>{shapeIcon(kind)}</button>)}
     </div>}
     {data.author && selected && <footer className="shape-author"><AuthorBadge author={data.author} compact/></footer>}
+  </div></NodeContextMenu>;
+}
+
+// FigJam's text sizes, named as there; the buttons show their initials.
+export const textboxSizeNames = { 16: ['S', 'Small text'], 24: ['M', 'Medium text'], 40: ['L', 'Large text'], 64: ['XL', 'Extra large text'], 96: ['XXL', 'Huge text'] };
+const textboxStyle = data => ({ fontSize: data.size || textboxSize, color: data.color || 'var(--text)', ...(data.width ? { width: data.width } : {}) });
+// Text without a card. A click makes it grow as it is typed; dragging a side (or drawing it wider) fixes its width so it wraps.
+export function TextboxNode({ id, data, selected, actions }) {
+  const text = useAnnotationText(id, data.text, actions, { empty: () => actions.discardText(id), finish: true }), shown = text.editing ? text.draft : data.text;
+  const side = position => <NodeResizeControl key={position} position={position} variant="line" resizeDirection="horizontal" minWidth={textboxWidths.min} maxWidth={textboxWidths.max} className="textbox-resize"/>;
+  return <NodeContextMenu id={id} type="textbox" actions={actions}><div className={`textbox-node${data.width ? ' fixed' : ''}${shown ? '' : ' empty'}${text.editing ? ' editing' : ''}`} style={textboxStyle(data)}
+    onDoubleClick={() => { if (!text.editing) text.edit(); }} onKeyDown={event => { if (!text.editing && event.key === 'Enter') { event.stopPropagation(); text.edit(); } }}>
+    {selected && !text.readOnly && ['left', 'right'].map(side)}
+    {/* The text itself sizes the box; while editing, the field lies over it. */}
+    <div className="textbox-text" aria-hidden={text.editing || undefined}>{`${shown}\u200b`}</div>
+    {text.editing && text.field({ className: 'nodrag nowheel textbox-editor', 'aria-label': t('Text'), spellCheck: true })}
+    {selected && !text.editing && !text.readOnly && <div className="annotation-toolbar nodrag" role="toolbar" aria-label={t('Text options')}>
+      <ColorPicker color={data.color || 'var(--text)'} colors={textboxPalette} label={t('Text color')} allowDefault onChange={color => actions.editAnnotation(id, { color })}/>
+      {textboxSizes.map(size => <button type="button" key={size} className="textbox-size" aria-label={t(textboxSizeNames[size][1])} aria-pressed={(data.size || textboxSize) === size} data-tooltip={t(textboxSizeNames[size][1])} onClick={() => actions.editAnnotation(id, { size })}>{textboxSizeNames[size][0]}</button>)}
+      {data.width && <button type="button" data-tooltip={t('Fit width to text')} aria-label={t('Fit width to text')} onClick={() => actions.editAnnotation(id, { width: undefined })}>{lineIcon(<path d="M4 12h16M7 9l-3 3 3 3M17 9l3 3-3 3"/>, 16)}</button>}
+    </div>}
   </div></NodeContextMenu>;
 }
 
@@ -186,43 +213,49 @@ export function LightAnnotation({ id, type, data }) {
   if (type === 'arrow') return <div className="arrow-node lod-node"><svg aria-label={t('Arrow')} width="1" height="1"><ArrowShape line={data.line} data={data}/></svg></div>;
   if (type === 'drawing') { const size = annotationSize({ type, data }); return <div className="drawing-node" style={size}><svg width={size.width} height={size.height} aria-label={t('Drawing')}><path d={strokePath(data.points)} fill="none" stroke={data.color} strokeWidth={data.width} strokeLinecap="round" strokeLinejoin="round"/></svg></div>; }
   if (type === 'stamp') return <div className="stamp-node lod-node" aria-label={stampName(data.kind)}><span aria-hidden="true">{stamps[data.kind]}</span></div>;
+  if (type === 'textbox') { const text = String(data.text || ''); return <div className={`textbox-node lod-node${data.width ? ' fixed' : ''}`} style={textboxStyle(data)}><div className="textbox-text">{text.length > 600 ? `${text.slice(0, 600)}…` : text}</div></div>; }
   const text = String(data.text || '');
   return <article data-feel-node={id} className="sticky-node lod-node" style={{ background: data.color, color: contrastColor(data.color) }}><div className="sticky-text">{text.length > 600 ? `${text.slice(0, 600)}…` : text}</div></article>;
 }
 
 // Laid out like FigJam's toolbar: Select; the marker, sticky and shapes "props" that peek up from the bar; then line
 // icons. Shapes and arrows share one prop, as FigJam's shapes and connectors do, and a tray above picks the kind and colour.
-const toolNames = { select: ['Select', ['tool.select']], pen: ['Pen', ['tool.pen']], shape: ['Shape', ['tool.rectangle', 'tool.ellipse']], arrow: ['Arrow', ['tool.arrow']], sticky: ['Sticky', ['tool.sticky']], stamp: ['Stamp', ['tool.stamp']], section: ['Section', ['section.wrap']] };
+const toolNames = { select: ['Select', ['tool.select']], pen: ['Pen', ['tool.pen']], shape: ['Shape', ['tool.rectangle', 'tool.ellipse']], arrow: ['Arrow', ['tool.arrow']], sticky: ['Sticky', ['tool.sticky']], textbox: ['Text', ['tool.text']], stamp: ['Stamp', ['tool.stamp']], section: ['Section', ['section.wrap']] };
 const toolKeys = (value, shortcuts) => toolNames[value][1].map(id => shortcutHint(id, shortcuts)).filter(Boolean).join(' / ');
 const sectionHint = shortcuts => { const key = shortcutHint('section.wrap', shortcuts); return key ? t('drag on the canvas to draw; with a selection, {key} wraps it', { key }) : t('drag on the canvas to draw'); };
 const toolHint = (value, shortcuts) => value === 'select' ? '' : value === 'section' ? ` · ${sectionHint(shortcuts)}`
-  : value === 'shape' ? ` · ${t('click to place or drag to size')}` : value === 'arrow' ? ` · ${t('drag between things to connect them')}` : ` · ${t('click canvas to place')}`;
+  : value === 'shape' ? ` · ${t('click to place or drag to size')}` : value === 'arrow' ? ` · ${t('drag between things to connect them')}`
+  : value === 'textbox' ? ` · ${t('click to type, or drag to set the width')}` : value === 'sticky' ? ` · ${t('click canvas to place, or drag onto it')}` : ` · ${t('click canvas to place')}`;
 const stampNames = { like: 'like stamp', heart: 'heart stamp', star: 'star stamp', check: 'check stamp', question: 'question stamp', fire: 'fire stamp', laugh: 'laugh stamp', clown: 'clown stamp' };
 const stampName = kind => Object.hasOwn(stampNames, kind) ? t(stampNames[kind]) : `${kind} stamp`;
-const toolOptions = { pen: 'pen options', shape: 'shape options', arrow: 'arrow options', sticky: 'sticky options', stamp: 'stamp options' };
+const toolOptions = { pen: 'pen options', shape: 'shape options', arrow: 'arrow options', sticky: 'sticky options', textbox: 'text options', stamp: 'stamp options' };
 const lineIcon = (paths, size = 22) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths}</svg>;
 const toolIcons = { select: <path d="M5.5 3.5 19 10.2l-6.3 1.9L9.9 18.8Z"/>, section: <><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="6" y="7" width="7" height="3" rx="1.5"/></>,
-  stamp: <><path d="M12 3a3 3 0 0 1 3 3c0 1.7-1 2.4-1 4v2h-4v-2c0-1.6-1-2.3-1-4a3 3 0 0 1 3-3Z"/><path d="M5 14.5h14v3.5H5zM6 21h12"/></> };
+  stamp: <><path d="M12 3a3 3 0 0 1 3 3c0 1.7-1 2.4-1 4v2h-4v-2c0-1.6-1-2.3-1-4a3 3 0 0 1 3-3Z"/><path d="M5 14.5h14v3.5H5zM6 21h12"/></>,
+  textbox: <path d="M5 7V4.5h14V7M12 4.5v15m-3 0h6"/> };
 // The props: a marker whose tip is the pen colour, a stack of stickies in the sticky colour, and FigJam's square, arrow and circle.
 const Marker = ({ color }) => <svg width="30" height="58" viewBox="0 0 30 58" aria-hidden="true"><path d="M15 2 20 14H10Z" fill={color}/><path d="M10 14h10l4 10H6Z" fill="#e4e4ec"/><rect x="6" y="24" width="18" height="34" rx="2" fill="#fff" stroke="#d3d3dd"/><path d="M19 26v30" stroke="#ececf2" strokeWidth="3"/></svg>;
 const StickyStack = ({ color }) => <svg width="50" height="56" viewBox="0 0 50 56" aria-hidden="true"><rect x="8" y="8" width="36" height="46" rx="2" transform="rotate(-9 26 31)" style={{ fill: `color-mix(in srgb, ${color} 82%, #25243d)` }}/><path d="M6 12h36v36l-8 8H6Z" fill={color}/><path d="M34 56v-8h8Z" style={{ fill: `color-mix(in srgb, ${color} 70%, #25243d)` }}/></svg>;
 const ShapesArt = () => <svg width="54" height="54" viewBox="0 0 54 54" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="14" width="23" height="23" rx="2"/><path d="M32 19c1-7 6-11 14-11m-5-5 5 5-5 5"/><circle cx="41" cy="35" r="9"/></svg>;
 const swatches = (colors, value, choose, label) => colors.map(color => <button type="button" key={color} className="tray-swatch" style={{ background: color }} aria-label={`${label} ${color}`} aria-pressed={value === color} onClick={() => choose(color)}/>);
 
-export function AnnotationTools({ tool, onTool, pen, setPen, stickyColor, setStickyColor, stamp, setStamp, shape, setShape, arrowColor, setArrowColor }) {
+// `drag` makes a tool's button draggable: a sticky, shape or text dropped on the board lands under the pointer, as in FigJam.
+export function AnnotationTools({ tool, onTool, pen, setPen, stickyColor, setStickyColor, stamp, setStamp, shape, setShape, arrowColor, setArrowColor, text, setText, drag = () => ({}) }) {
   const shortcuts = useShortcutOverrides();
   const button = (value, content, className = 'tool-button') => { const keys = toolKeys(value, shortcuts); return <button type="button" key={value} className={className} aria-label={t(toolNames[value][0])} aria-pressed={tool === value || (value === 'shape' && tool === 'arrow')}
-    data-tooltip={`${t(toolNames[value][0])}${keys ? ` · ${keys}` : ''}${toolHint(value, shortcuts)}`} onClick={() => onTool(value)}>{content}</button>; };
+    data-tooltip={`${t(toolNames[value][0])}${keys ? ` · ${keys}` : ''}${toolHint(value, shortcuts)}`} onClick={() => onTool(value)} {...(['sticky', 'shape', 'textbox'].includes(value) ? drag({ kind: value }) : {})}>{content}</button>; };
   return <>
     <div className="toolbar-group" role="group" aria-label={t('Board tools')}>{button('select', lineIcon(toolIcons.select))}</div><i className="toolbar-divider"/>
     <div className="toolbar-group toolbar-props">{button('pen', <Marker color={pen.color}/>, 'tool-prop')}{button('sticky', <StickyStack color={stickyColor}/>, 'tool-prop')}{button('shape', <ShapesArt/>, 'tool-prop')}</div><i className="toolbar-divider"/>
-    <div className="toolbar-group">{button('section', lineIcon(toolIcons.section))}{button('stamp', lineIcon(toolIcons.stamp))}</div>
+    <div className="toolbar-group">{button('textbox', lineIcon(toolIcons.textbox))}{button('section', lineIcon(toolIcons.section))}{button('stamp', lineIcon(toolIcons.stamp))}</div>
     {!['select', 'section'].includes(tool) && <div className="annotation-options" role="group" aria-label={Object.hasOwn(toolOptions, tool) ? t(toolOptions[tool]) : `${tool} options`}>{['shape', 'arrow'].includes(tool) ? <>
         {shapeKinds.map(kind => <button type="button" key={kind} aria-label={shapeName(kind)} aria-pressed={tool === 'shape' && shape.kind === kind} data-tooltip={withShortcut(shapeName(kind), kind === 'rectangle' ? 'tool.rectangle' : kind === 'ellipse' ? 'tool.ellipse' : null, shortcuts)} onClick={() => { setShape(current => ({ ...current, kind })); onTool('shape'); }}>{shapeIcon(kind)}</button>)}
         <button type="button" aria-label={t('Arrow')} aria-pressed={tool === 'arrow'} data-tooltip={`${withShortcut(t('Arrow'), 'tool.arrow', shortcuts)}${toolHint('arrow', shortcuts)}`} onClick={() => onTool('arrow')}>{lineIcon(<path d="M5 19 19 5m-8 0h8v8"/>, 16)}</button><i className="tray-divider"/>
         {tool === 'arrow' ? swatches(arrowPalette, arrowColor, setArrowColor, t('New arrow color')) : swatches(shapePalette, shape.color, color => setShape(current => ({ ...current, color })), t('New shape color'))}</>
       : tool === 'pen' ? <>{swatches(penPalette, pen.color, color => setPen(current => ({ ...current, color })), t('Pen color'))}<i className="tray-divider"/>{penWidths.map(width => <button type="button" key={width} aria-label={t('Pen width {width}', { width })} aria-pressed={pen.width === width} onClick={() => setPen(current => ({ ...current, width }))}><span className="pen-width" style={{ height: width }}/></button>)}</>
       : tool === 'sticky' ? swatches(stickyPalette, stickyColor, setStickyColor, t('New sticky color'))
+      : tool === 'textbox' ? <>{textboxSizes.map(size => <button type="button" key={size} className="textbox-size" aria-label={t(textboxSizeNames[size][1])} aria-pressed={text.size === size} data-tooltip={t(textboxSizeNames[size][1])} onClick={() => setText(current => ({ ...current, size }))}>{textboxSizeNames[size][0]}</button>)}<i className="tray-divider"/>
+        <button type="button" className="tray-swatch ink" aria-label={t('New text color {color}', { color: t('Default') })} aria-pressed={!text.color} onClick={() => setText(current => ({ ...current, color: undefined }))}/>{swatches(textboxPalette, text.color, color => setText(current => ({ ...current, color })), t('New text color'))}</>
       : Object.entries(stamps).map(([kind, emoji]) => <button type="button" key={kind} aria-label={stampName(kind)} aria-pressed={stamp === kind} onClick={() => setStamp(kind)}>{emoji}</button>)}</div>}
   </>;
 }

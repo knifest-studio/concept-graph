@@ -289,6 +289,26 @@ runtimeTest('an agent sees and edits a board live, within the person’s role', 
   assert.equal(find(stamp.nodeId).position.y, live.nodes.find(node => node.id === stamp.nodeId).position.y + 50);
   assert.match((await lead.tool('update_node', { boardId, nodeId: sticky.nodeId, caption: 'x' })).error, /caption does not apply to a sticky/);
 
+  // Plain text, as the Text tool makes it: it grows with its text until given a width; image cards take a width too.
+  const words = await lead.tool('add_textbox', { boardId, text: 'Look here', size: 40, position: { x: 0, y: 1200 } });
+  const textbox = () => readCloudGraph(rooms.get(boardId).document).nodes.find(node => node.id === words.nodeId);
+  assert.deepEqual({ type: textbox().type, text: textbox().data.text, size: textbox().data.size, color: textbox().data.color, width: textbox().data.width }, { type: 'textbox', text: 'Look here', size: 40, color: undefined, width: undefined });
+  assert.match((await lead.tool('add_textbox', { boardId, text: 'x', size: 30 })).error, /size/);
+  await lead.tool('update_node', { boardId, nodeId: words.nodeId, text: 'Look over here', width: 120, size: 16, color: '#e63946' });
+  assert.deepEqual([textbox().data.text, textbox().data.width, textbox().data.size, textbox().data.color], ['Look over here', 120, 16, '#e63946']);
+  assert.match((await lead.tool('update_node', { boardId, nodeId: words.nodeId, text: '  ' })).error, /needs text/);
+  await lead.tool('update_node', { boardId, nodeId: words.nodeId, fitWidth: true });
+  assert.equal(textbox().data.width, undefined);
+  assert.ok((await lead.tool('add_arrow', { boardId, from: { nodeId: words.nodeId }, to: { nodeId: sticky.nodeId } })).nodeId);
+  await lead.tool('update_node', { boardId, nodeId: image.nodeId, width: 620 });
+  assert.equal(find(image.nodeId).data.width, undefined); assert.equal(readCloudGraph(rooms.get(boardId).document).nodes.find(node => node.id === image.nodeId).data.width, 620);
+  assert.match((await lead.tool('update_node', { boardId, nodeId: image.nodeId, width: 60 })).error, /120–2000/);
+  assert.match((await lead.tool('update_node', { boardId, nodeId: image.nodeId, width: 400, fitWidth: true })).error, /not both/);
+  assert.match((await lead.tool('update_node', { boardId, nodeId: sticky.nodeId, size: 16 })).error, /size does not apply to a sticky/);
+  await lead.tool('update_node', { boardId, nodeId: image.nodeId, fitWidth: true });
+  assert.equal(readCloudGraph(rooms.get(boardId).document).nodes.find(node => node.id === image.nodeId).data.width, undefined);
+  await lead.tool('delete_nodes', { boardId, nodeIds: [words.nodeId] });
+
   const page = await lead.tool('add_page', { boardId, name: 'Ideas' });
   assert.match((await lead.tool('add_sticky', { boardId, text: 'Where?' })).error, /2 pages; pass pageId/);
   await lead.tool('add_sticky', { boardId, text: 'Elsewhere', pageId: page.pageId });

@@ -132,3 +132,24 @@ test('shapes and arrows validate, and arrows follow, detach from and copy with t
   assert.equal(copy.data.from.node, copies.nodes.find(node => node.type === 'shape').id);
   assert.deepEqual(copy.data.to, { x: 420, y: 70 });
 });
+
+test('text boxes validate like FigJam text: sizes, own colour or theme ink, optional width; image cards take a width', async () => {
+  const { canAttachArrow, canAttachStamp, isAnnotation, textboxBox, textboxSizes } = await import('../src/annotations.mjs');
+  const { imageWidth, imageWidths } = await import('../graph.mjs');
+  const box = (data, extra = {}) => ({ id: 't', type: 'textbox', position: { x: 0, y: 0 }, data: { text: 'Hi', ...data }, ...extra });
+  const valid = data => validateGraph({ nodes: [box(data)], edges: [] });
+  for (const data of [{}, { size: 96 }, { color: '#e63946' }, { width: 40 }, { width: 4000, size: 16 }, { author: { name: 'Ada' }, createdAt: '2026-11-27T10:00:00.000Z' }]) assert.doesNotThrow(() => valid(data), JSON.stringify(data));
+  for (const data of [{ size: 30 }, { size: '24' }, { color: 'red' }, { width: 39 }, { width: 4001 }, { text: 5 }, { text: 'x'.repeat(10001) }, { height: 50 }]) assert.throws(() => valid(data), /text box|annotation/, JSON.stringify(data));
+  assert.deepEqual(textboxSizes, [16, 24, 40, 64, 96]);
+  assert.ok(isAnnotation(box()) && canAttachArrow(box()) && canAttachStamp(box()));
+  // Without a browser, its box comes from its lines: one long line grows wide, a set width wraps it into rows instead.
+  const free = textboxBox({ text: 'A'.repeat(40), size: 24 }), wrapped = textboxBox({ text: 'A'.repeat(40), size: 24, width: 200 });
+  assert.ok(free.width > 400 && free.height < 50, JSON.stringify(free));
+  assert.equal(wrapped.width, 200); assert.ok(wrapped.height > free.height * 2, JSON.stringify(wrapped));
+  assert.equal(annotationSize(box({ text: 'a\nb\nc', size: 16 })).height, Math.round(3 * 16 * 1.3 + 8));
+
+  const image = width => ({ id: 'i', type: 'image', position: { x: 0, y: 0 }, data: { asset: '00000000-0000-4000-8000-000000000000.png', aspect: .5, ...(width === undefined ? {} : { width }) } });
+  assert.doesNotThrow(() => validateGraph({ nodes: [image(imageWidths.min), image(imageWidths.max)].map((node, index) => ({ ...node, id: `i${index}` })), edges: [] }));
+  for (const width of [imageWidths.min - 1, imageWidths.max + 1, '500']) assert.throws(() => validateGraph({ nodes: [image(width)], edges: [] }), /image width/);
+  assert.equal(imageWidth(image()), 310); assert.deepEqual(nodeSize(image(620)), { width: 620, height: 310 });
+});

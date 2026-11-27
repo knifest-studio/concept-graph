@@ -7,10 +7,15 @@ export const shapeKinds = Object.freeze(['rectangle', 'ellipse', 'diamond', 'tri
 export const shapePalette = Object.freeze(['#ffffff', '#fff3ad', '#ffd9e5', '#dceaff', '#d9f2d0', '#eadcff', '#25243d']);
 export const arrowPalette = Object.freeze(['#6b6e89', '#25243d', '#8b5cf6', '#2563eb', '#e63946', '#238636']);
 export const shapeDefault = Object.freeze({ width: 180, height: 180 });
+// FigJam's text: Small, Medium, Large, Extra large and Huge. Without a colour, text takes the theme's ink.
+export const textboxSizes = Object.freeze([16, 24, 40, 64, 96]);
+export const textboxSize = 24;
+export const textboxPalette = Object.freeze(['#8b5cf6', '#2563eb', '#e63946', '#238636', '#d4a017', '#6b6e89']);
+export const textboxWidths = Object.freeze({ min: 40, max: 4000 });
 export const arrowPad = 16;
-export const isAnnotation = node => ['drawing', 'sticky', 'stamp', 'shape', 'arrow'].includes(node?.type);
-export const canAttachStamp = node => ['text', 'image', 'sticky', 'shape'].includes(node?.type);
-export const canAttachArrow = node => ['text', 'image', 'sticky', 'shape'].includes(node?.type);
+export const isAnnotation = node => ['drawing', 'sticky', 'stamp', 'shape', 'arrow', 'textbox'].includes(node?.type);
+export const canAttachStamp = node => ['text', 'image', 'sticky', 'shape', 'textbox'].includes(node?.type);
+export const canAttachArrow = node => ['text', 'image', 'sticky', 'shape', 'textbox'].includes(node?.type);
 export const validColor = value => typeof value === 'string' && /^#[\da-f]{6}$/i.test(value);
 
 // Board identities contain display information only, never account identifiers.
@@ -35,7 +40,7 @@ export function contrastColor(color) {
 export function validateAnnotation(node) {
   const data = node.data;
   const keys = { drawing: ['points', 'color', 'width', 'createdAt'], sticky: ['text', 'color', 'author', 'createdAt'], stamp: ['kind', 'author', 'createdAt', 'attachedTo'],
-    shape: ['shape', 'width', 'height', 'color', 'text', 'author', 'createdAt'], arrow: 'from to color dashed startArrow endArrow author createdAt'.split(' ') }[node.type];
+    shape: ['shape', 'width', 'height', 'color', 'text', 'author', 'createdAt'], textbox: ['text', 'size', 'color', 'width', 'author', 'createdAt'], arrow: 'from to color dashed startArrow endArrow author createdAt'.split(' ') }[node.type];
   if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).some(key => !keys.includes(key))) throw new Error('Invalid annotation data.');
   if (node.type === 'drawing' && (!validColor(data.color) || !Number.isFinite(data.width) || data.width < 1 || data.width > 24
     || !Array.isArray(data.points) || !data.points.length || data.points.length > 1000
@@ -45,6 +50,8 @@ export function validateAnnotation(node) {
   if (node.type === 'stamp' && data.attachedTo !== undefined && (typeof data.attachedTo !== 'string' || !data.attachedTo || data.attachedTo.length > 120)) throw new Error('Invalid stamp attachment.');
   if (node.type === 'shape' && (!shapeKinds.includes(data.shape) || !validColor(data.color) || ![data.width, data.height].every(n => Number.isFinite(n) && n >= 20 && n <= 4000)
     || (data.text !== undefined && (typeof data.text !== 'string' || data.text.length > 10000)))) throw new Error('Invalid shape.');
+  if (node.type === 'textbox' && (typeof data.text !== 'string' || data.text.length > 10000 || (data.size !== undefined && !textboxSizes.includes(data.size))
+    || (data.color !== undefined && !validColor(data.color)) || (data.width !== undefined && !(Number.isFinite(data.width) && data.width >= textboxWidths.min && data.width <= textboxWidths.max)))) throw new Error('Invalid text box.');
   if (node.type === 'arrow' && (!validEnd(data.from) || !validEnd(data.to) || !validColor(data.color)
     || ['dashed', 'startArrow', 'endArrow'].some(key => data[key] !== undefined && typeof data[key] !== 'boolean'))) throw new Error('Invalid arrow.');
 }
@@ -93,8 +100,17 @@ export function reconcileStampAttachments(before = [], nodes = []) {
   });
 }
 
+// Text has no stored height; without a browser the box is estimated from its lines (wrapped when its width is set).
+export function textboxBox(data) {
+  const size = data.size || textboxSize, lines = String(data.text || '').split('\n'), advance = size * .56;
+  const width = data.width ?? Math.min(textboxWidths.max, Math.max(size, Math.ceil(Math.max(...lines.map(line => line.length)) * advance) + 8));
+  const rows = data.width ? lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length * advance / Math.max(1, data.width - 8))), 0) : lines.length;
+  return { width, height: Math.round(rows * size * 1.3 + 8) };
+}
+
 export function annotationSize(node) {
   if (node.type === 'sticky') return { width: 200, height: 200 };
+  if (node.type === 'textbox') return textboxBox(node.data);
   if (node.type === 'shape') return { width: node.data.width, height: node.data.height };
   if (node.type === 'arrow') return { width: Math.abs(node.data.to.x - node.data.from.x) + 2 * arrowPad, height: Math.abs(node.data.to.y - node.data.from.y) + 2 * arrowPad };
   if (node.type === 'stamp') return { width: 48, height: 48 };

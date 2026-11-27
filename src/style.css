@@ -436,3 +436,7 @@ button,a,.image-collapse,.image-prompt-from,.image-expand,.image-shade{transitio
 /* Bulk recovery is a persistent action, not the toast's small dismiss icon. */
 .toast.resize-recovery { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .toast.resize-recovery button { width: auto; height: auto; flex-shrink: 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--text); }
+/* History: one button per person who generated here; the chosen one filters the list. */
+.history-people{display:flex;flex-wrap:wrap;gap:4px;margin:0 3px 10px}.history-people button{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:3px 8px;border:1px solid var(--border);border-radius:999px;background:var(--card);color:var(--text);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.history-people button:hover{border-color:color-mix(in srgb,var(--purple) 50%,var(--border))}.history-people button[aria-pressed=true]{border-color:var(--purple);background:var(--soft-purple);color:var(--purple)}
+.history-people small{color:var(--muted);font-size:10px}.history-people i{flex:none;width:8px;height:8px;border-radius:50%;background:var(--muted)}

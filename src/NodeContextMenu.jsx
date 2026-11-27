@@ -12,7 +12,7 @@ const layers = [['front', 'Bring to front', 'layer.front'], ['forward', 'Bring f
 const Key = ({ id }) => { const label = shortcutHint(id); return label ? <kbd>{label}</kbd> : null; };
 const menuNames = { text: 'Prompt options', image: 'image options', model: '3D model options', video: 'Video options', group: 'group options', section: 'section options', sticky: 'sticky options', shape: 'shape options', stamp: 'stamp options', arrow: 'arrow options', drawing: 'drawing options' };
 
-export function NodeContextMenu({ children, id, type, actions, slideshow, masked, resized }) {
+export function NodeContextMenu({ children, id, type, actions, slideshow, masked, resized, widened }) {
   const [position, setPosition] = useState(null);
   const menu = useRef(null);
 
@@ -84,6 +84,7 @@ export function NodeContextMenu({ children, id, type, actions, slideshow, masked
       {type === 'model' && actions.model3d && <button type="button" role="menuitem" onClick={() => choose(actions.retopoModel)}>{t('Retopology')}</button>}
       {type === 'image' && <button type="button" role="menuitem" onClick={() => choose(actions.splitGridImage)}>{t('Split grid')}</button>}
       {type === 'image' && actions.extract && <button type="button" role="menuitem" onClick={() => choose(actions.extractImage)}>{t('Extract')}</button>}
+      {type === 'image' && widened && <button type="button" role="menuitem" onClick={() => choose(actions.resetImageWidth)}>{t('Default card size')}</button>}
       {['model', 'video'].includes(type) && <button type="button" role="menuitem" onClick={() => choose(actions.duplicateNode)}>{t('Duplicate')}</button>}
       {type === 'text' && <><button type="button" role="menuitem" onClick={() => choose(actions.duplicateNode)}>{t('Duplicate')}</button><button type="button" role="menuitem" onClick={() => choose(actions.saveTemplateFromNode)}>{t('Save as custom node')}</button></>}
       {type === 'group' && <button type="button" role="menuitem" onClick={() => choose(actions.renameGroup)}>{t('Rename')}</button>}
