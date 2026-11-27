@@ -541,8 +541,8 @@ export default {
   '{count} person here: {names}': ['{count} людина тут: {names}', '{count} людини тут: {names}', '{count} людей тут: {names}', '{count} людини тут: {names}'],
   'Pages': 'Сторінки',
   'PAGES': 'СТОРІНКИ',
-  'IMAGES': 'ЗОБРАЖЕННЯ',
-  'VIDEO': 'ВІДЕО',
+  'Images or videos': 'Зображення або відео',
+  'Media': 'Медіа',
   'Add page': 'Додати сторінку',
   'Page name': 'Назва сторінки',
 
