@@ -1,4 +1,4 @@
-import { nodeSize, captionHeight, textNodeSize, promptRowHeight } from '../graph.mjs';
+import { nodeSize, captionHeight, textNodeSize, promptRowHeight, isSplit } from '../graph.mjs';
 import { isAnnotation, canAttachStamp, canAttachArrow, arrowPad, arrowPosition, reconcileStampAttachments } from './annotations.mjs';
 import { layerIndex, sameShape } from './layers.mjs';
 import { sectionMinimum, sectionPadding } from './sections.mjs';
@@ -223,7 +223,7 @@ export function estimatedSize(node, inputs = false) {
 export function nodeHandles(node, { width, height }, fromModel = false) {
   if (isAnnotation(node)) return [];
   const border = node.type === 'text' && node.data?.template ? 2 : 1, y = height / 2 - 5, handles = [];
-  // An angle saved from a 3D model takes its connection from that model like a generated image does from its prompt.
+  // An angle saved from a 3D model, or a panel cut by a Split grid node, takes its connection like a generated image does.
   if (node.type === 'text' || node.data?.runId || fromModel) handles.push({ id: null, type: 'target', position: 'left', x: border - 10, y, width: 10, height: 10 });
   handles.push({ id: null, type: 'source', position: 'right', x: width - border, y, width: 10, height: 10 });
   return handles;
@@ -322,7 +322,10 @@ export function canvasView(nodes, edges, groups, cache = createViewCache(), sect
   // re-measures it on screen. Folded cards are always 72px square.
   const known = node => node.data?.collapsed === true ? folded : node.measured || cache.sizes.get(node.id);
   const fed = new Set(edges.map(edge => edge.target)), inputs = node => fed.has(node.id) || !!node.data?.template?.assets?.length;
-  const models = new Set(nodes.filter(node => node.type === 'model').map(node => node.id)), modelViews = new Set(edges.filter(edge => models.has(edge.source)).map(edge => edge.target));
+  // Images fed by a 3D model (saved angles) or by a Split grid node (its panels) take a connection on their left, like
+  // generated images; main.jsx's modelViewIds draws that handle, and these listed handles must agree or the link vanishes
+  // as soon as the card is redrawn (selected, say).
+  const models = new Set(nodes.filter(node => node.type === 'model' || isSplit(node)).map(node => node.id)), modelViews = new Set(edges.filter(edge => models.has(edge.source)).map(edge => edge.target));
   const arrows = [];
   const viewNodes = nodes.map((node, index) => {
     byId.set(node.id, node);

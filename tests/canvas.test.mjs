@@ -559,3 +559,15 @@ test('an image of a slideshow pages through its finished images fullscreen; othe
   assert.equal(slideshowOf([{ ...show, nodeIds: ['a', 'pending'] }], byId, 'a'), null);
   assert.deepEqual(slideshowOf([show], byId, 'pending').images.map(node => node.id), ['c', 'a', 'pending', 'b']);
 });
+
+test('a panel cut by a Split grid node keeps its input handle, so its link still draws once the panel is selected', () => {
+  // Nov 27 2026: selecting a panel redrew it with only an output handle and its link from the Split node vanished.
+  const split = { id: 's', type: 'text', position: { x: 0, y: 0 }, measured: { width: 280, height: 200 }, data: { text: '', task: 'split' } };
+  const panel = { id: 'p1', type: 'image', position: { x: 400, y: 0 }, measured: { width: 310, height: 155 }, data: { asset: 'p1.png' } };
+  const edge = { id: 'sp', source: 's', target: 'p1' }, cache = createViewCache();
+  const inputs = view => view.nodes.find(node => node.id === 'p1').handles.filter(handle => handle.type === 'target').length;
+  assert.equal(inputs(canvasView([split, panel], [edge], [], cache)), 1);
+  assert.equal(inputs(canvasView([split, { ...panel, selected: true }], [edge], [], cache)), 1);
+  // An image nothing feeds still has no input dot.
+  assert.equal(canvasView([split, panel], [], [], createViewCache()).nodes.find(node => node.id === 'p1').handles.filter(handle => handle.type === 'target').length, 0);
+});
