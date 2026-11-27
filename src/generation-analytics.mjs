@@ -1,32 +1,39 @@
 import { resolveVideo } from './video-generation.mjs';
 import { resolveModel3d } from './model3d-generation.mjs';
+import { resolveRetopo, retopoTask } from './retopo-generation.mjs';
 import { codexGenerator, describeModel, gptDescribeModel, describeTask, generationSettings, generatorOf, generators, gptImageModel, isSiteGenerator, model3dTask, nanoModel, promptVariants, runInputList, runInputs, seedvrModel, topazModel, upscalerOf, upscalers, upscaleTask, withGenerator } from '../graph.mjs';
 
 // What usage analytics records about a generation: the service and model that ran it, the kind of run, how many images
 // it asked for and how many went in. Never the prompt, names, files or the room's wording of a failure.
 // fal.ai runs 3D models and the Topaz and SeedVR2 upscales; a Nano Banana upscale stays with Gemini; descriptions use Gemini or GPT.
 export const falGenerator = 'fal';
+const modelTask = task => task === model3dTask || task === retopoTask;
+const tasks = [describeTask, upscaleTask, model3dTask, retopoTask, 'video'];
 const upscaleModels = { [upscalers.topaz]: topazModel, [upscalers.seedvr]: seedvrModel, [upscalers.nanoBanana]: nanoModel };
 const terminal = status => ['completed', 'failed', 'cancelled'].includes(status);
 
 // From a run record, which decides: the room writes its own (provider, model, task, variants above one), and a Codex run
 // is written in the tab that starts it (its model, a describe's task, the variants its strict count asks for).
 export function recordedKind(run) {
-  const task = [describeTask, upscaleTask, model3dTask, 'video'].includes(run.task) ? run.task : 'image';
+  const task = tasks.includes(run.task) ? run.task : 'image';
   const model = typeof run.model === 'string' ? run.model : undefined;
-  const generator = task === model3dTask && model?.startsWith('tripo/') ? 'tripo' : ['video', model3dTask].includes(task) ? falGenerator : task === upscaleTask ? model === nanoModel ? generators.nanoBanana : falGenerator
+  const generator = modelTask(task) && model?.startsWith('tripo/') ? 'tripo' : task === 'video' || modelTask(task) ? falGenerator : task === upscaleTask ? model === nanoModel ? generators.nanoBanana : falGenerator
     : isSiteGenerator(run.provider) ? run.provider : codexGenerator;
-  const count = task === model3dTask ? run.outputCount : task === 'image' ? run.variants : undefined;
+  const count = modelTask(task) ? run.outputCount : task === 'image' ? run.variants : undefined;
   return { generator, model, task, variants: Number.isInteger(count) && count > 1 ? count : 1 };
 }
 // From a prompt the board's site route is starting, read the way the room reads it: any prompt that is not GPT Image runs
 // on Nano Banana there.
 export function siteKind(node, inputs = []) {
-  const task = [describeTask, upscaleTask, model3dTask, 'video'].includes(node?.data?.task) ? node.data.task : 'image';
+  const task = tasks.includes(node?.data?.task) ? node.data.task : 'image';
   if (task === 'video') return { generator: falGenerator, model: resolveVideo(node, inputs).endpoint, task, variants: 1 };
   if (task === model3dTask) {
     const resolved = resolveModel3d(node, inputs);
     return { generator: resolved.provider, model: resolved.endpoint, task, variants: resolved.blocked ? 1 : resolved.calls.length };
+  }
+  if (task === retopoTask) {
+    const resolved = resolveRetopo(node, inputs);
+    return { generator: resolved.provider === 'tripo' ? 'tripo' : falGenerator, model: resolved.endpoint, task, variants: resolved.blocked ? 1 : resolved.calls.length };
   }
   if (task === upscaleTask) { const upscaler = upscalerOf(node); return { generator: upscaler === upscalers.nanoBanana ? generators.nanoBanana : falGenerator, model: upscaleModels[upscaler], task, variants: 1 }; }
   const gpt = generatorOf(node) === generators.gptImage;
@@ -34,7 +41,7 @@ export function siteKind(node, inputs = []) {
 }
 
 // The images a prompt would send, and whether one carries a mask (describe, upscale and 3D send none).
-function sent(graph, nodeId) { try { return runInputs(graph, nodeId).images; } catch { return []; } }
+function sent(graph, nodeId) { try { const { models, images } = runInputs(graph, nodeId); return models || images; } catch { return []; } }
 const images = list => ({ references: list.length, masked: list.some(image => !!image.mask) });
 // A prompt as Generate would run it now, on the site route or in Codex, for a start that never became a run (blocked by
 // the helper or site access, or refused at the start).

@@ -5,7 +5,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { addEdge } from '@xyflow/react';
 import { transformWithEsbuild } from 'vite';
-import { isGptImage, nameImageConnections } from '../graph.mjs';
+import { isGptImage, isRetopo, nameImageConnections } from '../graph.mjs';
 import { lodHandleProps } from '../src/canvas.mjs';
 import { captureHistory } from '../src/history.mjs';
 import { setLanguage, t } from '../src/i18n.mjs';
@@ -42,8 +42,8 @@ test('the canvas connect handler promotes, replaces and clears main in one undo 
   const nodeRef = { current: [prompt(), image('a'), image('b'), { ...prompt(), id: 'context' }] }, edgeRef = { current: [{ id: 'ap', source: 'a', target: 'p' }] };
   const checkpoints = [], notifications = [];
   const checkpoint = () => checkpoints.push(captureHistory({ nodes: nodeRef.current, edges: edgeRef.current, groups: [] }));
-  const connect = new Function('mcpLocked', 'slideSource', 'nodeRef', 'edgeRef', 'notify', 't', 'isGptImage', 'checkpoint', 'addEdge', 'id', 'cloud', 'track', 'effects', 'putNodes', 'nameImageConnections', 'putEdges', 'markDirty', `${handler}; return connect;`)(
-    { current: false }, id => id, nodeRef, edgeRef, message => notifications.push(message), t, isGptImage, checkpoint, addEdge, () => 'bp', false, () => {}, { createEdges() {} },
+  const connect = new Function('mcpLocked', 'slideSource', 'nodeRef', 'edgeRef', 'notify', 't', 'isGptImage', 'isRetopo', 'checkpoint', 'addEdge', 'id', 'cloud', 'track', 'effects', 'putNodes', 'nameImageConnections', 'putEdges', 'markDirty', `${handler}; return connect;`)(
+    { current: false }, id => id, nodeRef, edgeRef, message => notifications.push(message), t, isGptImage, isRetopo, checkpoint, addEdge, () => 'bp', false, () => {}, { createEdges() {} },
     update => { nodeRef.current = update(nodeRef.current); }, nameImageConnections, edges => { edgeRef.current = edges; }, () => {});
   const attach = (source, targetHandle) => connect({ source, target: 'p', targetHandle });
   attach('context', 'main'); assert.equal(checkpoints.length, 0); assert.match(notifications.pop(), /Connect an image/);

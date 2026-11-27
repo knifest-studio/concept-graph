@@ -1,4 +1,5 @@
 export const maxModelBytes = 80 * 1024 * 1024;
+export const modelAssetPattern = /^[\da-f-]{36}\.(glb|fbx)$/;
 const binaryFbx = 'Kaydara FBX Binary  \0';
 export const modelHeaderBytes = binaryFbx.length;
 const startsWith = (bytes, prefix) => prefix.split('').every((char, index) => bytes[index] === char.charCodeAt(0));

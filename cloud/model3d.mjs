@@ -25,6 +25,8 @@ export function model3dRequest(graph, nodeId, { tripoApi = false } = {}) {
 export async function falModel3d({ resolved, ...options }) {
   const result = await falQueue({ ...options, model: resolved.endpoint, name: '3D generator' }), endpoint = safeFalEndpoint(options.endpoint);
   const url = resolved.tripo ? result?.model_urls?.[resolved.applied.meshQuad ? 'fbx' : 'glb']?.url || result?.model_mesh?.url
+    // Meshy's quads survive only in its FBX (a GLB stores triangles); otherwise its GLB.
+    : resolved.modeler === 'meshy' && resolved.applied.meshQuad ? result?.model_urls?.fbx?.url || result?.model_glb?.url
     : (resolved.modeler === 'rodin' ? result?.model_mesh : result?.model_glb)?.url;
   const thumbnail = (resolved.tripo ? result?.rendered_image : result?.thumbnail)?.url;
   if (!falResultUrl(url, endpoint) || (thumbnail !== undefined && !falResultUrl(thumbnail, endpoint))) throw new NanoError('upstream', 'The 3D generator returned an unreadable model or poster. Try again.');

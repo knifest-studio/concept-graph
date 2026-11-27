@@ -1,6 +1,7 @@
 import { LineBasicMaterial, LineSegments, WireframeGeometry } from 'three';
-import { imageName } from '../graph.mjs';
-import { model3dModels, model3dNames, tripoVersions } from './model3d-generation.mjs';
+import { imageName, modelNames } from '../graph.mjs';
+import { model3dModels, tripoVersions } from './model3d-generation.mjs';
+import { retopoEndpoints } from './retopo-generation.mjs';
 import { boardAuthor } from './annotations.mjs';
 import { formatDuration } from './image-info.mjs';
 import { language, plural, t } from './i18n.mjs';
@@ -25,14 +26,25 @@ const meshRows = mesh => [
   mesh.views !== undefined && { key: 'views', label: t('Views'), value: formatCount(mesh.views) },
   mesh.resolution !== undefined && { key: 'resolution', label: t('Resolution'), value: String(mesh.resolution) },
   mesh.tier && { key: 'tier', label: t('Quality'), value: t(tierNames[mesh.tier] || mesh.tier) },
+  mesh.pose && { key: 'pose', label: t('Pose'), value: mesh.pose === 't-pose' ? t('T-pose') : t('A-pose') },
   mesh.seed !== undefined && { key: 'seed', label: t('Seed'), value: String(mesh.seed) },
 ].filter(Boolean);
 
+const topologyNames = { triangle: 'Triangle', quad: 'Quad', ngon: 'N-gons' };
+const retopoRows = settings => [
+  settings.version && { key: 'version', label: t('Tripo version'), value: settings.version },
+  settings.topology && { key: 'topology', label: t('Topology'), value: t(topologyNames[settings.topology]) },
+  settings.faces !== undefined && { key: 'faces', label: t('Target faces'), value: formatCount(settings.faces) },
+  typeof settings.uv === 'boolean' && { key: 'uv', label: t('Unwrap UVs'), value: settings.uv ? t('On') : t('Off') },
+  typeof settings.bake === 'boolean' && { key: 'bake', label: t('Keep textures'), value: settings.bake ? t('On') : t('Off') },
+  settings.resolution && { key: 'resolution', label: t('Resolution'), value: settings.resolution === 'High' ? t('High detail') : t('Basic detail') },
+].filter(Boolean);
+
 export function modelInfo(node, run, { stats, formatDate = value => new Date(value).toLocaleString(language()) } = {}) {
-  const data = node.data, mesh = data.meshSettings || {}, modelId = value => Object.hasOwn(model3dModels, value) ? model3dModels[value] : undefined;
+  const data = node.data, mesh = data.meshSettings || {}, retopo = data.retopoSettings, modelId = value => Object.hasOwn(model3dModels, value) ? model3dModels[value] : undefined;
   const version = Object.hasOwn(tripoVersions, mesh.version) ? tripoVersions[mesh.version] : undefined;
   const model = version ? mesh.views && version.tripoModel ? `tripo/${version.tripoModel}/multiview-to-model` : `${version.path}/${mesh.views ? 'multiview' : 'image'}-to-3d`
-    : modelId(data.modeler) || run?.model || modelId(run?.modeler);
+    : (retopo && retopoEndpoints[retopo.retopo]) || modelId(data.modeler) || run?.model || modelId(run?.modeler);
   const created = data.createdAt || run?.finishedAt || run?.startedAt, author = boardAuthor(data.author) || boardAuthor(run?.by);
   const duration = run?.startedAt && run?.finishedAt ? formatDuration(Date.parse(run.finishedAt) - Date.parse(run.startedAt)) : undefined;
   const oldSource = run?.snapshot?.filter(item => item.type === 'image')[run?.outputIds?.indexOf(node.id)];
@@ -42,12 +54,12 @@ export function modelInfo(node, run, { stats, formatDate = value => new Date(val
   const extension = /\.([^.]+)$/.exec(data.fileName || '')?.[1].toUpperCase();
   return [
     ...(data.uploaded ? [{ key: 'model', label: t('Source'), value: extension && extension !== 'GLB' ? t('Uploaded · converted from {format}', { format: extension }) : t('Uploaded') }, { key: 'fileName', label: t('Original file name'), value: data.fileName || `${data.name}.glb` }]
-      : [{ key: 'model', label: t('Generator'), value: Object.hasOwn(model3dNames, model) ? model3dNames[model] : model || '—' }]),
+      : [{ key: 'model', label: t('Generator'), value: Object.hasOwn(modelNames, model) ? modelNames[model] : model || '—' }]),
     { key: 'created', label: t('Created'), value: created && Number.isFinite(Date.parse(created)) ? formatDate(created) : '—' },
     { key: 'author', label: t('By'), value: author?.name || '—' },
     ...(!data.uploaded ? [{ key: 'duration', label: t('Generation time'), value: duration || '—', note: duration && run?.outputIds?.length > 1 ? t('Whole run') : undefined },
     { key: 'cost', label: t('Cost'), value: Number.isFinite(usd) && usd >= 0 ? `$${usd.toFixed(3).replace(/(\.\d\d)0$/, '$1')}` : '—' },
-    { key: 'source', label: t('Source image'), value: source?.name || '—', nodeId: source?.nodeId }, ...meshRows(mesh)] : []),
+    { key: 'source', label: retopo ? t('Source') : t('Source image'), value: source?.name || '—', nodeId: source?.nodeId }, ...(retopo ? retopoRows(retopo) : meshRows(mesh))] : []),
     { key: 'file', label: t('File'), value: `${data.asset?.endsWith('.fbx') ? 'FBX' : 'GLB'} · ${formatBytes(data.bytes)}` },
     { key: 'triangles', label: t('Triangles'), value: formatCount(stats?.triangles) },
     { key: 'vertices', label: t('Vertices'), value: formatCount(stats?.vertices) },

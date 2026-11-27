@@ -1,33 +1,37 @@
-import React, { useLayoutEffect, useState } from 'react';
+import React from 'react';
 import { Handle, Position } from '@xyflow/react';
 import { useCanvas, useCanvasValue, useDetail } from './canvas-context.jsx';
 import { shallowEqual, nodeStarting } from './canvas-store.mjs';
 import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { lodHandleProps } from './canvas.mjs';
-import { resolveModel3d, model3dCounts, model3dVersions, meshViews, tripoVersions, modelers, rodinFaceOptions } from './model3d-generation.mjs';
+import { resolveModel3d, model3dCounts, model3dVersions, meshViews, meshPoses, tripoVersions, modelers, rodinFaceOptions } from './model3d-generation.mjs';
 import { formatDuration, runElapsed } from '../timing.mjs';
 import { language, plural, t } from './i18n.mjs';
+import { FacesField } from './FacesField.jsx';
 import './model3d-node.css';
 
 const noImages = [];
 const busy = run => ['running', 'queued'].includes(run?.status);
 const money = value => value.toFixed(2);
-export const modelerLabels = Object.freeze({ tripo: 'Tripo HD', tripoSmart: 'Smart Mesh', hunyuan: 'Hunyuan', trellis: 'TRELLIS', rodin: 'Rodin' });
-const modelerOrder = [modelers.tripo, modelers.tripoSmart, modelers.hunyuan, modelers.trellis, modelers.rodin];
+export const modelerLabels = Object.freeze({ tripo: 'Tripo HD', tripoSmart: 'Smart Mesh', meshy: 'Meshy 7.1', meshySmart: 'Meshy T2.5', hunyuan: 'Hunyuan', trellis: 'TRELLIS', rodin: 'Rodin' });
+const modelerOrder = [modelers.tripo, modelers.tripoSmart, modelers.meshy, modelers.meshySmart, modelers.hunyuan, modelers.trellis, modelers.rodin];
 // Analytics keep the names the chips had before Smart Mesh, so earlier clicks still group with new ones.
-export const modelerAnalytics = Object.freeze({ tripo: 'Tripo', tripoSmart: 'Tripo Smart Mesh', hunyuan: 'Hunyuan 3D', trellis: 'TRELLIS 2', rodin: 'Rodin' });
+export const modelerAnalytics = Object.freeze({ tripo: 'Tripo', tripoSmart: 'Tripo Smart Mesh', meshy: 'Meshy 7.1', meshySmart: 'Meshy T2.5', hunyuan: 'Hunyuan 3D', trellis: 'TRELLIS 2', rodin: 'Rodin' });
 // Chip tooltips: what each generator suits. Tripo/Hunyuan/Rodin/TRELLIS notes from 2026 comparisons read 2026-11-14
 // (https://www.vitalify.asia/en/blog/ai-image-to-3d-generators-comparison, https://fuser.studio/articles/best-ai-3d-model-generators);
 // Smart Mesh from Tripo's model table (https://developers.tripo3d.ai/en/docs/models-and-versions, read 2026-11-27).
 const modelerTips = {
   tripo: 'Tripo H3.1: high-detail models with the most faithful faces, hair and skin. Several views of one object can make one model.',
   tripoSmart: 'Tripo Smart Mesh: clean, low-poly topology ready for games. P2 makes quads; P1 is the cheaper low-poly model.',
+  meshy: 'Meshy 7.1: detailed models, quads or triangles up to 300,000 faces, A- or T-pose, several views.',
+  meshySmart: 'Meshy T2.5: cheap low-poly with Smart Topology and parts split, triangles up to 30,000.',
   hunyuan: 'All-rounder for characters and objects: clean geometry and detailed textures. Faces can look a little stiff.',
   trellis: 'A quick base mesh from a concept image, to refine later. Weak on faces, hair and thin parts; may leave holes.',
   rodin: 'Hard-surface props, weapons, vehicles and stylised characters with PBR materials. Not for photoreal people.',
 };
 const textureLabels = { none: 'No texture', standard: 'Standard', detailed: 'HD', extreme: '8K' };
 const viewLabels = { front: 'Front', left: 'Left side', back: 'Back', right: 'Right side' };
+const poseLabels = { 'as-is': 'As drawn', 'a-pose': 'A-pose', 't-pose': 'T-pose' };
 const tierLabels = { 'extreme-low': 'Lowest detail', low: 'Low detail', medium: 'Medium detail', high: 'High detail', 'extreme-high': 'Highest detail' };
 const count = value => Number(value).toLocaleString(language());
 
@@ -52,29 +56,14 @@ function Segments({ label, value, options, disabled, onChange, hint }) {
   </div>{hint && <small>{hint}</small>}</div>;
 }
 
-// The slider is logarithmic (1,000 to 2,000,000 faces would leave the low end a few pixels wide) and lands on two
-// significant digits. Dragging and typing only change a draft; the value is stored when the drag ends, on Enter or on
-// leaving the field, so a half-typed number or every slider step isn't saved to the board.
-const sliderSteps = 1000;
-const roundFaces = value => { const unit = 10 ** Math.max(0, Math.floor(Math.log10(value)) - 1); return Math.round(value / unit) * unit; };
+// Rodin takes only fixed counts, so it gets a list; the others a slider (src/FacesField.jsx).
 function Polycount({ resolved, disabled, set, name }) {
-  const { requested, applied, spec } = resolved, [low, high] = (applied.meshQuad && spec.quadFaces) || spec.faces || [1, 1], auto = requested.meshFaces === undefined;
-  const [draft, setDraft] = useState(auto ? '' : String(requested.meshFaces));
-  useLayoutEffect(() => { setDraft(auto ? '' : String(requested.meshFaces)); }, [requested.meshFaces]);
-  const save = value => { if (Number.isSafeInteger(value) && value >= 1 && value <= 5000000 && value !== requested.meshFaces) set({ meshFaces: value }); else setDraft(auto ? '' : String(requested.meshFaces)); };
-  const shown = Math.min(high, Math.max(low, Number(draft) || low)), position = Math.round(sliderSteps * Math.log(shown / low) / Math.log(high / low));
-  const fromSlider = step => Math.min(high, Math.max(low, roundFaces(low * (high / low) ** (step / sliderSteps))));
-  const start = Math.min(high, Math.max(low, applied.meshQuad ? 10000 : high >= 1000000 ? 100000 : 5000)), label = spec.facesLabel === 'Vertices' ? t('Vertices') : t('Polycount');
-  // Rodin takes only fixed counts, so it gets a list instead of a slider.
+  const { requested, applied, spec } = resolved, [low, high] = (applied.meshQuad && spec.quadFaces) || spec.faces || [1, 1];
+  const label = spec.facesLabel === 'Vertices' ? t('Vertices') : t('Polycount');
   if (spec.faceOptions) return <label className="mesh-field mesh-faces"><span>{label}</span><select value={applied.meshFaces === 'auto' ? 'auto' : String(applied.meshFaces)} disabled={disabled}
     onChange={event => set({ meshFaces: event.target.value === 'auto' ? undefined : Number(event.target.value) })}><option value="auto">{t('Auto')}</option>{rodinFaceOptions(applied).map(value => <option key={value} value={value}>{count(value)}</option>)}</select></label>;
-  return <div className="mesh-field mesh-faces"><div className="mesh-faces-head"><span>{label}</span>
-    <label className="mesh-check" data-tooltip={t('{model} picks the polycount itself', { model: name })}><input type="checkbox" checked={auto} disabled={disabled} onChange={event => set({ meshFaces: event.target.checked ? undefined : start })}/>{t('Auto')}</label></div>
-    {!auto && <div className="mesh-faces-row"><div className="mesh-slider"><div className="mesh-slider-ends"><span>{count(low)}</span><span>{count(high)}</span></div>
-      <input type="range" min="0" max={sliderSteps} step="1" aria-label={label} value={position} disabled={disabled}
-        onChange={event => setDraft(String(fromSlider(Number(event.target.value))))} onPointerUp={() => save(Number(draft))} onKeyDown={event => event.stopPropagation()} onKeyUp={() => save(Number(draft))} onBlur={() => save(Number(draft))}/></div>
-      <input type="number" inputMode="numeric" min={low} max={high} step="100" aria-label={label} value={draft} disabled={disabled} onChange={event => setDraft(event.target.value)} onBlur={() => save(Number(draft))} onKeyDown={event => { event.stopPropagation(); if (event.key === 'Enter') event.currentTarget.blur(); }}/>
-    </div>}</div>;
+  return <FacesField value={requested.meshFaces} range={[low, high]} start={applied.meshQuad ? 10000 : high >= 1000000 ? 100000 : 5000} label={label} autoTip={t('{model} picks the polycount itself', { model: name })}
+    disabled={disabled} onChange={value => set({ meshFaces: value })}/>;
 }
 
 // The card grows to fit its settings (no inner scroll). Its settings can be hidden down to the chosen model, apart from
@@ -109,21 +98,27 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
     {versions.length > 0 && <Segments label={t('Model')} value={applied.meshVersion} disabled={disabled} onChange={value => set({ meshVersion: value })} options={versions.map(key => [key, tripoVersions[key].name])}/>}
     <section className="mesh-inputs" aria-label={t('Inputs')}>
       <Segments label={t('Images')} value={views ? 'views' : 'separate'} disabled={disabled} onChange={value => set({ meshInputs: value === 'views' ? 'views' : undefined })}
-        options={[['separate', t('Each image'), t('Every image becomes its own model.')], ...viewsOk || views ? [['views', t('Multiview'), viewsOk ? t('2–4 images of the same object from different sides make one model.') : t('Tripo HD, Hunyuan and Rodin can combine views.')]] : []]}/>
+        options={[['separate', t('Each image'), t('Every image becomes its own model.')], ...viewsOk || views ? [['views', t('Multiview'), viewsOk ? t('2–4 images of the same object from different sides make one model.') : t('Tripo HD, Meshy 7.1, Hunyuan and Rodin can combine views.')]] : []]}/>
       {state.images.length ? state.images.map(image => {
         const input = resolved.inputs.find(item => item.nodeId === image.nodeId) || image, reasons = resolved.issues.filter(issue => issue.nodeIds.includes(image.nodeId)).map(issue => t(issue.reason));
         return <div key={image.nodeId} className={`mesh-input${views ? ' with-view' : ''}${reasons.length ? ' unsupported' : ''}`}>
           {image.asset ? <img src={assetUrl(image.asset)} alt="" loading="lazy" draggable="false"/> : <span className="mesh-input-empty"/>}<span className="mesh-input-number">#{image.number}</span>
           {views && roles ? <select aria-label={t('View of image #{number}', { number: image.number })} value={input.view} disabled={disabled} onChange={event => canvas.setMeshView(id, image.nodeId, event.target.value)}>{meshViews.map(view => <option key={view} value={view}>{t(viewLabels[view])}</option>)}</select>
+            : views && spec.views === 'front' ? <select aria-label={t('View of image #{number}', { number: image.number })} value={input.view} disabled={disabled}
+              onChange={event => { const front = event.target.value === 'front' ? image.nodeId : state.images.find(other => other.nodeId !== image.nodeId)?.nodeId; if (front) set({ meshViews: { [front]: 'front' } }); }}>
+              <option value="front">{t('Front')}</option><option value="other">{t('Another side')}</option></select>
             : <span className="mesh-input-name">{image.label}</span>}
           <button type="button" className="mesh-input-remove" disabled={disabled} aria-label={t('Disconnect image #{number}', { number: image.number })} data-tooltip={t('Disconnect image #{number}', { number: image.number })} onClick={() => canvas.disconnectModel3d(id, image.nodeId)}><Icon name="close" size={12}/></button>
           {reasons.length > 0 && <small>{[...new Set(reasons)].join(' ')}</small>}</div>;
       }) : <p className="mesh-empty">{t('Connect 1–4 images.')}</p>}
+      {/* Meshy and Rodin take several pictures of one object without saying which side each is. */}
+      {views && spec.views === 'images' && state.images.length > 1 && <small className="mesh-note">{t('{model} works out which side each image shows.', { model: modelerLabels[modeler] })}</small>}
     </section>
     <div className="mesh-settings">
       {spec.textures && <label className="mesh-field"><span>{t('Texture')}</span><select value={applied.meshTexture} disabled={disabled} onChange={event => set({ meshTexture: event.target.value })}>{spec.textures.map(key => <option key={key} value={key}>{t(textureLabels[key])}</option>)}</select></label>}
       {spec.pbr && applied.meshTexture !== 'none' && <label className="mesh-check mesh-pbr"><input type="checkbox" checked={applied.meshPbr} disabled={disabled} onChange={event => set({ meshPbr: event.target.checked })}/>{t('PBR materials')}</label>}
       {spec.tiers && <label className="mesh-field mesh-tier"><span>{t('Quality')}</span><select value={applied.meshTier} disabled={disabled} onChange={event => set({ meshTier: event.target.value === 'high' ? undefined : event.target.value })}>{spec.tiers.map(key => <option key={key} value={key}>{t(tierLabels[key])}</option>)}</select></label>}
+      {spec.poses && <Segments label={t('Pose')} value={applied.meshPose} disabled={disabled} onChange={value => set({ meshPose: value === 'as-is' ? undefined : value })} options={meshPoses.map(key => [key, t(poseLabels[key])])}/>}
       {spec.resolutions && <Segments label={t('Resolution')} value={applied.meshResolution} disabled={disabled} onChange={value => set({ meshResolution: value === 1024 ? undefined : value })} options={spec.resolutions.map(value => [value, String(value)])}/>}
       {spec.geometry && <Segments label={t('Geometry')} value={applied.meshGeometry} disabled={disabled} onChange={value => set({ meshGeometry: value })} options={[['standard', t('Standard')], ['detailed', t('Detailed'), t('Finer geometry, +$0.20 a model')]]}/>}
       <Segments label={t('Topology')} value={applied.meshQuad ? 'quad' : 'triangle'} disabled={disabled} onChange={value => set({ meshQuad: value === 'quad' })}

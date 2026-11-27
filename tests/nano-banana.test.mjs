@@ -1157,7 +1157,7 @@ runtimeTest('a PNG answer is cut back here, images other than PNGs are padded th
 runtimeTest('3D runs use each fal model and its exact budget, place GLBs/posters sequentially and refund unstarted work', async t => {
   const { cubeGlb } = await import('./fixtures/cube-glb.mjs'), { model3dModels } = await import('../graph.mjs');
   const { boardRoom, board, directory, files, settle } = cloudSetup(t, { SITE_OWNER_EMAIL: 'lead@studio.example', FAL_KEY: 'fal-test-key' }); await boardRoom.setName(board.id);
-  const model3dPrices = { hunyuan: .375, trellis: .30, rodin: .40, tripo: .30, tripoSmart: 1.10 }; let pendingModel = null, activeDownloads = 0, maxDownloads = 0, calls = [];
+  const model3dPrices = { hunyuan: .375, trellis: .30, rodin: .40, tripo: .30, tripoSmart: 1.10, meshy: 1.20, meshySmart: .60 }; let pendingModel = null, activeDownloads = 0, maxDownloads = 0, calls = [];
   t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
     if (init.method === 'POST') {
       const modeler = Object.keys(model3dModels).find(key => String(url).endsWith(model3dModels[key])); assert.ok(modeler);
@@ -1192,7 +1192,7 @@ runtimeTest('3D runs use each fal model and its exact budget, place GLBs/posters
     assert.ok(graph.edges.some(e => e.source === id && e.target === model.id)); spent += model3dPrices[modeler];
     assert.ok(Math.abs(directory.nanoUsage(requester.email).teamSpentUsd - spent) < 1e-9);
   }
-  assert.equal(maxDownloads, 1); assert.equal(calls.length, 5); assert.equal(directory.nanoUsage(requester.email).usedToday, 5);
+  assert.equal(maxDownloads, 1); assert.equal(calls.length, Object.keys(model3dPrices).length); assert.equal(directory.nanoUsage(requester.email).usedToday, calls.length);
   delete boardRoom.env.FAL_KEY;
   assert.equal((await boardRoom.startNano({ nodeId: '3d-hunyuan', requester })).status, 503);
 });

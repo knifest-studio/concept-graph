@@ -14,7 +14,7 @@ import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
 import { failureKind, promptAnalytics, recordedKind, runAnalytics, runTracker, siteKind } from '../src/generation-analytics.mjs';
 import { details } from '../src/analytics-core.mjs';
 import { errorMessage } from '../src/analytics-privacy.mjs';
-import { describeModel, generationSettings, generators, gptImageModel, isDescribe, model3dModels, model3dTask, nanoModel, seedvrModel, topazModel } from '../graph.mjs';
+import { describeModel, generationSettings, generators, gptImageModel, isDescribe, model3dModels, model3dTask, retopoTask, nanoModel, seedvrModel, topazModel } from '../graph.mjs';
 import { generatorKind, startingGenerator, usesSiteGenerator } from '../src/generator.mjs';
 import { t } from '../src/i18n.mjs';
 
@@ -241,7 +241,7 @@ function editorRun(graph, { site = { selectable: true, ready: true, note: '' }, 
   const env = {
     withGenerator, generatorOf, generationKey, codexGenerator: runCodex, upscaleTask: runUpscale, busy: run => ['queued', 'running'].includes(run?.status), alive: ref(true), pairing: false, mcpLocked: ref(false), readOnlyRef: ref(false), generationIntent: (graph, boardId, nodeId) => ({ nodeId }), currentGraph: () => graph, boardId: 'board',
     notify: message => toasts.push(['error', message]), inform: (message, notice) => toasts.push(['news', message, notice]), starting: null, generationStarting: ref(new Set()), revealHold: ref(new Map()), revealPause: 1500, visibleBoard: () => undefined, resizingReferences: ref(false), setResizeRecovery() {}, nodeRef: ref(graph.nodes),
-    cloud: true, usesSiteGenerator, generatorKind, startingGenerator, rememberGenerator() {}, model3dTask, generators, isDescribe, model3dRef: ref(site), gptRef: ref(site), nanoRef: ref(site), readinessRef: ref({ key: readiness }), pendingIntent: ref(null),
+    cloud: true, usesSiteGenerator, generatorKind, startingGenerator, rememberGenerator() {}, model3dTask, retopoTask, generators, isDescribe, model3dRef: ref(site), gptRef: ref(site), nanoRef: ref(site), readinessRef: ref({ key: readiness }), pendingIntent: ref(null),
     setGenerator: (id, generator, undo) => { defaults.push([id, generator, undo]); graph.nodes.find(node => node.id === id).data.generator = generator || undefined; }, fixReadiness: () => opened.push('pairing'), effects: { start() {}, failedStart() {} }, userGeneration: ref(new Map()), viewerMoved: ref(false), setStarting(update) { launching = update(launching); }, saveNow: async () => {},
     cloudSession: { refreshNano() {}, unpair() {}, jobs: { startNano: begin, start: begin } }, helperNeeded: true, setHelperOffline() {}, openHelper() {}, mergeRemote() {}, focusNode() {}, intentUnchanged: () => true, t,
     track: (name, fields, kind = 'app') => events.push([name, details(fields), kind]), promptAnalytics

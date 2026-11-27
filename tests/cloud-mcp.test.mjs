@@ -640,6 +640,131 @@ runtimeTest('UI and MCP enforce separate 3D access and whoami reports it indepen
   assert.equal((await lead.tool('whoami')).model3d.allowed, false); assert.equal((await start()).status, 403);
 });
 
+runtimeTest('MCP adds, updates and runs Retopology with both providers on the shared 3D allowance', async t => {
+  const owner = 'owner@studio.example', email = 'lead@studio.example';
+  const { directory, env, rooms, request, settle } = setup(t, { SITE_OWNER_EMAIL: owner, TRIPO_API_KEY: 'test-tripo', FAL_KEY: 'test-fal', NANO_BANANA_MONTHLY_USD: '1.20' });
+  const lead = await connect(request, email), { board } = await lead.tool('create_board', { name: 'Dense meshes' }), boardId = board.id;
+  const call = (tool, args = {}) => lead.tool(tool, { boardId, ...args });
+  const { cubeGlb } = await import('./fixtures/cube-glb.mjs');
+  const glb = cubeGlb(), fbx = await readFile(new URL('./fixtures/quad-cube.fbx', import.meta.url)), originalPoster = png(321, 123), renderedPoster = png(200, 200);
+  const { asset: poster } = await lead.tool('upload_image', { data: Buffer.from(originalPoster).toString('base64') });
+  const { asset: glbAsset } = await call('upload_model', { data: Buffer.from(glb).toString('base64') });
+  const first = await call('add_model_node', { asset: glbAsset, name: 'Dense GLB', poster });
+  const room = rooms.get(boardId), before = readCloudGraph(room.document);
+  const fbxAsset = '22222222-2222-2222-2222-222222222222.fbx', second = 'source-fbx';
+  await env.FILES.put('assets/' + fbxAsset, fbx);
+  applyLocalGraph(room.document, { ...before, nodes: [...before.nodes, { id: second, type: 'model', position: { x: 0, y: 300 }, data: { asset: fbxAsset, name: 'Dense FBX', poster } }] }, before, 'test');
+  const { nodeId, generation } = await call('add_retopo_node', { modelIds: [first.nodeId], provider: 'rodin', settings: { faces: 18000, resolution: 'High' } });
+  assert.ok(nodeId);
+  assert.equal(generation.applied.retopoFaces, 10000);
+  assert.equal(generation.callUsd, .20);
+  assert.ok((await call('connect_nodes', { source: second, target: nodeId })).edgeId);
+  const image = await call('add_image_node', { asset: poster });
+  assert.match((await call('add_retopo_node', { modelIds: [image.nodeId] })).error, /must be 3D models/);
+  assert.match((await call('connect_nodes', { source: image.nodeId, target: nodeId })).error, /must be 3D models/);
+  assert.match((await call('start_run', { nodeId })).error, /3D generation isn’t available/);
+  directory.changeTeamAccess(owner, { model3d: { email, allowed: true } });
+  assert.equal((await lead.tool('whoami')).model3d.tripo, true);
+  const update = await call('update_node', { nodeId, provider: 'tripo', settingsHidden: true, retopoSettings: { topology: 'triangle', version: 'v3.0', faces: null } });
+  assert.equal(update.generation.usd, .70);
+  assert.deepEqual(update.generation.calls.map(([model]) => model.nodeId), [first.nodeId, second]);
+  const shown = (await call('get_board')).nodes.find(node => node.id === nodeId);
+  assert.equal(shown.data.task, 'retopo');
+  assert.equal(shown.data.retopoTopology, 'triangle');
+  assert.equal(shown.data.retopoVersion, undefined);
+  assert.equal(shown.data.retopoFaces, undefined);
+  assert.equal(shown.data.settingsHidden, true);
+  const requests = [], inputAssets = [];
+  let tripoOutOfCredits = false;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (init.method === 'POST') {
+      const tripo = url === 'https://openapi.tripo3d.ai/v3/mesh/decimate';
+      if (!tripo) assert.equal(url, 'https://queue.fal.run/hyper3d/lowpoly/mesh-to-3d');
+      assert.equal(init.headers.Authorization, tripo ? 'Bearer test-tripo' : 'Key test-fal');
+      const input = JSON.parse(init.body), { input: tripoUrl, model_url: falUrl, ...body } = input;
+      const link = new URL(tripoUrl || falUrl), asset = link.pathname.split('/').at(-1);
+      assert.equal(link.origin, site);
+      assert.equal(link.pathname, '/api/model-inputs/' + asset);
+      const served = await request(link.pathname + link.search);
+      assert.equal(served.status, 200);
+      assert.deepEqual(Buffer.from(await served.arrayBuffer()), Buffer.from(asset === glbAsset ? glb : fbx));
+      inputAssets.push(asset);
+      const number = requests.push(tripo ? 'tripo' : 'fal');
+      if (tripo) {
+        assert.deepEqual(body, { model: 'v3.0', quad: false, smart_uv: true, bake: true });
+        if (tripoOutOfCredits) return Response.json({ code: 2010, message: 'Out of credits.' }, { status: 402 });
+        return Response.json({ code: 0, data: { task_id: 'task-' + number } });
+      }
+      assert.deepEqual(body, { face_count: 4000, mesh_mode: 'Quad', resolution: 'High', transfer_texture: true, geometry_file_format: 'fbx' });
+      const job = `https://queue.fal.run/requests/${number}`;
+      return Response.json({ status_url: job + '/status', response_url: job });
+    }
+    if (url.startsWith('https://openapi.tripo3d.ai/v3/tasks/')) return Response.json({ code: 0, data: { status: 'success', credits_consumed: 37, output: { model_url: 'https://cdn.tripo3d.ai/cube.glb', rendered_image_url: 'https://cdn.tripo3d.ai/render.png' } } });
+    if (url.endsWith('/status/stream')) return new Response('data: {"status":"COMPLETED"}\n\n');
+    if (url.startsWith('https://queue.fal.run/requests/')) return Response.json({ model_mesh: { url: 'https://media.example/quad.fbx' }, textures: [{ url: 'https://media.example/sidecar.png' }], model_meshes: [{ url: 'https://media.example/other.glb' }] });
+    assert.ok(['https://cdn.tripo3d.ai/cube.glb', 'https://cdn.tripo3d.ai/render.png', 'https://media.example/quad.fbx'].includes(url), url);
+    return new Response(url.endsWith('fbx') ? fbx : url.endsWith('.png') ? renderedPoster : glb);
+  });
+  const started = await call('start_run', { nodeId });
+  assert.ok(started.runId, started.error);
+  assert.equal(started.generator, 'tripo');
+  await settle();
+  const switchResult = await call('update_node', { nodeId, provider: 'rodin', settingsHidden: false, retopoSettings: { topology: 'quad' } });
+  assert.equal(switchResult.generation.usd, .40);
+  const browserStart = await request(`/api/boards/${boardId}/nano`, { method: 'POST', headers: { Cookie: lead.session }, body: JSON.stringify({ nodeId }) });
+  assert.equal(browserStart.status, 202, await browserStart.clone().text());
+  const { run: { id: rodinId } } = await browserStart.json();
+  await settle();
+  const current = readCloudGraph(room.document);
+  for (const [id, provider, extension, usd] of [[started.runId, 'tripo', 'glb', .37], [rodinId, 'rodin', 'fbx', .20]]) {
+    const run = current.runs.find(run => run.id === id);
+    assert.equal(run.status, 'completed', run.error);
+    assert.equal(run.retopoProvider, provider);
+    assert.equal(run.task, 'retopo');
+    assert.deepEqual(run.inputs.map(input => input.kind), ['model', 'model']);
+    assert.deepEqual(run.inputs.map(input => input.asset), [glbAsset, fbxAsset]);
+    const outputs = run.outputIds.map(id => current.nodes.find(node => node.id === id));
+    assert.equal(outputs.length, 2);
+    assert.deepEqual(new Set(outputs.map(node => node.data.source.nodeId)), new Set([first.nodeId, second]));
+    for (const output of outputs) {
+      assert.equal(output.type, 'model');
+      assert.ok(output.data.asset.endsWith('.' + extension));
+      assert.equal(output.data.retopoSettings.retopo, provider);
+      assert.equal(output.data.usd, usd);
+      assert.ok(output.position.x > shown.position.x);
+      assert.ok(current.edges.some(edge => edge.source === nodeId && edge.target === output.id));
+      const image = await call('get_image', { nodeId: output.id });
+      assert.equal(image[1].data, Buffer.from(provider === 'tripo' ? renderedPoster : originalPoster).toString('base64'));
+      const link = new URL((await call('get_file_links', { assets: [output.data.asset] })).files[0].url);
+      assert.deepEqual(Buffer.from(await (await request(link.pathname + link.search)).arrayBuffer()), Buffer.from(provider === 'tripo' ? glb : fbx));
+    }
+  }
+  assert.deepEqual(requests, ['tripo', 'tripo', 'fal', 'fal']);
+  assert.equal(inputAssets.filter(asset => asset === glbAsset).length, 2);
+  assert.equal(inputAssets.filter(asset => asset === fbxAsset).length, 2);
+  assert.deepEqual(directory.spending(owner).daily.map(({ provider, outputs, usd, kind }) => ({ provider, outputs, usd, kind })),
+    [{ provider: 'fal', outputs: 2, usd: .40, kind: 'model3d' }, { provider: 'tripo', outputs: 2, usd: .74, kind: 'model3d' }]);
+  assert.match((await call('start_run', { nodeId })).error, /budget/);
+  assert.equal(requests.length, 4);
+  env.NANO_BANANA_MONTHLY_USD = '10';
+  tripoOutOfCredits = true;
+  await call('update_node', { nodeId, provider: 'tripo', retopoSettings: { topology: 'triangle' } });
+  assert.ok((await call('start_run', { nodeId })).runId);
+  await settle();
+  const status = await lead.tool('whoami');
+  assert.match(status.model3d.tripoPaused.reason, /out of credits/);
+  assert.equal(status.model3d.falPaused, undefined);
+  const browserStatus = await (await request('/api/nano', { headers: { Cookie: lead.session } })).json();
+  assert.equal(browserStatus.model3d.tripo, true);
+  assert.deepEqual(browserStatus.model3d.tripoPaused, status.model3d.tripoPaused);
+  assert.match((await call('start_run', { nodeId })).error, /out of credits/);
+  assert.equal(requests.length, 6);
+  const outsider = await connect(request, 'outsider@example.com');
+  const output = current.nodes.find(node => node.data.runId === rodinId);
+  assert.match((await outsider.tool('get_file_links', { boardId, assets: [output.data.asset] })).error, /access/);
+  assert.match((await outsider.tool('get_image', { boardId, nodeId: output.id })).error, /access/);
+});
+
 // A minimal MP4: ftyp, mdat and a moov with one video track, the moov first or last as encoders write it.
 function mp4({ width = 320, height = 180, seconds = 2.5, moovFirst = false, turned = false } = {}) {
   const box = (type, ...parts) => { const body = Buffer.concat(parts), head = Buffer.alloc(8); head.writeUInt32BE(8 + body.length); head.write(type, 4, 'latin1'); return Buffer.concat([head, body]); };

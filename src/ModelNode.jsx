@@ -201,7 +201,7 @@ export function ModelNode({ id, data, assetUrl, Icon }) {
   const readOnly = useCanvasValue(state => state.readOnly);
   if (detail !== 'full' || data.collapsed) return <NodeContextMenu id={id} type="model" actions={canvas}><ModelPoster id={id} data={data} assetUrl={assetUrl} canvas={canvas} Icon={Icon} expandable={detail === 'full'}/></NodeContextMenu>;
   return <NodeFeedback id={id}><NodeContextMenu id={id} type="model" actions={canvas}><article className="node-card model-node">
-    <Handle type="target" position={Position.Left} isConnectable={false}/><Handle type="source" position={Position.Right} isConnectable={false}/><header className="node-drag"><Icon name="cube" size={16}/><span className="model-name">{data.name}</span></header>
+    <Handle type="target" position={Position.Left} isConnectable={false}/><Handle type="source" position={Position.Right} aria-label={t('Connect to a Retopology node')}/><header className="node-drag"><Icon name="cube" size={16}/><span className="model-name">{data.name}</span></header>
     <ModelContent node={{ id, data }} assetUrl={assetUrl} viewer={viewer} readOnly={readOnly} save={blob => canvas.saveModelView(id, blob)} open={() => canvas.openModel(id, viewer.current?.getCameraOrbit?.().toString())} Icon={Icon} setView={canvas.turnModel}/>
   </article></NodeContextMenu></NodeFeedback>;
 }

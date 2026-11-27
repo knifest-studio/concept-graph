@@ -9,6 +9,16 @@ import { cubeGlb } from '../tests/fixtures/cube-glb.mjs';
 import { picture, send } from './fake-image.mjs';
 import { imageFormat, model3dModels, topazModel, seedvrModel } from '../graph.mjs';
 import { meshViews, model3dCallUsd, model3dNames } from '../src/model3d-generation.mjs';
+import { retopoCallUsd, retopoEndpoints, retopoVersions } from '../src/retopo-generation.mjs';
+
+function loggedModelUrl(value) {
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || !/\.(glb|fbx)$/.test(url.pathname)) return null;
+    if (url.searchParams.has('token')) url.searchParams.set('token', 'redacted');
+    return url.toString();
+  } catch { return null; }
+}
 
 async function readInput(request) {
   const parts = [];
@@ -24,7 +34,7 @@ async function readInput(request) {
 export function fakeFalHandler({ delay = 2000 } = {}) {
   const videos = new Set(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => `${model.path}/${mode}-to-video`)));
   videos.add('minimax/h3-max/reference-to-video'); videos.delete('minimax/h3/reference-to-video');
-  const jobs = new Map(), tripoJobs = new Map(), tokens = new Set(), endpoints = new Set([...videos, topazModel, seedvrModel, ...Object.keys(model3dNames).filter(model => !model.startsWith('tripo/'))]);
+  const jobs = new Map(), tripoJobs = new Map(), tokens = new Set(), endpoints = new Set([...videos, topazModel, seedvrModel, retopoEndpoints.rodin, ...Object.keys(model3dNames).filter(model => !model.startsWith('tripo/'))]);
   return async (request, response) => {
     const origin = `http://${request.headers.host}`, path = new URL(request.url, origin).pathname;
     if (request.method === 'GET' && path === '/video.mp4') {
@@ -50,6 +60,17 @@ export function fakeFalHandler({ delay = 2000 } = {}) {
           return ok({ file_token });
         } catch { return error(400, 1004, 'Expected a multipart file.'); }
       }
+      if (request.method === 'POST' && path === '/v3/mesh/decimate') {
+        let input;
+        try { input = JSON.parse(await readInput(request)); } catch {}
+        const url = loggedModelUrl(input?.input);
+        if (!url || !retopoVersions.includes(input.model)) return error(400, 1004, 'Expected a GLB or FBX URL and retopology version.');
+        const task_id = randomUUID(), quad = input.quad === true;
+        const credits = Math.round(retopoCallUsd('tripo', { retopoVersion: input.model, retopoTopology: quad ? 'quad' : 'triangle' }) * 100);
+        tripoJobs.set(task_id, { at: Date.now(), quad, credits });
+        console.log(`${new Date().toISOString()} queued Tripo Retopology ${task_id} ${JSON.stringify({ ...input, input: url })}`);
+        return ok({ task_id });
+      }
       if (request.method === 'POST' && path === '/v3/generation/multiview-to-model') {
         let input;
         try { input = JSON.parse(await readInput(request)); } catch {}
@@ -73,11 +94,13 @@ export function fakeFalHandler({ delay = 2000 } = {}) {
       let input;
       try { const bytes = await readInput(request); if (!bytes) return send(response, 413, { detail: 'Input too large.' }); input = JSON.parse(bytes); }
       catch { return send(response, 400, { detail: 'Body is not JSON.' }); }
-      const model = path.slice(1), image = input.input_image_url || input.image_url || input.image_urls?.[0];
-      if (!videos.has(model) && (typeof image !== 'string' || !image.startsWith('data:image/'))) return send(response, 422, { detail: 'Expected an image data URI.' });
+      const model = path.slice(1), image = input?.input_image_url || input?.image_url || input?.image_urls?.[0], retopo = model === retopoEndpoints.rodin;
+      const modelUrl = retopo && loggedModelUrl(input?.model_url);
+      if (retopo && !modelUrl) return send(response, 422, { detail: 'Expected a GLB or FBX URL.' });
+      if (!retopo && !videos.has(model) && (typeof image !== 'string' || !image.startsWith('data:image/'))) return send(response, 422, { detail: 'Expected an image data URI.' });
       const id = randomUUID(), url = `${origin}/requests/${id}`;
-      jobs.set(id, { model, quad: input.quad === true, at: Date.now(), cancelled: false });
-      console.log(`${new Date().toISOString()} queued ${model} ${id} ${JSON.stringify(input)}`);
+      jobs.set(id, { model, quad: retopo ? input.geometry_file_format === 'fbx' : input?.quad === true, at: Date.now(), cancelled: false });
+      console.log(`${new Date().toISOString()} queued ${model} ${id} ${JSON.stringify(retopo ? { ...input, model_url: modelUrl } : input)}`);
       return send(response, 200, { request_id: id, status_url: `${url}/status`, response_url: url, cancel_url: `${url}/cancel` });
     }
     const match = path.match(/^\/requests\/([\da-f-]+)(?:\/(status\/stream|status|cancel))?$/), job = match && jobs.get(match[1]);
@@ -103,6 +126,7 @@ export function fakeFalHandler({ delay = 2000 } = {}) {
     if ([topazModel, seedvrModel].includes(job.model)) return send(response, 200, { image: { url: `${origin}/upscaled.png` } });
     if (videos.has(job.model)) return send(response, 200, { video: { url: `${origin}/video.mp4` } });
     const file = { url: `${origin}/cube.glb` };
+    if (job.model === retopoEndpoints.rodin) return send(response, 200, { model_mesh: job.quad ? { url: `${origin}/quad-cube.fbx` } : file });
     if (job.model.startsWith('tripo3d/')) {
       const format = job.quad ? 'fbx' : 'glb', model = job.quad ? { url: `${origin}/quad-cube.fbx` } : file;
       return send(response, 200, { model_mesh: model, model_urls: { [format]: model }, rendered_image: { url: `${origin}/thumbnail.png` } });

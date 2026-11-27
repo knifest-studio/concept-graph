@@ -1,10 +1,11 @@
-import { modelNames } from '../graph.mjs';
+import { modelNames, retopoTask } from '../graph.mjs';
 import { runElapsed } from '../timing.mjs';
 import { plural, t } from './i18n.mjs';
 
 const active = run => ['running', 'queued'].includes(run.status);
 const failed = run => ['error', 'failed'].includes(run.status);
 const created = run => Date.parse(run.createdAt || run.startedAt);
+const makesModels = run => run.task === 'model3d' || run.task === retopoTask;
 
 // How long each kind of finished row stays once the person has been at the screen after it settled. A result clears soon
 // after it is seen, a partial one gives time to read why some images failed, and History keeps every run for later.
@@ -32,14 +33,14 @@ function rowKind(run) {
 
 function rowStatus(run, kind, count) {
   const describe = run.task === 'describe';
-  if (kind === 'active') return { status: run.status === 'queued' ? t('Queued') : describe ? t('Describing') : run.task === 'video' ? t('Generating video') : run.task === 'model3d' ? t('Generating 3D') : run.task === 'upscale' ? t('Upscaling') : t('Generating') };
+  if (kind === 'active') return { status: run.status === 'queued' ? t('Queued') : describe ? t('Describing') : run.task === 'video' ? t('Generating video') : makesModels(run) ? t('Generating 3D') : run.task === 'upscale' ? t('Upscaling') : t('Generating') };
   if (kind === 'failed') return { status: t('Failed · {error}', { error: t(run.error || 'Generation failed').split(/\r?\n/)[0] }) };
   if (kind === 'cancelled') return { status: t('Cancelled') };
-  const done = run.task === 'video' ? t('Done · video') : describe ? t('Done · description') : run.task === 'model3d' ? plural(count, 'Done · {count} model', 'Done · {count} models') : plural(count, 'Done · {count} image', 'Done · {count} images');
+  const done = run.task === 'video' ? t('Done · video') : describe ? t('Done · description') : makesModels(run) ? plural(count, 'Done · {count} model', 'Done · {count} models') : plural(count, 'Done · {count} image', 'Done · {count} images');
   if (kind === 'done') return { status: done };
   const partial = partialFailure(run.error);
   if (!partial) return { status: done, reason: t(run.error).split(/\r?\n/)[0] };
-  const labels = run.task === 'model3d' ? ['Done · {done} of {count} model · {failed} failed', 'Done · {done} of {count} models · {failed} failed']
+  const labels = makesModels(run) ? ['Done · {done} of {count} model · {failed} failed', 'Done · {done} of {count} models · {failed} failed']
     : ['Done · {done} of {count} image · {failed} failed', 'Done · {done} of {count} images · {failed} failed'];
   return { status: plural(partial.total, ...labels, { done: Math.max(0, partial.total - partial.failed), failed: partial.failed }), reason: t(partial.reason).split(/\r?\n/)[0] };
 }
@@ -81,7 +82,7 @@ export function generationRows(runs, previous = [], now = Date.now(), dismissed 
     const count = run.count ?? run.outputIds?.length ?? 0;
     return [{ run, kind, mine, active: running, error: kind === 'failed', settledAt, seenAt, expiresAt, awaiting: !running && !persistent && kind !== 'cancelled' && seenAt == null,
       fading: now >= expiresAt - trayTimings.fade,
-      label: (run.task === 'model3d' && modelNames[run.model] ? `${modelNames[run.model]} · ` : '') + (run.label || run.target?.data.text || run.target?.data.template?.name || t('Generation')).trim().split(/\r?\n/)[0],
+      label: (makesModels(run) && modelNames[run.model] ? `${modelNames[run.model]} · ` : '') + (run.label || run.target?.data.text || run.target?.data.template?.name || t('Generation')).trim().split(/\r?\n/)[0],
       ...rowStatus(run, kind, count), elapsed: formatElapsed(runElapsed(run, now)) }];
   }).sort((a, b) => Number(b.active) - Number(a.active) || (created(a.run) || 0) - (created(b.run) || 0) || a.run.id.localeCompare(b.run.id));
 }

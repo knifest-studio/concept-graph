@@ -1,5 +1,6 @@
 import { videoStatus, storeVideoMp4 } from './video.mjs';
-import { mcpUploadAge, verifyMcpFile, verifyMcpUpload, verifyVideoInput } from './auth.mjs';
+import { mcpUploadAge, verifyMcpFile, verifyMcpUpload, verifyModelInput, verifyVideoInput } from './auth.mjs';
+import { modelAssetPattern } from '../src/model-assets.mjs';
 import { getServerByName, routePartykitRequest } from 'partyserver';
 import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
 import { devLoginEnabled, googleCallback, googleSignIn, recordLogin, sessionCookie, sessionIdentity, sessionUser, signSession, validateName } from './auth.mjs';
@@ -166,7 +167,7 @@ async function signedAsset(request, env, asset, key = `assets/${asset}`) {
   const method = request.method;
   if (!['GET', 'HEAD'].includes(method)) return error('Method not allowed.', 405);
   const ranged = asset.endsWith('.mp4') && request.headers.has('Range');
-  const object = method === 'HEAD' && key.startsWith('exports/') ? await env.FILES.head(key) : await env.FILES.get(key, ranged ? { range: request.headers } : undefined);
+  const object = method === 'HEAD' && (modelAssetPattern.test(asset) || key.startsWith('exports/')) ? await env.FILES.head(key) : await env.FILES.get(key, ranged ? { range: request.headers } : undefined);
   if (!object) return error('Asset not found.', 404);
   const headers = { 'Content-Type': assetTypes[asset.split('.').pop()], 'Content-Length': String(object.size), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
   if (asset.endsWith('.fbx')) headers['Content-Disposition'] = `attachment; filename="${asset}"`;
@@ -261,6 +262,11 @@ async function route(request, env) {
   if (path.startsWith('/api/video-inputs/')) {
     const asset = path.slice('/api/video-inputs/'.length);
     if (!/^[\da-f-]{36}\.(png|jpg|webp|mp4)$/.test(asset) || !await verifyVideoInput(url.searchParams.get('token'), asset, env.SESSION_SECRET)) return error('Image link expired or invalid.', 403);
+    return signedAsset(request, env, asset);
+  }
+  if (path.startsWith('/api/model-inputs/')) {
+    const asset = path.slice('/api/model-inputs/'.length);
+    if (!modelAssetPattern.test(asset) || !await verifyModelInput(url.searchParams.get('token'), asset, env.SESSION_SECRET)) return error('Model link expired or invalid.', 403);
     return signedAsset(request, env, asset);
   }
   if (path.startsWith('/api/mcp-files/')) {

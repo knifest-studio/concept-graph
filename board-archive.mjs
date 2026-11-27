@@ -5,7 +5,7 @@ import { writeFile, stat, mkdtemp, copyFile, open, rm } from 'node:fs/promises';
 import path from 'node:path';
 import yauzl from 'yauzl';
 import yazl from 'yazl';
-import { validateGraph, validateRunInputs, imageFormat } from './graph.mjs';
+import { isRetopo, validateGraph, validateRunInputs, imageFormat } from './graph.mjs';
 import { boardName } from './workspace.mjs';
 import { hasPageData, validPageId } from './src/pages.mjs';
 import { maxModelBytes, modelHeaderBytes, validateFbx, validateGlb } from './src/model-assets.mjs';
@@ -102,7 +102,7 @@ function hasImageEdits(graph) {
   return found;
 }
 
-// A cloud run's list of the images it was given (graph.mjs runInputRecord) names files that only it may still use.
+// A cloud run's input snapshot can refer to files no longer used by any node.
 const hasRunInputs = graph => graph.runs.some(run => run.inputs?.length);
 
 function hasVideos(graph) {
@@ -113,7 +113,7 @@ function hasVideos(graph) {
 
 function hasModels(graph) {
   let found = false;
-  visitNodes(graph, node => { if (node?.type === 'model' || node?.data?.task === 'model3d') found = true; });
+  visitNodes(graph, node => { if (node?.type === 'model' || node?.data?.task === 'model3d' || isRetopo(node)) found = true; });
   return found;
 }
 

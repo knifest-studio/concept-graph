@@ -206,6 +206,13 @@ export async function verifyVideoInput(token, asset, secret, now) {
   return value?.purpose === 'video-input' && value.asset === asset;
 }
 
+// Retopology providers fetch one stored mesh directly, including after a queue delay.
+export const signModelInput = (asset, secret, now) => signPayload({ purpose: 'model-input', asset }, secret, now);
+export async function verifyModelInput(token, asset, secret, now) {
+  const value = await verifyPayload(token, secret, 60 * 60, now);
+  return value?.purpose === 'model-input' && value.asset === asset;
+}
+
 // Links an agent's own shell uses to send or fetch a file directly (curl), so the bytes never pass through the agent's
 // context as base64. An upload link names one new asset ID, the kind of file and who asked; neither is a sign-in session.
 export const mcpUploadAge = 15 * 60, mcpFileAge = 60 * 60;

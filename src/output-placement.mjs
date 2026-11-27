@@ -1,4 +1,4 @@
-import { captionHeight, isSiteGenerator, maxDescription, model3dTask, nodeSize, ratioAspect, runOutputPage, textNodeSize } from '../graph.mjs';
+import { captionHeight, isSiteGenerator, maxDescription, model3dTask, retopoTask, nodeSize, ratioAspect, runOutputPage, textNodeSize } from '../graph.mjs';
 import { canAttachStamp } from './annotations.mjs';
 import { frameBox, groupBounds } from './canvas.mjs';
 import { nextLayer } from './layers.mjs';
@@ -33,10 +33,10 @@ const runOrder = (a, b) => runKey(a) < runKey(b) ? -1 : runKey(a) > runKey(b) ? 
  * carries the shape it is expected to have.
  */
 export function expectedOutputs(graph, run, prompt = graph.nodes.find(node => node.id === run.nodeId)) {
-  const task = run.task || prompt?.data?.task, describe = task === 'describe', video = task === 'video', model3d = task === model3dTask, upscale = task === 'upscale' || model3d, outputIds = run.outputIds || [];
+  const task = run.task || prompt?.data?.task, describe = task === 'describe', video = task === 'video', model3d = task === model3dTask || task === retopoTask, upscale = task === 'upscale' || model3d, outputIds = run.outputIds || [];
   let connected;
   const sources = () => connected ||= [...new Set(graph.edges.filter(edge => edge.target === run.nodeId).map(edge => edge.source))]
-    .map(id => graph.nodes.find(node => node.id === id)).filter(node => node?.type === 'image');
+    .map(id => graph.nodes.find(node => node.id === id)).filter(node => node?.type === (task === retopoTask ? 'model' : 'image'));
   const modelCount = model3d && Number.isSafeInteger(run.outputCount) && run.outputCount >= 1 && run.outputCount <= 16 && run.outputCount;
   const count = describe ? 1 : upscale ? modelCount || run.inputs?.length || run.images?.length || run.snapshot?.filter(node => node.type === 'image').length || sources().length || 1
     : isSiteGenerator(run.provider) ? run.variants || 1 : Math.max(run.variants || 1, codexImageActive(run) ? outputIds.length + 1 : 1);

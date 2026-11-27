@@ -1,6 +1,7 @@
 import { isVideo, videoTask, videoModels, videoRoles, clipRoles, videoAspects, videoResolutions, videoSpeeds, rolesForVideoInput, roleVideoInputs, resolveVideo } from '../src/video-generation.mjs';
-import { meshInputModes, meshResolutions, meshTextures, meshViews, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, modelerOf, modelSpecs, newModeler, resolveModel3d, rodinTiers, tripoVersions } from '../src/model3d-generation.mjs';
-import { connectedSources, nameImageConnections, videoConnectionInputs, videoSource } from '../graph.mjs';
+import { meshInputModes, meshPoses, meshResolutions, meshTextures, meshViews, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, modelerOf, modelSpecs, newModeler, resolveModel3d, rodinTiers, tripoVersions } from '../src/model3d-generation.mjs';
+import { isRetopo, retopoTask, retopoDefaults, retopoProviders, retopoVersions, retopoTopologies, retopoResolutions, maxRetopoModels, resolveRetopo } from '../src/retopo-generation.mjs';
+import { connectedSources, modelSource, nameImageConnections, videoConnectionInputs, videoSource } from '../graph.mjs';
 // What an agent connected over MCP may do. It acts as the person who connected it, with that person's role on each
 // board. Board tools run inside the board's room (BoardRoom.mcp), so every edit reaches the people on the board at once.
 import { alignNodes, captureSections, detachArrows, estimatedSize, moveCaptured, moveGroup, pruneGroups, sectionContents, wrapBounds } from '../src/canvas.mjs';
@@ -72,8 +73,8 @@ const modelerArg = choice('3D generator', Object.values(modelers));
 const model3dSettings = {
   version: choice('Tripo model version', Object.keys(tripoVersions)), texture: choice('Texture quality', meshTextures), pbr: boolean('Generate PBR materials'),
   geometry: choice('Tripo H3.1 geometry quality', ['standard', 'detailed']), quad: boolean('Request quad topology'), faces: integer('Target faces, clamped by model and topology; null means automatic', { minimum: 1, maximum: 5000000 }),
-  count: integer('Models per image or combined set', { enum: model3dCounts }), inputs: choice('Separate models or combined views (Tripo H3.1, Smart Mesh, Hunyuan, Rodin)', meshInputModes),
-  resolution: integer('TRELLIS 2 resolution', { enum: meshResolutions }), tier: choice('Rodin quality tier', Object.keys(rodinTiers)),
+  count: integer('Models per image or combined set', { enum: model3dCounts }), inputs: choice('Separate models or combined views (Tripo H3.1, Smart Mesh, Meshy 7.1, Hunyuan, Rodin; Meshy 7.1 needs only which image is front)', meshInputModes),
+  resolution: integer('TRELLIS 2 resolution', { enum: meshResolutions }), tier: choice('Rodin quality tier', Object.keys(rodinTiers)), pose: choice('Meshy pose: as-is keeps the drawn pose, a-pose or t-pose for rigging', meshPoses),
   views: object({}, [], { description: 'Set views by connected image ID. Null resets a view or the whole map. Unassigned views follow front, left, back, right in connection order.', maxProperties: maxModel3dImages, propertyNames: itemId, additionalProperties: nullable(choice('View of this image', meshViews)) }),
 };
 const model3dArgs = { modeler: modelerArg, settings: object(Object.fromEntries(Object.entries(model3dSettings).map(([key, schema]) => [key, nullable(schema)])), [], { description: '3D settings to change. A default value or null resets that setting.' }),
@@ -95,6 +96,26 @@ function setModel3d(data, args, imageIds) {
     const property = `mesh${key[0].toUpperCase()}${key.slice(1)}`;
     const defaultValue = key === 'version' ? model3dVersions(modeler)[0] : key === 'pbr' ? !modelSpecs[modeler]?.pbrOff : model3dDefaults[property];
     if (value === null || value === defaultValue) delete data[property]; else data[property] = value;
+  }
+  return data;
+}
+const retopoProvider = choice('Retopology provider (default Tripo)', Object.values(retopoProviders));
+const retopoSettings = object({
+  version: nullable(choice('Tripo algorithm version', retopoVersions)),
+  topology: nullable(choice('Polygon type', retopoTopologies)),
+  faces: nullable(integer('Target faces, clamped by provider and topology', { minimum: 1, maximum: 1000000 })),
+  uv: nullable(boolean('Unwrap UVs with Tripo v3.0')),
+  bake: nullable(boolean('Bake source textures onto the simplified mesh')),
+  resolution: nullable(choice('Rodin texture resolution', retopoResolutions)),
+}, [], { description: 'Retopology settings to change. A default value or null resets that setting.' });
+function setRetopo(data, { provider, settings, settingsHidden }) {
+  if (provider === retopoProviders.tripo) delete data.retopoProvider;
+  else if (provider !== undefined) data.retopoProvider = provider;
+  if (settingsHidden === true) data.settingsHidden = true;
+  if (settingsHidden === false) delete data.settingsHidden;
+  for (const [key, value] of Object.entries(settings || {})) {
+    const property = `retopo${key[0].toUpperCase()}${key.slice(1)}`;
+    if (value === null || value === retopoDefaults[property]) delete data[property]; else data[property] = value;
   }
   return data;
 }
@@ -204,7 +225,7 @@ async function assetsExist(env, assets = []) {
 }
 const templateOf = (ctx, value) => ctx.templates.find(item => item.id === value) || fail('Custom node not found. Use list_templates.');
 
-define('whoami', 'Show who this agent is signed in as, generator setup and access, and the shared allowance left today. model3d.tripo says whether Smart Mesh multiview is configured.', {}, [], { access: 'view', account: true });
+define('whoami', 'Show who this agent is signed in as, generator setup and access, and the shared allowance left today. model3d.tripo says whether Tripo Retopology and Smart Mesh multiview are configured.', {}, [], { access: 'view', account: true });
 define('list_boards', 'List the cloud boards this person can open, newest first, with their role on each (owner, edit or view).', {}, [], { access: 'view', account: true });
 define('create_board', 'Create an empty private board owned by this person.', { name: text('Board name', { minLength: 1, maxLength: 80 }) }, ['name'], { account: true });
 define('rename_board', 'Rename a board. Only its owner can.', { boardId, name: text('New board name', { minLength: 1, maxLength: 80 }) }, ['boardId', 'name'], { account: true });
@@ -217,7 +238,7 @@ define('get_file_links', `Get hour-long download links for files used on a board
   { boardId, assets: array('Asset IDs used on that board (from get_board, get_run or list_templates)', fileAssetId, { minItems: 1, maxItems: 20, uniqueItems: true }), format: choice('Convert stored GLB models to FBX', ['fbx']) }, ['boardId', 'assets'], { access: 'view', account: true, writes: false });
 define('get_image', 'Look at images on a board you can open: returns each as image content. Pass boardId with nodeId, or with asset IDs used on that board (image nodes, model or video posters, custom-node references). Uses the board preview (at most 1024 px) when one exists; pass original for full size.', { boardId, nodeId: itemId, assets: array('Image asset IDs from image nodes or poster IDs from model nodes', assetId, { minItems: 1, maxItems: 6, uniqueItems: true }), original: boolean('Return the original files instead of previews') }, ['boardId'], { access: 'view', account: true });
 
-define('get_board', 'Read a board as it is now: pages, nodes (each with its page and estimated size on the canvas), connections, groups, sections, custom nodes and recent generations, plus the revision apply_graph needs. Prompts are text nodes; their generation settings may be per generator (nanoImageSize, gptAspectRatio and the like) over the shared aspectRatio, imageSize and background. Images are image nodes whose asset get_image shows. Video nodes have an MP4 asset, optional poster, duration and optional width/height/fps. Uploaded videos have uploaded:true and fileName; generated videos have videoModel, videoResolution, endpoint and approximate usd. Connect either to a Video prompt; #n numbers images and videos together. A 3D prompt has a modeler (hunyuan/trellis/rodin/tripo/tripoSmart) and any requested mesh settings and views. Models have a GLB or FBX asset, name, optional poster, modeler, applied meshSettings, uploaded (boolean), fileName (original upload name), source {nodeId, name}, bytes (file size), usd (per-model charged estimate), createdAt and author. Older models may lack these facts; recent runs can supply generator and timing. get_image with boardId and nodeId shows their poster. A section holds whatever lies inside it and stores no member list.',
+define('get_board', 'Read a board as it is now: pages, nodes (each with its page and estimated size on the canvas), connections, groups, sections, custom nodes and recent generations, plus the revision apply_graph needs. Prompts are text nodes; their generation settings may be per generator (nanoImageSize, gptAspectRatio and the like) over the shared aspectRatio, imageSize and background. Images are image nodes whose asset get_image shows. Video nodes have an MP4 asset, optional poster, duration and optional width/height/fps. Uploaded videos have uploaded:true and fileName; generated videos have videoModel, videoResolution, endpoint and approximate usd. Connect either to a Video prompt; #n numbers images and videos together. A 3D prompt has a modeler (hunyuan/trellis/rodin/tripo/tripoSmart) and any requested mesh settings and views. A Retopology node has task retopo and its requested retopo settings. Models have a GLB or FBX asset, name, optional poster, applied meshSettings or retopoSettings, uploaded (boolean), fileName (original upload name), source {nodeId, name}, bytes (file size), usd (per-model charge), createdAt and author. Older models may lack these facts; recent runs can supply generator and timing. get_image with boardId and nodeId shows their poster. A section holds whatever lies inside it and stores no member list.',
   { pageId: text('Only this page', { minLength: 1, maxLength: 120 }), runs: integer('How many recent generations to include (default 20)', { minimum: 0, maximum: 500 }) }, [], { access: 'view', run: ctx => {
     const { graph, args } = ctx, pages = boardPages(graph);
     if (args.pageId !== undefined && !pages.some(page => page.id === args.pageId)) fail(`Page not found: ${args.pageId}.`);
@@ -259,7 +280,7 @@ define('add_video_node', 'Add one Video generator with a model picker (minimax, 
       for (const source of ids) graph.edges.push({ id: id(), source, target: added.nodeId });
       return { ...added, generation: resolveVideo({ data }, roleVideoInputs({ data }, inputs.map((input, index) => ({ ...videoSource(found.get(input.nodeId)), number: index + 1 })))) };
     } });
-define('add_model3d_node', 'Add a 3D generator with up to 4 image nodes on one page. Leave out imageIds to connect images later. Generate separately per image or combine 2–4 views with Tripo H3.1, Smart Mesh P2/P1, Hunyuan or Rodin. count repeats each call 1, 2 or 4 times. Run with start_run on shared daily and monthly limits. Only Smart Mesh multiview uses the site’s Tripo API key. Its prices are estimates until actual credits are reported. A quad model can download as FBX. Per model, Tripo H3.1 (default) costs $0.20 without texture, $0.30 standard, $0.40 HD, plus $0.20 detailed geometry and $0.05 quads. Tripo Smart Mesh P2 costs $1.00/$1.10/$1.20/$1.30 for none/standard/HD/8K, with quads included. P1 costs $0.40 without texture or $0.50 with. Hunyuan costs $0.375, plus $0.15 each for PBR, extra views and a custom face count (40,000–1,500,000); no texture is allowed. TRELLIS costs $0.25/$0.30/$0.35 at resolution 512/1024/1536, and faces there means vertices (5,000–2,000,000). Rodin costs $0.40 with tier, PBR or shaded or no texture, and fixed quad or triangle counts.',
+define('add_model3d_node', 'Add a 3D generator with up to 4 image nodes on one page. Leave out imageIds to connect images later. Generate separately per image or combine 2–4 views with Tripo H3.1, Smart Mesh P2/P1, Hunyuan or Rodin. count repeats each call 1, 2 or 4 times. Run with start_run on shared daily and monthly limits. Only Smart Mesh multiview uses the site’s Tripo API key. Its prices are estimates until actual credits are reported. A quad model can download as FBX. Per model, Tripo H3.1 (default) costs $0.20 without texture, $0.30 standard, $0.40 HD, plus $0.20 detailed geometry and $0.05 quads. Tripo Smart Mesh P2 costs $1.00/$1.10/$1.20/$1.30 for none/standard/HD/8K, with quads included. P1 costs $0.40 without texture or $0.50 with. Meshy 7.1 costs $0.80 untextured or $1.20 textured (quads or triangles up to 300,000 faces, A/T pose, 1–4 images with the front first); Meshy T2.5 costs $0.20 or $0.60 (low-poly triangles up to 30,000, parts split, one image). Hunyuan costs $0.375, plus $0.15 each for PBR, extra views and a custom face count (40,000–1,500,000); no texture is allowed. TRELLIS costs $0.25/$0.30/$0.35 at resolution 512/1024/1536, and faces there means vertices (5,000–2,000,000). Rodin costs $0.40 with tier, PBR or shaded or no texture, and fixed quad or triangle counts.',
   { imageIds: array('Connected image nodes in order', itemId, { maxItems: maxModel3dImages, uniqueItems: true }), ...model3dArgs,
     position: at, pageId }, [], { prepare: model3dSetup, run: ctx => {
     const { args, graph } = ctx, imageIds = args.imageIds || [], found = ensure(graph.nodes, imageIds, 'Node');
@@ -272,6 +293,17 @@ define('add_model3d_node', 'Add a 3D generator with up to 4 image nodes on one p
     const added = addNode(ctx, 'text', data, page, args.position || (source && { x: Math.round(source.position.x + sizeOf(source).width + 90), y: Math.round(source.position.y) }), { author: false });
     for (const nodeId of imageIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
     return { ...added, generation: resolved };
+  } });
+define('add_retopo_node', 'Add a Retopology node fed by up to four GLB or FBX model nodes on one page. Use start_run to make one low-poly model per input on the shared 3D allowance. Tripo costs $0.10–$0.40 per model and uses the site Tripo key. Rodin Low Poly costs $0.20 per model and uses fal.ai.',
+  { modelIds: array('Connected model nodes in order', itemId, { maxItems: maxRetopoModels, uniqueItems: true }), provider: retopoProvider, settings: retopoSettings,
+    settingsHidden: model3dArgs.settingsHidden, position: at, pageId }, [], { prepare: model3dSetup, run: ctx => {
+    const { args, graph } = ctx, modelIds = args.modelIds || [], found = ensure(graph.nodes, modelIds, 'Node');
+    if (modelIds.some(nodeId => found.get(nodeId).type !== 'model')) fail('Retopology inputs must be 3D models.');
+    const page = targetPage(graph, args.pageId, modelIds), source = found.get(modelIds[0]);
+    const data = setRetopo({ text: '', task: retopoTask }, args);
+    const added = addNode(ctx, 'text', data, page, args.position || (source && { x: Math.round(source.position.x + sizeOf(source).width + 90), y: Math.round(source.position.y) }), { author: false });
+    for (const nodeId of modelIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
+    return { ...added, generation: resolveRetopo({ data }, modelIds.map(nodeId => modelSource(found.get(nodeId))), { tripoApi: ctx.prepared.tripo }) };
   } });
 define('add_model_node', 'Place an uploaded GLB on a cloud board. No generator access or cost. Optional poster must be an image asset from upload_image.',
   { asset: modelAssetId, poster: assetId, name: text('Visible model name; made unique', { minLength: 1, maxLength: 120 }), fileName: text('Original GLB file name', { minLength: 1, maxLength: 1000 }), position: at, pageId }, ['asset'], {
@@ -355,17 +387,19 @@ define('add_drawing', 'Draw a freehand line through points on the canvas.', { po
   return addNode(ctx, 'drawing', drawing.data, targetPage(ctx.graph, args.pageId), drawing.position, { author: false });
 } });
 
-define('update_node', 'Edit, move, restack or fold a node. For 3D and video prompts, generation shows the resolved run, including prices and issues.',
+define('update_node', 'Edit, move, restack or fold a node. For 3D, Retopology and Video nodes, generation shows the resolved run, including prices and issues.',
   { nodeId: itemId, pageId, position, z: layer, collapsed: boolean('Folded'), text: text('Prompt, sticky or shape text', { maxLength: 100000 }), generator, variants, ...generationArgs, describe: boolean('Prompt describes its images instead of making new ones'),
-    ...model3dArgs, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
+    ...model3dArgs, provider: retopoProvider, retopoSettings, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
     playbackRate: number('On-board video speed; 1 clears the override', { enum: videoSpeeds }),
     caption: text('Image caption; empty clears it', { maxLength: 120 }), label: text('Image label', { maxLength: 100000 }), color: hex('Sticky, shape, arrow or drawing colour'), shape: choice('Shape', shapeKinds),
     width: number('Shape width', { minimum: 20, maximum: 4000 }), height: number('Shape height', { minimum: 20, maximum: 4000 }), dashed: boolean('Dashed arrow'), startArrow: boolean('Arrowhead at the start'), endArrow: boolean('Arrowhead at the end'), kind: choice('Stamp', Object.keys(stamps)) }, ['nodeId'], { prepare: model3dSetup, run: ctx => {
     const { args, graph } = ctx, item = node(ctx, args.nodeId), data = item.data, type = item.type;
     targetPage(graph, args.pageId, [item.id]);
     const only = (key, types) => { if (args[key] !== undefined && !types.includes(type)) fail(`${key} does not apply to a ${type} node.`); return args[key] !== undefined; };
-    const mesh = isModel3d(item), video = isVideo(item);
-    if (!mesh && Object.keys(model3dArgs).some(key => args[key] !== undefined)) fail('modeler, settings and settingsHidden apply to 3D generator nodes only.');
+    const mesh = isModel3d(item), retopo = isRetopo(item), video = isVideo(item);
+    if (!mesh && (args.modeler !== undefined || args.settings !== undefined)) fail('modeler and settings apply to 3D generator nodes only.');
+    if (!mesh && !retopo && args.settingsHidden !== undefined) fail('settingsHidden applies to 3D generator and Retopology nodes only.');
+    if (!retopo && (args.provider !== undefined || args.retopoSettings !== undefined)) fail('provider and retopoSettings apply to Retopology nodes only.');
     if (!video && ['videoModel', 'videoSettings', 'videoRoles'].some(key => args[key] !== undefined)) fail('videoModel, videoSettings and videoRoles apply to video generator nodes only.');
     if (args.position) {
       if (type === 'arrow') item.data = shiftArrow(data, args.position.x - item.position.x, args.position.y - item.position.y);
@@ -399,6 +433,12 @@ define('update_node', 'Edit, move, restack or fold a node. For 3D and video prom
       setModel3d(data, args, sources);
       return { nodeId: item.id, generation: resolveModel3d(item, sources.map(nodeId => ({ nodeId })), { tripoApi: !!ctx.prepared?.tripo }) };
     }
+    if (retopo) {
+      setRetopo(data, { ...args, settings: args.retopoSettings });
+      const models = new Map(graph.nodes.filter(node => node.type === 'model').map(node => [node.id, node]));
+      const sources = connectedSources(graph.edges, item.id).filter(id => models.has(id)).map(id => modelSource(models.get(id)));
+      return { nodeId: item.id, generation: resolveRetopo(item, sources, { tripoApi: !!ctx.prepared?.tripo }) };
+    }
     if (video) {
       const inputs = videoConnectionInputs(graph.nodes, graph.edges, item.id);
       if (args.videoModel !== undefined) data.videoModel = args.videoModel;
@@ -429,11 +469,15 @@ define('duplicate_nodes', 'Copy nodes from one page with their connections betwe
   graph.nodes.push(...copies.nodes.map(copy => ({ ...copy, z: z++ }))); graph.edges.push(...copies.edges);
   return { nodeIds: Object.fromEntries(newIds), edgeIds: copies.edges.map(edge => edge.id) };
 } });
-define('connect_nodes', 'Connect a prompt or image into a prompt, or a video into a Video prompt, on the same page, so the target uses it when it generates. A prompt numbers its images 1, 2, 3… in the order they were connected, so its text can say “image 2”. Loops are refused.', { source: itemId, target: itemId, main: boolean('For a GPT Image prompt: this image is the one it edits; sent first') }, ['source', 'target'], { run: ctx => {
+define('connect_nodes', 'Connect a prompt or image into a prompt, a video into a Video prompt, or a model into a Retopology node on the same page. A prompt numbers its images in connection order. Loops are refused.', { source: itemId, target: itemId, main: boolean('For a GPT Image prompt: this image is the one it edits; sent first') }, ['source', 'target'], { run: ctx => {
   const { args, graph } = ctx, found = ensure(graph.nodes, [args.source, args.target], 'Node');
   targetPage(graph, undefined, [args.source, args.target]);
-  if ((!['text', 'image'].includes(found.get(args.source).type) && !(found.get(args.source).type === 'video' && isVideo(found.get(args.target)))) || found.get(args.target).type !== 'text') fail('Connect a prompt or image into a prompt; video sources need a Video prompt.');
-  const target = found.get(args.target), existing = graph.edges.find(edge => edge.source === args.source && edge.target === args.target);
+  const target = found.get(args.target), sourceType = found.get(args.source).type, existing = graph.edges.find(edge => edge.source === args.source && edge.target === args.target);
+  if (isRetopo(target)) {
+    if (sourceType !== 'model') fail('Retopology inputs must be 3D models.');
+  } else if (target.type !== 'text' || (!['text', 'image'].includes(sourceType) && !(sourceType === 'video' && isVideo(target)))) {
+    fail('Connect a prompt or image into a prompt; video sources need a Video prompt.');
+  }
   if (args.main && (!isGptImage(target) || found.get(args.source).type !== 'image')) fail('The main image must be an image connected to a GPT Image prompt.');
   if (existing && args.main === undefined) fail('That connection already exists.');
   if (args.main) target.data.mainImage = args.source;
@@ -578,7 +622,7 @@ define('clear_node_template', 'Turn a prompt made from a custom node back into a
   ctx.graph.nodes = ctx.graph.nodes.map(value => value.id === item.id ? switchNodeTemplate(value, null) : value);
   return { nodeId: item.id };
 } });
-define('start_run', 'Generate from a prompt, as the person’s Generate button would. Video nodes run through fal.ai with separate per-person Video access, one daily image per video and their estimated cost against the shared budget. 3D nodes use fal.ai or the Tripo API for Smart Mesh multiview. Each model counts as one daily image. Nano Banana and GPT Image run on the team’s API keys with shared access, daily images and monthly budget. Codex runs on the person’s own computer: the board must be open in their browser with the helper connected (and their Codex, or a teammate’s they were granted, ready); that tab starts it. The images (or, for a describe node, the description) appear beside the prompt; poll get_run for the status.', { nodeId: itemId }, ['nodeId']);
+define('start_run', 'Generate as the person’s Generate button would. Video nodes use fal.ai with separate Video access. 3D and Retopology nodes use fal.ai or the Tripo API with shared per-person 3D access. Each video or model uses one daily image and counts toward the team budget. Nano Banana and GPT Image use the team’s API keys and the same daily and monthly limits. Codex runs through the person’s open board with their helper and Codex, or a teammate’s Codex they can use. Results appear beside the node. Poll get_run for status.', { nodeId: itemId }, ['nodeId']);
 define('list_versions', 'List the board’s saved versions, newest first: a copy every ten minutes while it changes, one kept just before any large deletion or restore, and a daily backup. Each says when, why, how many nodes and images it held, and who edited.', { limit: integer('How many (1–500, default 50)', { minimum: 1, maximum: 500 }) }, [], { access: 'view' });
 define('restore_version', 'Put the whole board back as it was in a saved version, for everyone. The board as it is now is saved first, so this can be undone by restoring that copy. Generation history is kept. Ask the user first.', { versionId: text('Version ID from list_versions', { minLength: 1, maxLength: 64 }) }, ['versionId'], { destructive: true });
 define('cancel_run', 'Stop a generation this person started. A Codex run is stopped through their open board. Images that already arrived stay.', { runId }, ['runId'], { destructive: true });

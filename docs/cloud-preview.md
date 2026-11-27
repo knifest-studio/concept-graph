@@ -228,6 +228,23 @@ MCP can create a 3D generator with `add_model3d_node` and optional `imageIds`, t
 
 For local fake testing, run `node scripts/fake-fal.mjs` (default port 8790, override with `PORT`), set a nonempty local `FAL_KEY` and `FAL_ENDPOINT=http://127.0.0.1:8790`, and start cloud development separately. It emulates Topaz/SeedVR2 and the Hunyuan, TRELLIS, Rodin and four Tripo queue shapes, logs each received input, stays pending briefly, serves a generated cube GLB (an ASCII FBX quad cube when `quad` is true) and returns `thumbnail` for Hunyuan and `rendered_image` for Tripo. For Smart Mesh Multiview, also set `TRIPO_API_KEY=fake-tripo-key` and `TRIPO_ENDPOINT` to the same address. The fake supports multipart uploads, named-view task creation, and queued → running → success, with duration set by `FAKE_DELAY_MS`. The fake makes no external provider calls.
 
+## Retopology
+
+Connect 1–4 existing GLB or FBX model nodes on one page. Each source produces one low-poly model beside the Retopology node. The cloud requires board edit access and the same per-person **3D** grant as image-to-3D. Each call reserves one daily image and its estimate against the team's monthly budget. Spending records Tripo and fal separately. Tripo settles at reported credits divided by 100 when available. The 14-minute run limit and provider key pauses are shared with 3D generation.
+
+| Provider | Setup and price per source | Settings |
+| --- | --- | --- |
+| [Tripo Retopology](https://developers.tripo3d.ai/en/docs/mesh-decimate.md) | `TRIPO_API_KEY`, v3.0 $0.35 triangles or $0.40 quads, v2.0 $0.30, v1.0 $0.10 | Auto or 500–20,000 triangle faces / 500–10,000 quad faces. v3.0 can unwrap UVs in the same call. v3.0 and v2.0 support texture baking. [Tripo pricing](https://developers.tripo3d.ai/en/pricing) |
+| [Rodin Low Poly](https://fal.ai/models/hyper3d/lowpoly/mesh-to-3d/llms.txt) | `FAL_KEY`, $0.20. `FAL_UPSCALERS=off` disables Rodin. | 200–10,000 faces (default 4,000), triangle / quad / N-gon, Basic (2K) or High (4K) textures, optional texture transfer. |
+
+Both providers fetch the source directly from a one-hour, asset-specific link signed with `SESSION_SECRET`. The Worker streams the stored file from R2. Inputs and results use the board's 80 MiB limit, including for Tripo, whose API accepts inputs up to 150 MB. Results keep the provider's GLB or FBX. Rodin requests FBX for quads or N-gons and GLB for triangles. Rodin documents embedded textures for both formats, so the board stores its primary mesh and skips separate texture images and extra meshes. A provider render becomes the poster when available. Otherwise the result reuses the source model's poster, if present. [Tripo input limits](https://developers.tripo3d.ai/en/docs/mesh-decimate.md) · [Rodin formats](https://fal.ai/models/hyper3d/lowpoly/mesh-to-3d/api)
+
+Tripo uses the same two-second task polling as Smart Mesh multiview. On Workers Free, a slow Tripo run can hit the 50 external subrequests per invocation before the room's timeout, especially when several inputs are processed together. Rodin waits on the fal queue's status stream. [Cloudflare subrequest limits](https://developers.cloudflare.com/workers/platform/limits/#subrequests)
+
+MCP uses `add_retopo_node` with `modelIds`, `provider` (`tripo` by default or `rodin`) and `settings` (`version`, `topology`, `faces`, `uv`, `bake`, `resolution`). Use `update_node` with `provider`, `retopoSettings` or `settingsHidden` to edit it. A default value or `null` clears a setting override. Use `start_run` to generate and `get_board` for the result's applied `retopoSettings` and source model. `model3d.tripo` in `GET /api/nano` and MCP `whoami` reports Tripo key availability. Board access still governs MCP poster and download links.
+
+For the local stand, run `PORT=8840 node scripts/fake-fal.mjs` with both local endpoint overrides pointing to `http://127.0.0.1:8840` and dummy provider keys. Both retopology endpoints log the input with its token redacted and return a cube GLB or quad FBX fixture.
+
 ## Sharing boards
 
 Sign-in stays open to any verified Google account. Each board has an owner, the person who created it, and one of three general access settings, chosen in the board's **Share** dialog (top bar):

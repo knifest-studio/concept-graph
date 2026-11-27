@@ -6,8 +6,10 @@ import { layerIndex, maxLayer, topLayer, validLayer } from './src/layers.mjs';
 import { validateSections } from './src/sections.mjs';
 import { validateImageEdits, generationReferences, maskInstruction, imageTitle } from './src/image-edits.mjs';
 export { imageTitle };
-import { maxModelBytes } from './src/model-assets.mjs';
+import { maxModelBytes, modelAssetPattern } from './src/model-assets.mjs';
 import { modelers, maxModel3dImages, model3dNames, validateModel3d, validateMeshSettings, model3dCardHeight } from './src/model3d-generation.mjs';
+import { isRetopo, retopoTask, retopoNames, validateRetopo, validateRetopoSettings } from './src/retopo-generation.mjs';
+export { isRetopo, retopoTask } from './src/retopo-generation.mjs';
 export { modelers, modelerOf, maxModel3dImages, model3dModels } from './src/model3d-generation.mjs';
 
 const assetPattern = /^[\da-f-]{36}\.(png|jpg|webp|gif)$/;
@@ -24,7 +26,7 @@ export const upscaleTask = 'upscale';
 export const isUpscale = node => node?.type === 'text' && node.data?.task === upscaleTask;
 export const model3dTask = 'model3d';
 export const isModel3d = node => node?.type === 'text' && node.data?.task === model3dTask;
-export const isGptImage = node => node?.type === 'text' && node.data?.generator === generators.gptImage && !isDescribe(node) && !isUpscale(node) && !isModel3d(node) && !isVideo(node);
+export const isGptImage = node => node?.type === 'text' && node.data?.generator === generators.gptImage && !isDescribe(node) && !isUpscale(node) && !isModel3d(node) && !isRetopo(node) && !isVideo(node);
 // A prompt switched to GPT Image keeps a connected main image, or takes the first image connected to it.
 export function mainImageFor(nodes, edges, node) {
   if (!isGptImage(node)) return undefined;
@@ -237,7 +239,7 @@ export const codexSettingLines = applied => [
 // Describe nodes without Codex use Gemini or GPT with image input on the respective site key.
 export const describeModel = 'gemini-3.5-flash-lite', gptDescribeModel = 'gpt-6.1-terra';
 export const topazModel = 'fal-ai/topaz/upscale/image', seedvrModel = 'fal-ai/seedvr/upscale/image';
-export const modelNames = Object.freeze({ ...Object.fromEntries(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => [`${model.path}/${mode}-to-video`, model.name]))), ['minimax/h3-max/reference-to-video']: 'MiniMax H3 Max', [nanoModel]: 'Nano Banana 2.1', [gptImageModel]: 'GPT Image', [describeModel]: 'Gemini 3.5 Flash-Lite', [gptDescribeModel]: 'GPT-6.1 Terra', [topazModel]: 'Topaz', [seedvrModel]: 'SeedVR2', ...model3dNames });
+export const modelNames = Object.freeze({ ...Object.fromEntries(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => [`${model.path}/${mode}-to-video`, model.name]))), ['minimax/h3-max/reference-to-video']: 'MiniMax H3 Max', [nanoModel]: 'Nano Banana 2.1', [gptImageModel]: 'GPT Image', [describeModel]: 'Gemini 3.5 Flash-Lite', [gptDescribeModel]: 'GPT-6.1 Terra', [topazModel]: 'Topaz', [seedvrModel]: 'SeedVR2', ...model3dNames, ...retopoNames });
 export const templatePalette = Object.freeze(['#7c3aed', '#2563eb', '#0f766e', '#b45309', '#be185d', '#b91c1c', '#4d7c0f', '#4338ca', '#0369a1', '#9a3412']);
 
 export function templateColor(template) {
@@ -293,12 +295,13 @@ export function validateGraph(value) {
     if (node.type === 'text' && node.data.labelOutputs !== undefined && typeof node.data.labelOutputs !== 'boolean') throw new Error('Invalid image caption setting.');
     if (node.type === 'text' && node.data.generator !== undefined && !isSiteGenerator(node.data.generator)) throw new Error('Invalid image generator.');
     if (node.type === 'text' && node.data.mainImage !== undefined && (typeof node.data.mainImage !== 'string' || node.data.mainImage.length > 120)) throw new Error('Invalid main image.');
-    if (node.type === 'text' && node.data.generator === generators.gptImage && [upscaleTask, model3dTask, videoTask].includes(node.data.task)) throw new Error('GPT Image only generates images.');
-    if (node.type === 'text' && node.data.task !== undefined && ![describeTask, upscaleTask, model3dTask, videoTask].includes(node.data.task)) throw new Error('Invalid node task.');
+    if (node.type === 'text' && node.data.generator === generators.gptImage && [upscaleTask, model3dTask, retopoTask, videoTask].includes(node.data.task)) throw new Error('GPT Image only generates images.');
+    if (node.type === 'text' && node.data.task !== undefined && ![describeTask, upscaleTask, model3dTask, retopoTask, videoTask].includes(node.data.task)) throw new Error('Invalid node task.');
     if (node.type === 'text' && node.data.upscaler !== undefined && !Object.values(upscalers).includes(node.data.upscaler)) throw new Error('Invalid upscaler.');
     if (node.type === 'text' && node.data.modeler !== undefined && !Object.values(modelers).includes(node.data.modeler)) throw new Error('Invalid 3D modeler.');
     if (isVideo(node)) validateVideo(node.data);
     if (isModel3d(node)) validateModel3d(node.data);
+    if (isRetopo(node)) validateRetopo(node.data);
     if (node.type === 'video') {
       if (!/^[\da-f-]{36}\.mp4$/.test(node.data.asset || '')) throw new Error('Invalid video asset.');
       if (node.data.poster !== undefined && !assetPattern.test(node.data.poster)) throw new Error('Invalid video poster.');
@@ -312,8 +315,9 @@ export function validateGraph(value) {
       if (node.data.playbackRate !== undefined && !videoSpeeds.includes(node.data.playbackRate)) throw new Error('Invalid video speed.');
       validateVideo(node.data, true);
     }
-    if (node.type === 'model' && !/^[\da-f-]{36}\.(glb|fbx)$/.test(node.data.asset || '')) throw new Error('Invalid model asset.');
+    if (node.type === 'model' && !modelAssetPattern.test(node.data.asset || '')) throw new Error('Invalid model asset.');
     if (node.type === 'model' && node.data.meshSettings !== undefined) validateMeshSettings(node.data.meshSettings);
+    if (node.type === 'model' && node.data.retopoSettings !== undefined) validateRetopoSettings(node.data.retopoSettings);
     if (node.type === 'model' && node.data.poster !== undefined && !/^[\da-f-]{36}\.(png|jpg|webp|gif)$/.test(node.data.poster)) throw new Error('Invalid model poster.');
     if (node.type === 'model' && (typeof node.data.name !== 'string' || !node.data.name.trim() || node.data.name.length > 120)) throw new Error('Invalid model name.');
     if (node.type === 'model' && node.data.modeler !== undefined && !Object.values(modelers).includes(node.data.modeler)) throw new Error('Invalid 3D modeler.');
@@ -351,6 +355,7 @@ export function validateGraph(value) {
   for (const edge of value.edges) {
     if (!edge || typeof edge.id !== 'string' || edgeIds.has(edge.id) || !ids.has(edge.source) || !ids.has(edge.target) || edge.source === edge.target) throw new Error('Invalid connection.');
     if (isAnnotation(byId.get(edge.source)) || isAnnotation(byId.get(edge.target))) throw new Error('Annotations cannot have connections.');
+    if (isRetopo(byId.get(edge.target)) && byId.get(edge.source).type !== 'model') throw new Error('Retopology inputs must be 3D models.');
     if (page(byId.get(edge.source).page) !== page(byId.get(edge.target).page)) throw new Error('Connections cannot span pages.');
     edgeIds.add(edge.id);
   }
@@ -505,6 +510,8 @@ export const byConnection = (a, b) => { const x = connectionOrder(a), y = connec
 // A local board's list is its connection order, so it stores none: an order from a team board's export is folded into the list.
 export const localEdges = edges => [...edges].sort(byConnection).map(({ order, ...edge }) => edge);
 export const connectedSources = (edges, nodeId) => [...new Set(edges.filter(edge => edge.target === nodeId).sort(byConnection).map(edge => edge.source))];
+export const modelSource = node => ({ nodeId: node.id, asset: node.data.asset, label: node.data.name, kind: 'model',
+  ...(node.data.bytes !== undefined ? { bytes: node.data.bytes } : {}), ...(node.data.poster ? { poster: node.data.poster } : {}) });
 // Each connected image node's number, by node ID; `isImage` tells image nodes from prompts and custom nodes.
 export function imageNumbers(edges, nodeId, isImage) {
   const numbers = new Map();
@@ -529,8 +536,9 @@ export function runInputs(graph, nodeId) {
   validateGraph(graph);
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
   const target = nodes.get(nodeId);
-  if (target?.type !== 'text' || (!isDescribe(target) && !isUpscale(target) && !isModel3d(target) && !target.data.text.trim() && !target.data.template?.instructions.trim())) throw new Error('Write an image prompt first.');
+  if (target?.type !== 'text' || (!isDescribe(target) && !isUpscale(target) && !isModel3d(target) && !isRetopo(target) && !target.data.text.trim() && !target.data.template?.instructions.trim())) throw new Error('Write an image prompt first.');
   const ordered = connectedSources(graph.edges, nodeId).map(id => nodes.get(id)).concat(target);
+  if (isRetopo(target)) return { target, ordered, images: [], models: ordered.filter(node => node.type === 'model').map(modelSource), context: [] };
   let number = 0;
   let images = ordered.flatMap(node => node.type === 'image' ? [{ ...imageReference(node), number: ++number }]
     : (node.type === 'text' ? node.data.template?.assets || [] : []).map((asset, index) => ({ asset, label: `${node.data.template.name} reference ${index + 1}` })));
@@ -572,18 +580,19 @@ export function runInputs(graph, nodeId) {
 export const maxRunInputs = 50;
 const runInputKeys = new Set(['nodeId', 'asset', 'label', 'mask', 'template', 'number', 'role', 'kind', 'duration']);
 const validRunInput = input => !!input && typeof input === 'object' && !Array.isArray(input) && Object.keys(input).every(key => runInputKeys.has(key))
-  && typeof input.asset === 'string' && (input.kind === 'video' ? /^[\da-f-]{36}\.mp4$/.test(input.asset) : assetPattern.test(input.asset))
+  && typeof input.asset === 'string' && (input.kind === 'model' ? modelAssetPattern.test(input.asset) : input.kind === 'video' ? /^[\da-f-]{36}\.mp4$/.test(input.asset) : assetPattern.test(input.asset))
   && (input.nodeId === undefined || (typeof input.nodeId === 'string' && input.nodeId.length > 0 && input.nodeId.length <= 120))
   && (input.label === undefined || (typeof input.label === 'string' && input.label.length <= 120))
-  && (input.kind === undefined || input.kind === 'video')
+  && (input.kind === undefined || input.kind === 'video' || input.kind === 'model')
   && (input.duration === undefined || (input.kind === 'video' && Number.isFinite(input.duration) && input.duration > 0 && input.duration <= 86400))
-  && (input.role === undefined || rolesForVideoInput(input).includes(input.role))
+  && (input.role === undefined || (input.kind !== 'model' && rolesForVideoInput(input).includes(input.role)))
   && (input.mask === undefined || input.mask === true)
   && (input.number === undefined || (Number.isInteger(input.number) && input.number >= 1 && input.number <= 999))
   && (input.template === undefined || (typeof input.template === 'string' && !!input.template.trim() && input.template.length <= 80));
 export function runInputRecord(graph, nodeId) {
   if (isVideo(graph.nodes.find(node => node.id === nodeId))) return runInputs(graph, nodeId).images.map(input => Object.fromEntries(['nodeId', 'asset', 'label', 'number', 'role', 'kind', 'duration'].filter(key => input[key] !== undefined).map(key => [key, input[key]]))).slice(0, maxRunInputs);
-  const { target, ordered, mainImage } = runInputs(graph, nodeId), picturesOnly = isUpscale(target) || isModel3d(target), masks = !picturesOnly && !isDescribe(target) && !isVideo(target);
+  const { target, ordered, mainImage, models } = runInputs(graph, nodeId), picturesOnly = isUpscale(target) || isModel3d(target), masks = !picturesOnly && !isDescribe(target) && !isVideo(target);
+  if (models) return models.map(({ nodeId, asset, label, kind }) => ({ nodeId, asset, label, kind })).slice(0, maxRunInputs);
   // Mirrors runInputs: connected image nodes, with the numbers the prompt used, and, except for an upscale or 3D model,
   // the references of custom nodes.
   let number = 0;
@@ -605,6 +614,7 @@ export const promptText = node => [node.data.template?.instructions.trim() ? `Cu
 
 export function collectInputs(graph, nodeId, { maskInput = false } = {}) {
   const { target, ordered, images, context } = runInputs(graph, nodeId);
+  if (isRetopo(target)) return { prompt: '', images: [], snapshot: structuredClone(ordered), target: structuredClone(target), task: retopoTask };
   // An upscale has no prompt; this shape only lets the editor notice changed inputs. Codex never runs it.
   if (isUpscale(target) || isModel3d(target) || isVideo(target)) return { prompt: '', images: images.map(image => image.asset), snapshot: structuredClone(ordered), target: structuredClone(target), task: target.data.task };
   if (isDescribe(target)) return { prompt: describePrompt(target, images, context), images: images.map(image => image.asset), snapshot: structuredClone(ordered), target: structuredClone(target), task: describeTask };
@@ -731,6 +741,7 @@ export const promptRowHeight = node => (takesGenerationSettings(node) ? 28 : 0) 
 export function textNodeSize(node, inputs = false) {
   if (isVideo(node)) return { width: 310, height: 440 };
   if (isModel3d(node)) return { width: 310, height: model3dCardHeight(node.data) };
+  if (isRetopo(node)) return { width: 310, height: node.data.settingsHidden ? 86 : 290 };
   if (node.data?.height) return { width: 310, height: node.data.height };
   const lines = String(node.data?.text || '').split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 44)), 0);
   return { width: 310, height: Math.min(310, Math.round(58 + 22.1 * Math.min(lines, 400) + promptRowHeight({ type: 'text', ...node }) + (inputs ? 21.4 : 0))) };

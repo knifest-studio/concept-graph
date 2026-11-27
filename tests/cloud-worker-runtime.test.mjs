@@ -811,3 +811,38 @@ runtimeTest('video input capabilities require no session, only expose their name
   const response = await worker.fetch(new Request('http://localhost:8787/assets/'+video,{headers:{Cookie:cookie,Range:'bytes=4-11'}}),env,{waitUntil(){}});
   assert.equal(response.status,206);assert.equal(response.headers.get('Content-Type'),'video/mp4');assert.equal(response.headers.get('Content-Range'),'bytes 4-11/20');assert.equal(response.headers.get('Content-Length'),'8');assert.equal((await response.arrayBuffer()).byteLength,8);
 });
+
+runtimeTest('signed model inputs stream only the named GLB or FBX for one hour', async t => {
+  const { env } = setup(t), { signMcpFile, signModelInput } = await import('../cloud/auth.mjs');
+  const glb = '11111111-1111-1111-1111-111111111111.glb', fbx = '22222222-2222-2222-2222-222222222222.fbx';
+  const objects = new Map([[glb, 'glTF test'], [fbx, '; FBX test']]);
+  let reads = 0;
+  env.FILES.get = async key => {
+    reads++;
+    const data = objects.get(key.slice('assets/'.length));
+    return data ? { size: data.length, body: new Response(data).body, arrayBuffer: () => assert.fail('The Worker must stream the model') } : null;
+  };
+  env.FILES.head = async key => ({ size: objects.get(key.slice('assets/'.length)).length });
+  const get = (asset, token, method) => worker.fetch(new Request(`http://localhost:8787/api/model-inputs/${asset}?token=${token}`, { method }), env, { waitUntil() {} });
+  const glbToken = await signModelInput(glb, env.SESSION_SECRET);
+  const expired = await signModelInput(glb, env.SESSION_SECRET, Date.now() - 60 * 60 * 1000);
+  assert.equal((await get(glb, expired)).status, 403);
+  assert.equal((await get(fbx, glbToken)).status, 403);
+  assert.equal((await get(glb, glbToken + 'x')).status, 403);
+  assert.equal((await get(glb, await signMcpFile(glb, env.SESSION_SECRET))).status, 403);
+  const image = glb.replace('.glb', '.png');
+  assert.equal((await get(image, await signModelInput(image, env.SESSION_SECRET))).status, 403);
+  assert.equal((await get(glb, glbToken, 'POST')).status, 405);
+  const head = await get(glb, glbToken, 'HEAD');
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('Content-Length'), String(objects.get(glb).length));
+  assert.equal(await head.text(), '');
+  assert.equal(reads, 0);
+  for (const [asset, data] of objects) {
+    const file = await get(asset, await signModelInput(asset, env.SESSION_SECRET));
+    assert.equal(file.status, 200);
+    assert.equal(file.headers.get('Cache-Control'), 'no-store');
+    assert.equal(file.headers.get('Content-Type'), asset === glb ? 'model/gltf-binary' : 'application/octet-stream');
+    assert.equal(await file.text(), data);
+  }
+});

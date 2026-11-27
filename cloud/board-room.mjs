@@ -1,5 +1,7 @@
 import { isVideo, resolveVideo, videoInput, videoModels } from '../src/video-generation.mjs';
 import { model3dInput, model3dOutputSettings } from '../src/model3d-generation.mjs';
+import { isRetopo, retopoTask, retopoOutputSettings } from '../src/retopo-generation.mjs';
+import { generateRetopo, retopoRequest, retopoSourceProblem } from './retopo.mjs';
 import { falVideo, videoRequest, videoFile, storeVideoMp4 } from './video.mjs';
 import { signVideoInput } from './auth.mjs';
 import { YServer } from 'y-partyserver';
@@ -414,27 +416,31 @@ export class BoardRoom extends YServer {
     if (generator !== undefined && !isSiteGenerator(generator)) return { error: 'Choose a site generator.', status: 400 };
     if (!await this.caughtUp(client, clock)) return { error: 'Your latest edits have not reached the board yet. Try again in a moment.', status: 409 };
     const saved = readCloudGraph(this.document), target = saved.nodes.find(item => item.id === nodeId);
-    const special = isUpscale(target) || isModel3d(target) || isVideo(target), graph = generator === undefined || special ? saved : withGenerator(saved, nodeId, generator), node = graph.nodes.find(item => item.id === nodeId);
-    const gpt = !isUpscale(node) && !isModel3d(node) && !isVideo(node) && node?.data.generator === generators.gptImage, name = isVideo(node) ? 'Video generation' : isModel3d(node) ? '3D generation' : gpt ? isDescribe(node) ? 'GPT' : 'GPT Image' : isDescribe(node) ? 'Gemini' : 'Nano Banana';
+    const retopo = isRetopo(target), model3d = isModel3d(target) || retopo, video = isVideo(target), special = isUpscale(target) || model3d || video;
+    const graph = generator === undefined || special ? saved : withGenerator(saved, nodeId, generator), node = graph.nodes.find(item => item.id === nodeId);
+    const gpt = !special && node?.data.generator === generators.gptImage, name = video ? 'Video generation' : model3d ? '3D generation' : gpt ? isDescribe(node) ? 'GPT' : 'GPT Image' : isDescribe(node) ? 'Gemini' : 'Nano Banana';
     const settings = gpt ? gptImageSettings(this.env) : nanoSettings(this.env);
     // Older pages omit the provider; new clicks carry it independently of subsequent changes to the default.
-    const model3d = isModel3d(node), video = isVideo(node), fal = video || (isUpscale(node) && upscalerOf(node) !== upscalers.nanoBanana);
+    const fal = video || (isUpscale(node) && upscalerOf(node) !== upscalers.nanoBanana);
     if (!model3d && (fal ? !upscaleSettings(this.env).fal : !settings.configured)) return { error: video ? 'Video generation isn’t set up on this site. Ask the site owner to add a fal.ai key.' : fal ? 'Topaz and SeedVR2 aren’t set up on this site yet. Choose Nano Banana, or ask the site owner to add a fal.ai key.' : `${name} isn’t set up on this site.`, status: 503 };
     if (video ? !await this.directory().videoAllowed(requester.email) : model3d ? !await this.directory().model3dAllowed(requester.email) : !await this.directory().nanoAllowed(requester.email)) return { error: video ? 'Video generation isn’t available for your account. Ask a site admin for access.' : model3d ? '3D generation isn’t available for your account. Ask a site admin for access.' : `${name} is not available for your account. Ask a site admin for access.`, status: 403 };
     const provider = gpt ? generators.gptImage : generators.nanoBanana, key = JSON.stringify([nodeId, special ? null : provider]);
-    const busy = () => this.nanoStarting.has(key) || [...this.document.getMap('runs').values()].some(run => run?.nodeId === nodeId && active(run) && (special || run.task === 'upscale' || run.task === 'model3d' || run.task === 'video' || run.provider === provider));
+    const busy = () => this.nanoStarting.has(key) || [...this.document.getMap('runs').values()].some(run => run?.nodeId === nodeId && active(run) && (special || ['upscale', 'model3d', retopoTask, 'video'].includes(run.task) || run.provider === provider));
     if (busy()) return { error: 'This prompt is already generating.', status: 409 };
     this.nanoStarting.add(key);
     try {
-      // `inputs` lists the images the run is given, for its results' details; it is read before anything is reserved.
+      // Freeze the input assets for run history before reserving anything.
       let request, inputs;
       try {
-        request = video ? videoRequest(graph, nodeId) : model3d ? model3dRequest(graph, nodeId, { tripoApi: !!this.env.TRIPO_API_KEY })
+        request = video ? videoRequest(graph, nodeId) : retopo ? retopoRequest(graph, nodeId, { tripoApi: !!this.env.TRIPO_API_KEY }) : model3d ? model3dRequest(graph, nodeId, { tripoApi: !!this.env.TRIPO_API_KEY })
           : isUpscale(node) ? upscaleRequest(graph, nodeId) : !isDescribe(node) && gpt ? gptImagePrompt(graph, nodeId) : nanoPrompt(graph, nodeId);
         inputs = runInputRecord(graph, nodeId);
       }
       catch (cause) { return { error: cause.message, status: 400 }; }
-      if (request.resolved?.provider === 'fal' && !upscaleSettings(this.env).fal) return { error: '3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.', status: 503 };
+      // Rodin uses the fal key. Spending and key pauses follow the key, not the model name.
+      const payer = model3d && request.resolved.provider === 'tripo' ? 'tripo' : model3d || fal ? 'fal' : gpt ? 'openai' : 'google';
+      if (model3d && payer === 'fal' && !upscaleSettings(this.env).fal) return { error: '3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.', status: 503 };
+      if (retopo && (!siteOrigin || !this.env.SESSION_SECRET)) return { error: 'The model input link could not be created. Reload the site and try again.', status: 503 };
       // A describe node gets one written description; it costs the team's budget but no daily images. An upscale makes one
       // image per connected image, each reserved at the largest size it could come out.
       const describe = !!request.describe, variants = variantRun(request), batched = variants || model3d;
@@ -446,10 +452,10 @@ export class BoardRoom extends YServer {
       const lanes = variants ? variantLanesFor({ gpt, imageSize: generation?.applied.imageSize }) : variantLanes;
       const measure = { promptLength: request.prompt?.length || 0, references: request.images.length + (request.mask ? 1 : 0),
         ...(generation ? gpt ? { quality: generation.gpt.quality, megapixels: generation.gpt.megapixels } : { imageSize: generation.applied.imageSize, thinking: generation.applied.nanoThinking } : {}) };
-      // Images that are missing, or too large to send and to reduce, fail here, before anything is reserved or run.
-      const problem = await this.referencesProblem(request, gpt, name);
+      // Fail before reserving if an input is missing or too large for its provider.
+      const problem = retopo ? await retopoSourceProblem(request.resolved, this.env.FILES) : await this.referencesProblem(request, gpt, name);
       if (problem) {
-        const resizeAssets = resizeRecovery(referenceInputs(request), request.inspected || [], problem);
+        const resizeAssets = retopo ? [] : resizeRecovery(referenceInputs(request), request.inspected || [], problem);
         return { error: problem, status: 400, ...(resizeAssets.length ? { resizeAssets } : {}) };
       }
       if (video) request.generation = resolveVideo(request.target, request.images);
@@ -458,8 +464,6 @@ export class BoardRoom extends YServer {
       const estimates = Array.from({ length: calls }, (_, index) => video ? request.generation.usd : model3d ? resolved.callUsd : request.upscale ? upscaleEstimate(request.upscaler, request.scale, sources[index]) : describe ? (gpt ? gptDescribeEstimate : describeEstimate)(measure) : gpt ? gptImageEstimate(measure) : nanoEstimate(measure));
       // What the calls make, for the owner's Spending window.
       const kind = video ? 'video' : model3d ? 'model3d' : request.upscale ? 'upscale' : describe ? 'describe' : gpt ? 'gpt' : 'nano';
-      // Whose key the calls run on, for the Spending chart's split by bill.
-      const payer = resolved?.provider || (fal ? 'fal' : gpt ? 'openai' : 'google');
       const reservations = [], release = async () => {
         if (batched) await this.directory().settleNanoMany(reservations.map(id => ({ id, images: 0, usd: 0 })));
         else for (const id of reservations) await this.directory().settleNano(id, { images: 0, usd: 0 });
@@ -478,7 +482,7 @@ export class BoardRoom extends YServer {
         reservations.push(reserved.reservation);
       }
       const task = video ? { task: 'video', videoModel: request.generation.model, settings: { requested: request.generation.requested, applied: request.generation.applied, unsupported: request.generation.unsupported }, usd: request.generation.usd }
-        : model3d ? { task: 'model3d', modeler: resolved.modeler, outputCount: calls, settings: { requested: resolved.requested, applied: resolved.applied, unsupported: resolved.unsupported } }
+        : model3d ? { ...(retopo ? { task: retopoTask, retopoProvider: resolved.provider } : { task: 'model3d', modeler: resolved.modeler }), outputCount: calls, settings: { requested: resolved.requested, applied: resolved.applied, unsupported: resolved.unsupported } }
         : describe ? { task: 'describe' } : request.upscale ? { task: 'upscale', scale: request.scale } : {};
       const run = { id: crypto.randomUUID(), nodeId, ...runSummary(graph, request.target), inputs, provider: gpt ? generators.gptImage : generators.nanoBanana, model: video ? request.generation.endpoint : model3d ? resolved.endpoint : request.upscale ? upscaleModels[request.upscaler] : describe ? gpt ? gptDescribeModel : describeModel : gpt ? gptImageModel : nanoModel, ...(startView(view) ? { view: startView(view) } : {}), status: 'queued', by: boardAuthor(requester) || { name: 'Teammate' }, startedAt: timestamp(), ...(calls > 1 && !request.upscale && !model3d && !video ? { variants: calls } : {}), variantsStarted: 0,
         ...runSettings(generation), ...task };
@@ -557,13 +561,16 @@ export class BoardRoom extends YServer {
     const node = readCloudGraph(this.document).nodes.find(item => item.id === nodeId);
     if (!node) return { error: `Node not found: ${nodeId}` };
     if (node.type !== 'text') return { error: 'Generate from a prompt (a text node).' };
-    if (!isSiteGenerator(node.data.generator) && !isUpscale(node) && !isModel3d(node) && !isVideo(node)) {
+    if (!isSiteGenerator(node.data.generator) && !isUpscale(node) && !isModel3d(node) && !isRetopo(node) && !isVideo(node)) {
       const answer = await this.askTabs(user, { type: 'agent-generate', nodeId });
       if (answer.error) return { error: answer.error };
       return answer.runId ? { value: { runId: answer.runId, generator: 'codex', status: 'started' } } : { error: 'This prompt is already generating.' };
     }
     const result = await this.startNano({ nodeId, requester: user, settings: true, siteOrigin, via: 'agent' });
-    return result.error ? { error: result.error } : { value: { runId: result.run.id, generator: this.document.getMap('runs').get(result.run.id).provider, status: 'running' } };
+    if (result.error) return { error: result.error };
+    const run = this.document.getMap('runs').get(result.run.id);
+    const generator = run.task === retopoTask ? run.retopoProvider === 'tripo' ? 'tripo' : 'fal' : run.provider;
+    return { value: { runId: run.id, generator, status: 'running' } };
   }
 
   async mcpCancel(runId, user) {
@@ -831,6 +838,14 @@ export class BoardRoom extends YServer {
     }
   }
 
+  startedModelCall(job, index, signal) {
+    signal.throwIfAborted();
+    const runs = this.document.getMap('runs'), run = runs.get(job.run.id);
+    if (run) this.document.transact(() => runs.set(run.id, { ...run, variantsStarted: Math.max(run.variantsStarted, index + 1) }), origin);
+    job.sent.push(index);
+    this.trackVariants(job.run.id, { sent: job.sent });
+  }
+
   async callModel3d(job, index, result, begin) {
     const { request } = job, signal = AbortSignal.any([job.controller.signal]), { resolved } = request, images = resolved.calls[index], image = images[0];
     const limits = model3dLimits(request), infos = images.map(item => request.inspected.find((_, i) => request.images[i].nodeId === item.nodeId));
@@ -851,13 +866,7 @@ export class BoardRoom extends YServer {
       signal.throwIfAborted();
       return prepared;
     };
-    const started = () => {
-      signal.throwIfAborted();
-      const runs = this.document.getMap('runs'), run = runs.get(job.run.id);
-      if (run) this.document.transact(() => runs.set(run.id, { ...run, variantsStarted: Math.max(run.variantsStarted, index + 1) }), origin);
-      job.sent.push(index);
-      this.trackVariants(job.run.id, { sent: job.sent });
-    };
+    const started = () => this.startedModelCall(job, index, signal);
     let model, getFile = model3dFile;
     if (resolved.provider === 'tripo') {
       const tripo = tripoClient({ key: this.env.TRIPO_API_KEY, endpoint: this.env.TRIPO_ENDPOINT, signal });
@@ -881,24 +890,41 @@ export class BoardRoom extends YServer {
           return send(input);
         }) });
     }
+    const label = (image.label || 'Image').slice(0, 120), repeat = Math.floor(index / (resolved.views ? 1 : resolved.inputs.length)) + 1;
+    const suffix = repeat === 1 ? ' 3D' : ` 3D ${repeat}`;
+    return this.saveModelResult(job, index, result, signal, model, url => getFile(url, options), image.asset, {
+      name: label.slice(0, 120 - suffix.length) + suffix, modeler: resolved.modeler, meshSettings: model3dOutputSettings(resolved, seed), source: { nodeId: image.nodeId, name: label },
+    });
+  }
+
+  async callRetopo(job, index, result, begin) {
+    const { request: { resolved }, siteOrigin, controller: { signal } } = job, [source] = resolved.calls[index];
+    const model = await generateRetopo({ env: this.env, resolved, source, siteOrigin, signal,
+      started: () => { this.startedModelCall(job, index, signal); begin(); },
+      onQueued: () => { result.usd = job.estimates[index]; }, onCost: usd => { result.usd = usd; },
+      waitForSlot: () => job.model3dWaits.acquire(1, signal),
+    });
+    const suffix = ' Low Poly';
+    return this.saveModelResult(job, index, result, signal, model, model.getFile, source.poster, {
+      name: source.label.slice(0, 120 - suffix.length) + suffix, retopoSettings: retopoOutputSettings(resolved), source: { nodeId: source.nodeId, name: source.label },
+    });
+  }
+
+  async saveModelResult(job, index, result, signal, model, getFile, poster, fields) {
     return this.withModel3dLane(signal, model3dMemoryBytes(0), async () => {
       let stored;
-      try { stored = await storeGeneratedModel(await getFile(model.url, options), this.env.FILES, crypto.randomUUID(), signal); }
+      try { stored = await storeGeneratedModel(await getFile(model.url), this.env.FILES, crypto.randomUUID(), signal); }
       catch (cause) { if (signal.aborted || cause instanceof NanoError) throw cause; console.error('Could not store the 3D model:', model.url, cause); throw new NanoError('upstream', `The 3D generator returned a model the board can’t store: ${String(cause?.message || cause).slice(0, 200)}`); }
-      let poster = image.asset;
       if (model.thumbnail) {
         try {
-          const thumbnail = await model3dPoster(model.thumbnail, options, getFile);
+          const thumbnail = await model3dPoster(model.thumbnail, undefined, getFile);
           const asset = `${crypto.randomUUID()}.${thumbnail.format}`;
           await this.env.FILES.put(`assets/${asset}`, thumbnail.bytes, { httpMetadata: { contentType: imageTypes[thumbnail.format] } });
           poster = asset;
         } catch (cause) { if (signal.aborted) throw cause; console.error('Could not save the 3D poster:', cause); }
       }
       if (job.cancelled || terminalRun(this.document.getMap('runs').get(job.run.id)?.status)) return;
-      const label = (image.label || 'Image').slice(0, 120), repeat = Math.floor(index / (resolved.views ? 1 : resolved.inputs.length)) + 1;
-      const suffix = repeat === 1 ? ' 3D' : ` 3D ${repeat}`;
-      if (this.placeOutput(job, index, stored.asset, undefined, { name: label.slice(0, 120 - suffix.length) + suffix, poster, modeler: resolved.modeler,
-        meshSettings: model3dOutputSettings(resolved, seed), source: { nodeId: image.nodeId, name: label }, bytes: stored.bytes, usd: result.usd })) result.placed++;
+      if (this.placeOutput(job, index, stored.asset, undefined, { ...fields, ...(poster ? { poster } : {}), bytes: stored.bytes, usd: result.usd })) result.placed++;
     });
   }
 
@@ -1096,7 +1122,7 @@ export class BoardRoom extends YServer {
   async runNano(job) {
     if (job.request.video) return this.runVideo(job);
     const { run, request, controller } = job, fallback = job.measure || { promptLength: request.prompt?.length || 0, references: request.images.length + (request.mask ? 1 : 0) };
-    const name = request.model3d ? '3D generation' : request.upscale ? 'The upscale' : run.provider === generators.gptImage ? request.describe ? 'GPT' : 'GPT Image' : request.describe ? 'Gemini' : 'Nano Banana';
+    const name = request.retopo ? 'Retopology' : request.model3d ? '3D generation' : request.upscale ? 'The upscale' : run.provider === generators.gptImage ? request.describe ? 'GPT' : 'GPT Image' : request.describe ? 'Gemini' : 'Nano Banana';
     const variants = variantRun(request), limit = request.model3d ? 14 * 60 * 1000 : variants ? variantRunTimeout(job.reservations.length, job.lanes) : nanoTimeout;
     const late = `${name} took longer than ${Math.round(limit / 60000)} minutes. Try again.`;
     const results = job.reservations.map(() => ({ placed: 0, usd: 0 }));
@@ -1111,7 +1137,7 @@ export class BoardRoom extends YServer {
     };
     try {
       const gpt = run.provider === generators.gptImage, purpose = referencePurpose(request, gpt);
-      const infos = request.inspected ||= await this.inspectReferences(referenceInputs(request));
+      const infos = request.retopo ? [] : (request.inspected ||= await this.inspectReferences(referenceInputs(request)));
       timer = setTimeout(() => { job.queueTimedOut = true; controller.abort(); }, queueWaitTimeout(limit));
       let calls;
       if (request.model3d) {
@@ -1119,7 +1145,7 @@ export class BoardRoom extends YServer {
         job.model3dWaits = new MemoryBudget(4);
         job.seeds = new Set();
         job.sent = [];
-        calls = await Promise.allSettled(results.map((result, index) => this.callModel3d(job, index, result, begin)));
+        calls = await Promise.allSettled(results.map((result, index) => request.retopo ? this.callRetopo(job, index, result, begin) : this.callModel3d(job, index, result, begin)));
       } else {
         const rawBytes = Math.min(infos.reduce((sum, info) => sum + (info?.bytes || 0), 0), referenceLimits[purpose].totalBytes ?? Infinity);
         const encoded = base64Bytes(rawBytes), output = expectedOutputBytes({ gpt, imageSize: run.settings?.applied.imageSize, describe: request.describe });

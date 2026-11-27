@@ -1,5 +1,5 @@
 import * as Y from 'yjs';
-import { validOrder } from '../graph.mjs';
+import { isRetopo, validOrder } from '../graph.mjs';
 import { isAnnotation, canAttachStamp, reconcileStampAttachments } from './annotations.mjs';
 import { boardPages, defaultPages, maxPages, pageResolver, validPageId } from './pages.mjs';
 import { validLayer } from './layers.mjs';
@@ -163,7 +163,8 @@ function acceptedEdges(entries, nodes, samePage) {
   const candidates = entries.filter(([, edge]) => {
     const source = nodes.get(edge.source), target = nodes.get(edge.target);
     // Connections lead into prompts, to generated results, or from a 3D model to an angle saved from it.
-    return source && target && !isAnnotation(source) && !isAnnotation(target) && (target.type === 'text' || target.data.runId || (source.type === 'model' && target.type === 'image')) && samePage(source, target);
+    return source && target && !isAnnotation(source) && !isAnnotation(target) && (target.type === 'text' || target.data.runId || (source.type === 'model' && target.type === 'image'))
+      && (!isRetopo(target) || source.type === 'model') && samePage(source, target);
   });
   // Without a cycle every candidate survives, which is what the edge-by-edge check below would decide.
   if (acyclic(candidates)) return candidates;
@@ -277,7 +278,7 @@ export class CloudGraphReader {
         }
         const value = nodeValue(id, node);
         if (!old) { added.add(id); this.structural = true; }
-        else if (old.type !== value.type || old.page !== value.page || old.data.runId !== value.data.runId) this.structural = true;
+        else if (old.type !== value.type || old.page !== value.page || old.data.runId !== value.data.runId || isRetopo(old) !== isRetopo(value)) this.structural = true;
         this.values.set(id, value); this.anchors.set(id, node.get('stampAttachment'));
         if (value.type === 'stamp') this.stamps.set(id, value); else this.stamps.delete(id);
       }

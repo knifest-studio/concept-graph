@@ -59,6 +59,11 @@ export function tripoClient({ key, endpoint: override, signal = AbortSignal.time
       await delay(Number.isFinite(ms) ? Math.min(Math.max(0, ms), maxWaitMs) : 1000 * 2 ** attempt, signal);
     }
   }
+  async function createTask(path, input) {
+    const data = await request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
+    if (!token(data?.task_id)) throw new NanoError('upstream', 'Tripo API returned no task ID.');
+    return data.task_id;
+  }
 
   return {
     // https://developers.tripo3d.ai/en/docs/files
@@ -71,11 +76,9 @@ export function tripoClient({ key, endpoint: override, signal = AbortSignal.time
       return data.file_token;
     },
     // https://developers.tripo3d.ai/en/docs/generation-multiview-to-model/p
-    async create(input) {
-      const data = await request('/generation/multiview-to-model', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
-      if (!token(data?.task_id)) throw new NanoError('upstream', 'Tripo API returned no task ID.');
-      return data.task_id;
-    },
+    create: input => createTask('/generation/multiview-to-model', input),
+    // https://developers.tripo3d.ai/en/docs/mesh-decimate.md
+    decimate: input => createTask('/mesh/decimate', input),
     // https://developers.tripo3d.ai/en/docs/task-lifecycle and https://developers.tripo3d.ai/en/docs/task-query
     // Tripo documents no cancel endpoint. An aborted board run stops polling and retains the accepted task's estimate.
     async wait(taskId, onCost) {

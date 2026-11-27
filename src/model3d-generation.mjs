@@ -11,6 +11,11 @@
 // https://developers.tripo3d.ai/en/docs/generation-multiview-to-model/p, https://developers.tripo3d.ai/en/pricing
 // H3.5 exists only on Tripo's own API, and only on its China-mainland platform
 // (https://developers.tripo3d.com/en/docs/models-and-versions vs https://developers.tripo3d.ai/en/docs/models-and-versions).
+// Meshy on fal, read 2026-11-27:
+// https://fal.ai/models/meshy/v7.1/image-to-3d/llms.txt and /meshy/v7.1/multi-image-to-3d ($0.80 untextured, $1.20 textured;
+//   topology quad/triangle remesh, target_polycount 100–300,000 (default 30,000), enable_pbr, pose_mode a-pose/t-pose, 1–4 images)
+// https://fal.ai/models/meshy/t2.5/image-to-3d/llms.txt (Smart Topology: triangles only, parts split, target_polycount 100–30,000
+//   (default 15,000); $0.20 untextured, $0.60 textured, PBR included)
 // The other fal models, read 2026-11-27:
 // https://fal.ai/models/fal-ai/hunyuan-3d/v3.1/pro/image-to-3d/llms.txt ($0.375; +$0.15 each for PBR, extra views and a custom
 //   face count; generate_type Geometry = no texture; face_count 40,000–1,500,000; front plus back/left/right views)
@@ -20,7 +25,7 @@
 //   from fixed quad and triangle counts, up to 1M triangles on Extreme-Low–Medium and 20K–2M on High–Extreme-High; up to 5
 //   images of one object)
 
-export const modelers = Object.freeze({ hunyuan: 'hunyuan', trellis: 'trellis', rodin: 'rodin', tripo: 'tripo', tripoSmart: 'tripoSmart' });
+export const modelers = Object.freeze({ hunyuan: 'hunyuan', trellis: 'trellis', rodin: 'rodin', tripo: 'tripo', tripoSmart: 'tripoSmart', meshy: 'meshy', meshySmart: 'meshySmart' });
 // Nodes saved before a model was stored meant Hunyuan; new nodes store their choice.
 export const modelerOf = node => Object.values(modelers).includes(node?.data?.modeler) ? node.data.modeler : modelers.hunyuan;
 export const newModeler = modelers.tripo;
@@ -37,8 +42,9 @@ export const tripoVersions = Object.freeze({
 const versionsOf = { tripo: ['h3.1'], tripoSmart: ['p2', 'p1'] };
 export const model3dVersions = modeler => versionsOf[modeler] || [];
 // The run's endpoint for the plain one-image call; a resolved node names its real endpoint.
-export const model3dModels = Object.freeze({ hunyuan: 'fal-ai/hunyuan-3d/v3.1/pro/image-to-3d', trellis: 'fal-ai/trellis-2', rodin: 'fal-ai/hyper3d/rodin/v2.5', tripo: 'tripo3d/h3.1/image-to-3d', tripoSmart: 'tripo3d/p2/image-to-3d' });
+export const model3dModels = Object.freeze({ hunyuan: 'fal-ai/hunyuan-3d/v3.1/pro/image-to-3d', trellis: 'fal-ai/trellis-2', rodin: 'fal-ai/hyper3d/rodin/v2.5', tripo: 'tripo3d/h3.1/image-to-3d', tripoSmart: 'tripo3d/p2/image-to-3d', meshy: 'meshy/v7.1/image-to-3d', meshySmart: 'meshy/t2.5/image-to-3d' });
 export const model3dNames = Object.freeze({
+  'meshy/v7.1/image-to-3d': 'Meshy 7.1', 'meshy/v7.1/multi-image-to-3d': 'Meshy 7.1 multi-image', 'meshy/t2.5/image-to-3d': 'Meshy T2.5',
   [model3dModels.hunyuan]: 'Hunyuan 3D 3.1 Pro', [model3dModels.trellis]: 'TRELLIS 2', [model3dModels.rodin]: 'Rodin Gen-2.5',
   'tripo3d/h3.1/image-to-3d': 'Tripo H3.1', 'tripo3d/h3.1/multiview-to-3d': 'Tripo H3.1 multiview',
   'tripo3d/p2/image-to-3d': 'Tripo Smart Mesh P2', 'tripo3d/p1/image-to-3d': 'Tripo Smart Mesh P1',
@@ -50,13 +56,17 @@ export const meshResolutions = Object.freeze([512, 1024, 1536]);
 export const rodinTiers = Object.freeze({ 'extreme-low': 'Gen-2.5-Extreme-Low', low: 'Gen-2.5-Low', medium: 'Gen-2.5-Medium', high: 'Gen-2.5-High', 'extreme-high': 'Gen-2.5-Extreme-High' });
 export const modelSpecs = Object.freeze({
   hunyuan: { textures: ['none', 'standard'], pbr: true, pbrOff: true, faces: [40000, 1500000], views: 'roles' },
+  // Meshy 7.1 reads the first image as the front and the rest in any order (https://docs.meshy.ai/en/api/multi-image-to-3d, read 2026-11-27).
+  meshy: { textures: ['none', 'standard'], pbr: true, quad: true, faces: [100, 300000], quadFaces: [100, 300000], views: 'front', poses: true },
+  meshySmart: { textures: ['none', 'standard'], pbr: true, faces: [100, 30000], poses: true },
   trellis: { resolutions: meshResolutions, faces: [5000, 2000000], facesLabel: 'Vertices' },
   rodin: { textures: ['none', 'standard'], pbr: true, quad: true, tiers: Object.keys(rodinTiers), faceOptions: { quad: [4000, 8000, 18000, 50000, 100000, 200000], triangle: [2000, 20000, 50000, 150000, 500000, 1000000, 2000000] }, views: 'images' },
 });
 // Rodin's lower tiers stop at 1M triangles; its two highest start at 20K.
 const rodinFaces = (tier, quad) => modelSpecs.rodin.faceOptions[quad ? 'quad' : 'triangle'].filter(count => quad || (['high', 'extreme-high'].includes(tier) ? count >= 20000 : count <= 1000000));
 export const model3dDefaults = Object.freeze({ meshTexture: 'standard', meshPbr: true, meshGeometry: 'standard', meshQuad: false, meshCount: 1, meshInputs: 'separate', meshResolution: 1024, meshTier: 'high' });
-export const model3dSettingsKeys = Object.freeze(['meshVersion', 'meshTexture', 'meshPbr', 'meshGeometry', 'meshQuad', 'meshFaces', 'meshCount', 'meshInputs', 'meshResolution', 'meshTier']);
+export const model3dSettingsKeys = Object.freeze(['meshVersion', 'meshTexture', 'meshPbr', 'meshGeometry', 'meshQuad', 'meshFaces', 'meshCount', 'meshInputs', 'meshResolution', 'meshTier', 'meshPose']);
+export const meshPoses = Object.freeze(['as-is', 'a-pose', 't-pose']);
 const maxFaces = 5000000;
 const geometryQualities = ['standard', 'detailed'];
 const isVersion = value => typeof value === 'string' && Object.hasOwn(tripoVersions, value);
@@ -94,6 +104,7 @@ export function validateModel3d(data) {
   if (data.meshCount !== undefined && !model3dCounts.includes(data.meshCount)) throw new Error('Invalid number of 3D models.');
   if (data.meshInputs !== undefined && !meshInputModes.includes(data.meshInputs)) throw new Error('Invalid 3D input mode.');
   if (data.meshResolution !== undefined && !meshResolutions.includes(data.meshResolution)) throw new Error('Invalid 3D resolution.');
+  if (data.meshPose !== undefined && !meshPoses.includes(data.meshPose)) throw new Error('Invalid 3D pose.');
   if (data.meshTier !== undefined && !Object.hasOwn(rodinTiers, data.meshTier)) throw new Error('Invalid 3D quality tier.');
   if (data.meshViews !== undefined && (!data.meshViews || typeof data.meshViews !== 'object' || Array.isArray(data.meshViews) || Object.keys(data.meshViews).length > 1000
     || Object.entries(data.meshViews).some(([id, view]) => !id || id.length > 120 || !meshViews.includes(view)))) throw new Error('Invalid 3D views.');
@@ -103,7 +114,7 @@ const meshSettingChecks = {
   version: isVersion, texture: value => meshTextures.includes(value), pbr: value => typeof value === 'boolean',
   geometry: value => geometryQualities.includes(value), quad: value => typeof value === 'boolean',
   faces: value => integerIn(value, 1, maxFaces), views: value => integerIn(value, 2, 4), seed: value => integerIn(value, 0, 65535),
-  resolution: value => meshResolutions.includes(value), tier: value => typeof value === 'string' && Object.hasOwn(rodinTiers, value),
+  resolution: value => meshResolutions.includes(value), tier: value => typeof value === 'string' && Object.hasOwn(rodinTiers, value), pose: value => ['a-pose', 't-pose'].includes(value),
 };
 export function validateMeshSettings(settings) {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)
@@ -111,7 +122,7 @@ export function validateMeshSettings(settings) {
 }
 
 export const model3dReasons = Object.freeze({
-  viewsModel: 'This model makes one model per image. Choose Tripo HD, Hunyuan or Rodin to combine views, or switch to Each image.',
+  viewsModel: 'This model makes one model per image. Choose Tripo HD, Meshy, Hunyuan or Rodin to combine views, or switch to Each image.',
   viewsCount: 'Views need 2–4 images of the same object.',
   viewsFront: 'Choose which image is the Front view.',
   viewsTripoKey: 'Smart Mesh views run on Tripo’s own API, and this site has no Tripo API key yet.',
@@ -128,6 +139,8 @@ export function model3dCallUsd(modeler, applied) {
   if (modeler === modelers.tripoSmart) return { none: 1, standard: 1.1, detailed: 1.2, extreme: 1.3 }[texture];
   if (modeler === modelers.hunyuan) return (375 + (applied.meshPbr ? 150 : 0) + (applied.meshViews ? 150 : 0) + (applied.meshFaces !== 'auto' ? 150 : 0)) / 1000;
   if (modeler === modelers.trellis) return { 512: .25, 1024: .30, 1536: .35 }[applied.meshResolution];
+  if (modeler === modelers.meshy) return texture === 'none' ? .80 : 1.20;
+  if (modeler === modelers.meshySmart) return texture === 'none' ? .20 : .60;
   return .40;
 }
 
@@ -154,6 +167,7 @@ export function resolveModel3d(node, images = [], { tripoApi = true } = {}) {
   if (spec.geometry) applied.meshGeometry = requested.meshGeometry === 'detailed' ? 'detailed' : 'standard';
   if (spec.resolutions) applied.meshResolution = spec.resolutions.includes(requested.meshResolution) ? requested.meshResolution : 1024;
   if (spec.tiers) applied.meshTier = spec.tiers.includes(requested.meshTier) ? requested.meshTier : 'high';
+  if (spec.poses) applied.meshPose = meshPoses.includes(requested.meshPose) ? requested.meshPose : 'as-is';
   applied.meshQuad = !!spec.quad && requested.meshQuad === true;
   if (spec.faceOptions) {
     // The nearest count the tier and topology allow, measured on a log scale (12,000 lands on 8K or 18K, not 50K).
@@ -172,7 +186,10 @@ export function resolveModel3d(node, images = [], { tripoApi = true } = {}) {
     else if (applied[key] !== requested[key]) unsupported[key] = 'clamped';
   }
   const issues = [], issue = (reason, list = []) => issues.push({ reason, nodeIds: list.map(image => image.nodeId) });
-  const roles = spec.views === 'roles', inputs = views && roles ? viewInputs(node, images) : images;
+  const roles = spec.views === 'roles', frontOnly = spec.views === 'front';
+  // A front-only model takes the image someone marked Front (else the first) as the front, then the rest as they come.
+  const frontId = frontOnly && (images.find(image => node.data.meshViews?.[image.nodeId] === 'front') || images[0])?.nodeId;
+  const inputs = views && roles ? viewInputs(node, images) : views && frontOnly ? images.map(image => ({ ...image, view: image.nodeId === frontId ? 'front' : 'other' })) : images;
   if (!inputs.length) issue(model3dReasons.none);
   if (inputs.length > maxModel3dImages) issue(model3dReasons.many, inputs);
   if (views) {
@@ -186,13 +203,15 @@ export function resolveModel3d(node, images = [], { tripoApi = true } = {}) {
       const repeated = [...taken.values()].filter(list => list.length > 1).flat();
       if (repeated.length) issue(model3dReasons.viewsDuplicate, repeated);
       applied.meshViews = Object.fromEntries(inputs.map(input => [input.nodeId, input.view]));
-    } else if (spec.views) applied.meshViews = Object.fromEntries(inputs.map((input, index) => [input.nodeId, meshViews[index] || 'right']));
+    } else if (frontOnly) applied.meshViews = frontId ? { [frontId]: 'front' } : {};
+    else if (spec.views) applied.meshViews = Object.fromEntries(inputs.map((input, index) => [input.nodeId, meshViews[index] || 'right']));
   }
   // One call per image (or one for all views), repeated for the number of models.
-  const groups = views ? (inputs.length ? [roles ? [...inputs].sort((a, b) => meshViews.indexOf(a.view) - meshViews.indexOf(b.view)) : inputs] : []) : inputs.map(input => [input]);
+  const groups = views ? (inputs.length ? [roles ? [...inputs].sort((a, b) => meshViews.indexOf(a.view) - meshViews.indexOf(b.view)) : frontOnly ? [...inputs].sort((a, b) => Number(b.view === 'front') - Number(a.view === 'front')) : inputs] : []) : inputs.map(input => [input]);
   const calls = Array.from({ length: applied.meshCount }, () => groups).flat();
   // Multiview Smart Mesh is the one call that goes to Tripo itself rather than fal.
-  const endpoint = provider === 'tripo' ? `tripo/${spec.tripoModel}/multiview-to-model` : tripo ? `${spec.path}/${views && spec.views ? 'multiview' : 'image'}-to-3d` : model3dModels[modeler];
+  const endpoint = provider === 'tripo' ? `tripo/${spec.tripoModel}/multiview-to-model` : tripo ? `${spec.path}/${views && spec.views ? 'multiview' : 'image'}-to-3d`
+    : modeler === modelers.meshy && views && spec.views ? 'meshy/v7.1/multi-image-to-3d' : model3dModels[modeler];
   const callUsd = model3dCallUsd(modeler, applied), usd = Math.round(calls.length * callUsd * 10000) / 10000;
   return { modeler, tripo, provider, version: applied.meshVersion, spec, endpoint, requested, applied, unsupported, inputs, views, calls, issues, blocked: !!issues.length, callUsd, usd };
 }
@@ -233,6 +252,13 @@ export function model3dInput(resolved, urls, seed) {
     } else input.image_url = urls[0];
     return input;
   }
+  if (modeler === modelers.meshy || modeler === modelers.meshySmart) {
+    const input = { ...(views ? { image_urls: urls } : { image_url: urls[0] }), should_texture: a.meshTexture !== 'none', enable_pbr: !!a.meshPbr };
+    if (a.meshPose !== 'as-is') input.pose_mode = a.meshPose;
+    if (a.meshFaces !== 'auto') input.target_polycount = a.meshFaces;
+    if (modeler === modelers.meshy) Object.assign(input, { topology: a.meshQuad ? 'quad' : 'triangle', should_remesh: true });
+    return input;
+  }
   if (modeler === modelers.trellis) return { image_url: urls[0], resolution: a.meshResolution, ...(a.meshFaces !== 'auto' ? { decimation_target: a.meshFaces } : {}), ...(seed !== undefined ? { seed } : {}) };
   if (modeler === modelers.rodin) return { image_urls: views ? urls : [urls[0]], geometry_file_format: 'glb', material: a.meshTexture === 'none' ? 'None' : a.meshPbr ? 'PBR' : 'Shaded', tier: rodinTiers[a.meshTier],
     ...(a.meshFaces !== 'auto' ? { quality_mesh_option: `${countLabel(a.meshFaces)} ${a.meshQuad ? 'Quad' : 'Triangle'}` } : {}), ...(seed !== undefined ? { seed } : {}) };
@@ -247,5 +273,5 @@ export function model3dOutputSettings(resolved, seed) {
   const { applied } = resolved;
   return Object.fromEntries(Object.entries({ version: applied.meshVersion, texture: applied.meshTexture, pbr: applied.meshPbr, geometry: applied.meshGeometry, quad: resolved.spec.quad || resolved.tripo ? applied.meshQuad : undefined,
     faces: applied.meshFaces === 'auto' ? undefined : applied.meshFaces, views: resolved.views && resolved.spec.views ? resolved.inputs.length : undefined,
-    resolution: applied.meshResolution, tier: applied.meshTier, seed }).filter(([, value]) => value !== undefined));
+    resolution: applied.meshResolution, tier: applied.meshTier, pose: applied.meshPose === 'as-is' ? undefined : applied.meshPose, seed }).filter(([, value]) => value !== undefined));
 }
