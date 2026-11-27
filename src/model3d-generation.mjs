@@ -122,7 +122,6 @@ export function validateMeshSettings(settings) {
 }
 
 export const model3dReasons = Object.freeze({
-  viewsModel: 'This model makes one model per image. Choose Tripo HD, Meshy, Hunyuan or Rodin to combine views, or switch to Each image.',
   viewsCount: 'Views need 2–4 images of the same object.',
   viewsFront: 'Choose which image is the Front view.',
   viewsTripoKey: 'Smart Mesh views run on Tripo’s own API, and this site has no Tripo API key yet.',
@@ -156,9 +155,10 @@ export function resolveModel3d(node, images = [], { tripoApi = true } = {}) {
   const requested = { ...model3dDefaults, ...Object.fromEntries(model3dSettingsKeys.filter(key => data[key] !== undefined).map(key => [key, data[key]])) };
   if (data.meshViews !== undefined) requested.meshViews = data.meshViews;
   const versions = model3dVersions(modeler), version = versions.includes(requested.meshVersion) ? requested.meshVersion : versions[0];
-  const spec = tripo ? tripoVersions[version] : modelSpecs[modeler], views = requested.meshInputs === 'views';
+  // Views someone chose on another model stay stored for when they switch back; a model without views uses Each image.
+  const spec = tripo ? tripoVersions[version] : modelSpecs[modeler], views = requested.meshInputs === 'views' && !!spec.views;
   const provider = views && spec.tripoModel ? 'tripo' : 'fal';
-  const applied = { meshCount: model3dCounts.includes(requested.meshCount) ? requested.meshCount : 1, meshInputs: requested.meshInputs };
+  const applied = { meshCount: model3dCounts.includes(requested.meshCount) ? requested.meshCount : 1, meshInputs: views ? 'views' : 'separate' };
   if (tripo) applied.meshVersion = version;
   if (spec.textures) applied.meshTexture = spec.textures.includes(requested.meshTexture) ? requested.meshTexture
     : requested.meshTexture === 'none' ? 'none' : spec.textures.includes('detailed') ? 'detailed' : 'standard';
@@ -193,8 +193,7 @@ export function resolveModel3d(node, images = [], { tripoApi = true } = {}) {
   if (!inputs.length) issue(model3dReasons.none);
   if (inputs.length > maxModel3dImages) issue(model3dReasons.many, inputs);
   if (views) {
-    if (!spec.views) issue(model3dReasons.viewsModel);
-    else if (spec.tripoModel && !tripoApi) issue(model3dReasons.viewsTripoKey);
+    if (spec.tripoModel && !tripoApi) issue(model3dReasons.viewsTripoKey);
     if (inputs.length && (inputs.length < 2 || inputs.length > maxModel3dImages)) issue(model3dReasons.viewsCount, inputs);
     if (roles) {
       if (inputs.length >= 2 && !inputs.some(input => input.view === 'front')) issue(model3dReasons.viewsFront, inputs);

@@ -1964,8 +1964,6 @@ export default {
   "A-pose": "A-поза",
   "T-pose": "T-поза",
   "Pose": "Поза",
-  "Tripo HD, Meshy 7.1, Hunyuan and Rodin can combine views.": "Поєднувати ракурси вміють Tripo HD, Meshy 7.1, Hunyuan і Rodin.",
-  "This model makes one model per image. Choose Tripo HD, Meshy, Hunyuan or Rodin to combine views, or switch to Each image.": "Ця модель робить окрему модель із кожного зображення. Виберіть Tripo HD, Meshy, Hunyuan або Rodin, щоб поєднати ракурси, або перемкніть на «Кожне фото окремо».",
   "Turn connected or selected dense 3D models into clean low-poly ones": "Перетворити під’єднані або вибрані щільні 3D-моделі на чисті лоу-полі",
   "Add Retopology node": "Додати ноду ретопології",
   "Retopology": "Ретопологія",

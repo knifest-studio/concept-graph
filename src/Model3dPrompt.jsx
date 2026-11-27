@@ -62,7 +62,7 @@ function Polycount({ resolved, disabled, set, name }) {
   const label = spec.facesLabel === 'Vertices' ? t('Vertices') : t('Polycount');
   if (spec.faceOptions) return <label className="mesh-field mesh-faces"><span>{label}</span><select value={applied.meshFaces === 'auto' ? 'auto' : String(applied.meshFaces)} disabled={disabled}
     onChange={event => set({ meshFaces: event.target.value === 'auto' ? undefined : Number(event.target.value) })}><option value="auto">{t('Auto')}</option>{rodinFaceOptions(applied).map(value => <option key={value} value={value}>{count(value)}</option>)}</select></label>;
-  return <FacesField value={requested.meshFaces} range={[low, high]} start={applied.meshQuad ? 10000 : high >= 1000000 ? 100000 : 5000} label={label} autoTip={t('{model} picks the polycount itself', { model: name })}
+  return <FacesField value={requested.meshFaces === undefined ? undefined : applied.meshFaces} range={[low, high]} start={applied.meshQuad ? 10000 : high >= 1000000 ? 100000 : 5000} label={label} autoTip={t('{model} picks the polycount itself', { model: name })}
     disabled={disabled} onChange={value => set({ meshFaces: value })}/>;
 }
 
@@ -85,8 +85,13 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
   const unset = !state.falReady, blocked = unset || !state.ready || resolved.blocked;
   const runTip = unset ? t('3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.') : !state.ready ? state.note : resolved.blocked ? t(resolved.issues[0].reason)
     : t('Generate {models} with {model} · about ${price}', { models: plural(models, '{count} model', '{count} models'), model: version, price });
-  const canCancel = state.starting || state.byName === state.userName, views = requested.meshInputs === 'views', versions = model3dVersions(modeler);
-  const viewsOk = !!spec.views && (!spec.tripoModel || state.tripoApi), roles = spec.views === 'roles', clamps = clampLines(resolved), hidden = data.settingsHidden === true, toggle = hidden ? t('Show settings') : t('Hide settings');
+  const canCancel = state.starting || state.byName === state.userName, views = resolved.views, versions = model3dVersions(modeler);
+  const roles = spec.views === 'roles', clamps = clampLines(resolved), hidden = data.settingsHidden === true, toggle = hidden ? t('Show settings') : t('Hide settings');
+  // Meshy 7.1 only asks which image is the front. The new front swaps sides with the old one, so the sides set for Tripo HD
+  // or Hunyuan are still there after switching back.
+  const sideOf = image => data.meshViews?.[image.nodeId] ?? meshViews[state.images.indexOf(image)] ?? 'right';
+  const pickFront = image => { const before = state.images.find(other => resolved.inputs.find(input => input.nodeId === other.nodeId)?.view === 'front');
+    if (image && before && image !== before) set({ meshViews: { ...data.meshViews, [image.nodeId]: 'front', [before.nodeId]: sideOf(image) } }); };
   const failed = ['error', 'failed'].includes(state.status) && <div className="node-error" role="alert">{t(state.error)}</div>;
   const chips = <div className="upscale-options" role="radiogroup" aria-label={t('3D generator')}>{modelerOrder.map(key => <button type="button" role="radio" key={key} data-analytics-name={`3D generator: ${modelerAnalytics[key]}`}
     aria-checked={modeler === key} data-tooltip={t(modelerTips[key])} disabled={disabled} onClick={() => canvas.setModeler(id, key)}>{modelerLabels[key]}</button>)}</div>;
@@ -98,14 +103,14 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
     {versions.length > 0 && <Segments label={t('Model')} value={applied.meshVersion} disabled={disabled} onChange={value => set({ meshVersion: value })} options={versions.map(key => [key, tripoVersions[key].name])}/>}
     <section className="mesh-inputs" aria-label={t('Inputs')}>
       <Segments label={t('Images')} value={views ? 'views' : 'separate'} disabled={disabled} onChange={value => set({ meshInputs: value === 'views' ? 'views' : undefined })}
-        options={[['separate', t('Each image'), t('Every image becomes its own model.')], ...viewsOk || views ? [['views', t('Multiview'), viewsOk ? t('2–4 images of the same object from different sides make one model.') : t('Tripo HD, Meshy 7.1, Hunyuan and Rodin can combine views.')]] : []]}/>
+        options={[['separate', t('Each image'), t('Every image becomes its own model.')], ...spec.views ? [['views', t('Multiview'), t('2–4 images of the same object from different sides make one model.')]] : []]}/>
       {state.images.length ? state.images.map(image => {
         const input = resolved.inputs.find(item => item.nodeId === image.nodeId) || image, reasons = resolved.issues.filter(issue => issue.nodeIds.includes(image.nodeId)).map(issue => t(issue.reason));
         return <div key={image.nodeId} className={`mesh-input${views ? ' with-view' : ''}${reasons.length ? ' unsupported' : ''}`}>
           {image.asset ? <img src={assetUrl(image.asset)} alt="" loading="lazy" draggable="false"/> : <span className="mesh-input-empty"/>}<span className="mesh-input-number">#{image.number}</span>
           {views && roles ? <select aria-label={t('View of image #{number}', { number: image.number })} value={input.view} disabled={disabled} onChange={event => canvas.setMeshView(id, image.nodeId, event.target.value)}>{meshViews.map(view => <option key={view} value={view}>{t(viewLabels[view])}</option>)}</select>
             : views && spec.views === 'front' ? <select aria-label={t('View of image #{number}', { number: image.number })} value={input.view} disabled={disabled}
-              onChange={event => { const front = event.target.value === 'front' ? image.nodeId : state.images.find(other => other.nodeId !== image.nodeId)?.nodeId; if (front) set({ meshViews: { [front]: 'front' } }); }}>
+              onChange={event => pickFront(event.target.value === 'front' ? image : state.images.find(other => other.nodeId !== image.nodeId))}>
               <option value="front">{t('Front')}</option><option value="other">{t('Another side')}</option></select>
             : <span className="mesh-input-name">{image.label}</span>}
           <button type="button" className="mesh-input-remove" disabled={disabled} aria-label={t('Disconnect image #{number}', { number: image.number })} data-tooltip={t('Disconnect image #{number}', { number: image.number })} onClick={() => canvas.disconnectModel3d(id, image.nodeId)}><Icon name="close" size={12}/></button>

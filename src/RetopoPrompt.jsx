@@ -76,11 +76,11 @@ export function RetopoPrompt({ id, data, assetUrl, Icon }) {
     </section>
     <div className="mesh-settings">
       <Segments label={t('Topology')} value={applied.retopoTopology} disabled={disabled} onChange={value => set({ retopoTopology: value === 'quad' ? undefined : value })} options={spec.topologies.map(key => [key, t(topologyLabels[key])])}/>
-      <FacesField value={requested.retopoFaces} range={[low, high]} start={provider === retopoProviders.rodin ? 4000 : 5000} fallback={provider === retopoProviders.rodin ? 4000 : undefined} label={t('Polycount')}
+      <FacesField value={requested.retopoFaces === undefined ? undefined : applied.retopoFaces} range={[low, high]} start={provider === retopoProviders.rodin ? 4000 : 5000} fallback={provider === retopoProviders.rodin ? 4000 : undefined} label={t('Polycount')}
         autoTip={provider === retopoProviders.rodin ? undefined : t('{model} picks the polycount itself', { model: 'Tripo' })} disabled={disabled} onChange={value => set({ retopoFaces: value })}/>
       {spec.resolutions && <Segments label={t('Resolution')} value={applied.retopoResolution} disabled={disabled} onChange={value => set({ retopoResolution: value === 'Basic' ? undefined : value })} options={retopoResolutions.map(key => [key, key === 'High' ? t('High detail') : t('Basic detail')])}/>}
       {applied.retopoUv !== undefined && spec.uv?.includes(applied.retopoVersion) && <label className="mesh-check mesh-pbr"><input type="checkbox" checked={applied.retopoUv} disabled={disabled} onChange={event => set({ retopoUv: event.target.checked ? undefined : false })}/>{t('Unwrap UVs')}</label>}
-      {applied.retopoBake !== undefined && <label className="mesh-check mesh-pbr"><input type="checkbox" checked={applied.retopoBake} disabled={disabled} onChange={event => set({ retopoBake: event.target.checked ? undefined : false })}/>{t('Keep textures')}</label>}
+      {applied.retopoBake !== undefined && (spec.bake === true || spec.bake.includes(applied.retopoVersion)) && <label className="mesh-check mesh-pbr"><input type="checkbox" checked={applied.retopoBake} disabled={disabled} onChange={event => set({ retopoBake: event.target.checked ? undefined : false })}/>{t('Keep textures')}</label>}
     </div>
     {clampLines(resolved).map(line => <small className="mesh-clamp" key={line}>{line}</small>)}
     {resolved.issues.filter(issue => !issue.nodeIds.length && state.models.length).map((issue, index) => <small className="mesh-issue" role="alert" key={index}>{t(issue.reason)}</small>)}

@@ -43,9 +43,10 @@ test('multiview puts front first and preserves empty slots even when connections
   assert.deepEqual(resolved.calls.map(call => call.map(image => image.nodeId)), [['b', 'a'], ['b', 'a']]);
   assert.deepEqual(model3dInput(resolved, ['front', 'back'], 1).image_urls, ['front', '', 'back']);
   assert.deepEqual(model3dOutputSettings(resolved, 1), { version: 'h3.1', texture: 'standard', pbr: true, geometry: 'standard', quad: true, views: 2, seed: 1 });
-  const blocked = resolve('trellis', settings, images.slice(0, 2));
-  assert.equal(blocked.issues[0].reason, model3dReasons.viewsModel);
-  assert.throws(() => model3dInput(blocked, []), /Each image/);
+  // A model without views keeps the stored choice for later but makes one model per image now.
+  const trellis = resolve('trellis', settings, images.slice(0, 2));
+  assert.equal(trellis.blocked, false); assert.equal(trellis.views, false); assert.equal(trellis.applied.meshInputs, 'separate');
+  assert.deepEqual(trellis.calls.map(call => call.map(image => image.nodeId)), [['a'], ['b'], ['a'], ['b']]);
   assert.equal(resolve('tripo', { ...settings, meshViews: { a: 'back', b: 'back' } }, images.slice(0, 2)).issues[0].reason, model3dReasons.viewsFront);
   assert.equal(resolve('tripo', { ...settings, meshViews: { a: 'front', b: 'front' } }, images.slice(0, 2)).issues[0].reason, model3dReasons.viewsDuplicate);
 });
