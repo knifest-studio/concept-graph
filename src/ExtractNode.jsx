@@ -4,6 +4,7 @@ import { useCanvas, useCanvasValue, useDetail } from './canvas-context.jsx';
 import { shallowEqual, nodeStarting } from './canvas-store.mjs';
 import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { lodHandleProps } from './canvas.mjs';
+import { Port } from './port.jsx';
 import { useCanvasImage } from './canvas-image-hooks.jsx';
 import { extractModeOf, extractUsd, maxExtractImages } from '../graph.mjs';
 import { formatDuration, runElapsed } from '../timing.mjs';
@@ -53,7 +54,7 @@ export function ExtractNode({ id, data, assetUrl, Icon }) {
   const runLabel = <>{pending ? <i className="model-spinner" aria-hidden="true"/> : <Icon name="play" size={12}/>}<span>{count && !tooMany ? `${plural(count, '{count} image', '{count} images')} · ${price}` : t('Extract')}</span></>;
   const failed = ['error', 'failed'].includes(state.status) || (state.status === 'completed' && state.error);
   return <NodeContextMenu id={id} type="text" actions={canvas}><article className={`node-card text-node describe-node upscale-node split-node extract-node${light ? ' lod-node' : ''}${pending ? ' working' : ''}`}>
-    {light ? <i {...lodHandleProps('target')}/> : <Handle type="target" position={Position.Left} aria-label={t('Connect images to extract from')}/>}
+    {light ? <Port type="target" label={t('Connect images to extract from')}/> : <Handle type="target" position={Position.Left} aria-label={t('Connect images to extract from')}/>}
     <header className="node-drag"><span className="describe-label"><Icon name="extract" size={14}/>{t('Extract')}</span>
       <div className="run-controls nodrag"><div className="generate-slot">{pending && <span className="generation-label" role="status">{state.starting && !state.active ? t('Starting…') : canCancel ? `${t('Extracting')}… ${state.timer}` : `${t('Extracting')}… (${state.byName})`}</span>}
         {light ? <span className={`run-button nano${pending ? ' run-pending' : ''}`}>{runLabel}</span>
@@ -78,6 +79,6 @@ export function ExtractNode({ id, data, assetUrl, Icon }) {
       {!light && !unset && !state.ready && state.note && <small className="split-issue">{state.note}</small>}
       {failed && <div className="node-error" role="alert">{t(state.error)}</div>}
     </div>
-    {light ? <i {...lodHandleProps('source')}/> : <Handle type="source" position={Position.Right}/>}
+    {light ? <Port type="source"/> : <Handle type="source" position={Position.Right}/>}
   </article></NodeContextMenu>;
 }

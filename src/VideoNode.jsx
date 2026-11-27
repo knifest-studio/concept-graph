@@ -5,6 +5,7 @@ import { shallowEqual, nodeStarting } from './canvas-store.mjs';
 import { useCanvasImage } from './canvas-image-hooks.jsx';
 import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { lodHandleProps } from './canvas.mjs';
+import { Port } from './port.jsx';
 import { resolveVideo, videoModels, rolesForVideoInput, videoSpeeds, videoSpeedOf } from './video-generation.mjs';
 import { useVideoAutoplay } from './video-autoplay.mjs';
 import { formatDuration, runElapsed } from '../timing.mjs';
@@ -65,8 +66,8 @@ export function VideoPrompt({ id, data, assetUrl, Icon }) {
   </article></NodeContextMenu>;
   // Zoomed out the card keeps its size and rows, so links stay put, but holds no controls.
   if (light) return <article className={`node-card text-node lod-node describe-node upscale-node video-prompt${pending ? ' working' : ''}${data.collapsed ? ' collapsed-node' : ''}`}>
-    <i {...lodHandleProps('target')}/><header><span className="describe-label"><Icon name="film" size={14}/>{t('Video')}</span></header>
-    {!data.collapsed && <><div className="upscale-settings">{modelChips(false)}<small>{summary}</small></div><p className="video-light-text">{text}</p></>}<i {...lodHandleProps('source')}/>
+    <Port type="target" label={t('Connect images or videos as inputs')}/><header><span className="describe-label"><Icon name="film" size={14}/>{t('Video')}</span></header>
+    {!data.collapsed && <><div className="upscale-settings">{modelChips(false)}<small>{summary}</small></div><p className="video-light-text">{text}</p></>}<Port type="source"/>
   </article>;
   const clamps = clampLines(resolved), blocked = !state.ready || resolved.blocked || !text.trim();
   const runTip = !state.ready ? state.note : resolved.blocked ? t(resolved.issues[0].reason) : !text.trim() ? t('Describe the motion first') : t('Generate a {seconds} s video with {model} · about ${price}', { seconds: resolved.outputSeconds, model: videoModels[resolved.model].name, price });
@@ -126,7 +127,7 @@ export function VideoNode({ id, data, assetUrl }) {
   }, [autoplay, light]);
   useEffect(() => { const element = video.current; if (element) element.defaultPlaybackRate = element.playbackRate = speed; }, [speed, light]);
   return <NodeContextMenu id={id} type="video" actions={canvas}><article className={`node-card video-node${light ? ' lod-node' : ''}${data.collapsed ? ' collapsed-node' : ''}`}>
-    {light ? <><i {...lodHandleProps('target')}/><i {...lodHandleProps('source')}/></> : <><Handle type="target" position={Position.Left} isConnectable={false}/><Handle type="source" position={Position.Right} aria-label={t('Connect video as reference')}/></>}
+    {light ? <><Port type="target" connectable={false}/><Port type="source" label={t('Connect video as reference')}/></> : <><Handle type="target" position={Position.Left} isConnectable={false}/><Handle type="source" position={Position.Right} aria-label={t('Connect video as reference')}/></>}
     <header className="node-drag">{data.name}</header>
     <div className="video-player nodrag nopan" onDoubleClick={event => event.stopPropagation()}>{light ? <VideoPoster data={data} assetUrl={assetUrl}/> : <video ref={video} src={assetUrl(data.asset)} poster={data.poster ? assetUrl(data.poster) : undefined} controls loop muted autoPlay={false} playsInline preload="none" onLoadedMetadata={event => canvas.learnVideoMetadata?.(id, event.currentTarget)} onError={() => setError(t('Could not play this video. Download the MP4 to inspect it.'))}/>}
       {!light && <div className="video-speed" role="group" aria-label={t('Playback speed')} data-tooltip={t('Plays faster on the board. Download MP4 and Open keep the original speed.')}>{videoSpeeds.map(value => <button key={value} type="button" aria-pressed={speed === value} disabled={readOnly} onClick={() => canvas.setVideoSpeed(id, value)}>{value}×</button>)}</div>}</div>

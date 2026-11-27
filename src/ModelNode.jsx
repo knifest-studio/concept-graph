@@ -6,7 +6,7 @@ import { useCanvasImage } from './canvas-image-hooks.jsx';
 import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { NodeFeedback } from './InteractionFeedback.jsx';
 import { keepDialogFocus, restoreDialogFocus } from './dialog-focus.mjs';
-import { lodHandleProps } from './canvas.mjs';
+import { Port } from './port.jsx';
 import { meshStats, modelInfo, modelScene, wireframeView } from './model-info.mjs';
 import { t } from './i18n.mjs';
 import { loadViewer } from './model-upload.mjs';
@@ -192,8 +192,8 @@ function ModelContent({ node, assetUrl, viewer, readOnly, save, open, Icon, moda
 // whole page on zooming out). Only the expand button depends on full detail.
 function ModelPoster({ id, data, assetUrl, canvas, Icon, expandable, onContextMenu }) {
   const image = useCanvasImage(data.poster ? assetUrl(data.poster) : '', { small: true, create: !!data.poster }), src = shots.get(id) || image.src;
-  if (data.collapsed) return <article onContextMenu={onContextMenu} data-feel-node={id} className="collapsed-node collapsed-node-image-card lod-node"><i {...lodHandleProps('target')}/><i {...lodHandleProps('source')}/>{src ? <img src={src} alt={data.name} draggable="false"/> : <span className="model-placeholder" aria-hidden="true"><Icon name="cube" size={32}/></span>}{expandable && <button className="collapsed-node-expand nodrag" type="button" aria-label={t('Expand node')} onClick={() => canvas.toggleNodeCollapsed(id)}><Icon name="expand" size={15}/></button>}</article>;
-  return <article onContextMenu={onContextMenu} data-feel-node={id} className="node-card model-node lod-node"><i {...lodHandleProps('target')}/><i {...lodHandleProps('source')}/><header>{t('3D model')}</header><div className="model-viewer-area">{src ? <img src={src} alt="" draggable="false"/> : <span className="model-placeholder" aria-hidden="true"><Icon name="cube" size={48}/></span>}</div><div className="model-actions"/></article>;
+  if (data.collapsed) return <article onContextMenu={onContextMenu} data-feel-node={id} className="collapsed-node collapsed-node-image-card lod-node"><Port type="target" connectable={false}/><Port type="source" label={t('Connect to a Retopology node')}/>{src ? <img src={src} alt={data.name} draggable="false"/> : <span className="model-placeholder" aria-hidden="true"><Icon name="cube" size={32}/></span>}{expandable && <button className="collapsed-node-expand nodrag" type="button" aria-label={t('Expand node')} onClick={() => canvas.toggleNodeCollapsed(id)}><Icon name="expand" size={15}/></button>}</article>;
+  return <article onContextMenu={onContextMenu} data-feel-node={id} className="node-card model-node lod-node"><Port type="target" connectable={false}/><Port type="source" label={t('Connect to a Retopology node')}/><header>{t('3D model')}</header><div className="model-viewer-area">{src ? <img src={src} alt="" draggable="false"/> : <span className="model-placeholder" aria-hidden="true"><Icon name="cube" size={48}/></span>}</div><div className="model-actions"/></article>;
 }
 
 export function ModelNode({ id, data, assetUrl, Icon }) {

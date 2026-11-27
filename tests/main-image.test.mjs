@@ -9,7 +9,6 @@ import { nameImageConnections } from '../graph.mjs';
 import { isRetopo } from '../graph.mjs';
 import { isVideo } from '../src/video-generation.mjs';
 import { connectionPlan } from '../src/multi-connect.mjs';
-import { lodHandleProps } from '../src/canvas.mjs';
 import { captureHistory } from '../src/history.mjs';
 import { t } from '../src/i18n.mjs';
 
@@ -24,7 +23,8 @@ test('every prompt has one input dot, with no Main image label, whichever model 
   const component = source.slice(source.indexOf('function PromptInputs('), source.indexOf('\nfunction FullTextNode('));
   const { code } = await transformWithEsbuild(component, 'ports.jsx', { loader: 'jsx', jsx: 'transform' });
   const Handle = ({ type, position, ...props }) => React.createElement('i', { ...props, 'data-port': props.id || 'default' });
-  const Inputs = new Function('React', 'Handle', 'Position', 'lodHandleProps', 't', `${code}; return PromptInputs;`)(React, Handle, { Left: 'left' }, lodHandleProps, t);
+  const Port = ({ type, connectable, label, ...props }) => React.createElement('i', { ...props, 'data-port': 'default' });
+  const Inputs = new Function('React', 'Handle', 'Position', 'Port', 't', `${code}; return PromptInputs;`)(React, Handle, { Left: 'left' }, Port, t);
   for (const light of [false, true]) {
     const html = renderToStaticMarkup(React.createElement(Inputs, { light }));
     assert.equal((html.match(/<i /g) || []).length, 1); assert.doesNotMatch(html, /main|Main image/);

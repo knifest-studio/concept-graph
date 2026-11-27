@@ -4,6 +4,7 @@ import { useCanvas, useCanvasValue, useDetail } from './canvas-context.jsx';
 import { shallowEqual, nodeStarting } from './canvas-store.mjs';
 import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { lodHandleProps } from './canvas.mjs';
+import { Port } from './port.jsx';
 import { resolveModel3d, model3dCounts, model3dVersions, meshViews, meshPoses, model3dVersionSpecs, modelers, rodinFaceOptions } from './model3d-generation.mjs';
 import { formatDuration, runElapsed } from '../timing.mjs';
 import { language, plural, t } from './i18n.mjs';
@@ -142,13 +143,13 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
     {failed}
   </div>;
   return <NodeContextMenu id={id} type="text" actions={canvas}><article className={`node-card text-node describe-node upscale-node model3d-prompt${light ? ' lod-node' : ''}${pending ? ' working' : ''}`}>
-    {light ? <i {...lodHandleProps('target')}/> : <Handle type="target" position={Position.Left} aria-label={t('Connect images to turn into 3D')}/>}
+    {light ? <Port type="target" label={t('Connect images to turn into 3D')}/> : <Handle type="target" position={Position.Left} aria-label={t('Connect images to turn into 3D')}/>}
     <header className="node-drag"><span className="describe-label"><Icon name="cube" size={14}/>{t('3D model')}</span>
       <div className="run-controls nodrag" inert={light ? '' : undefined}><div className="generate-slot">{pending && <span className="generation-label" role="status">{t('Generating 3D')}… {state.timer}</span>}
         <button className={`run-button nano${pending ? ' run-pending' : ''}`} type="button" data-analytics-name="Generate 3D models" aria-label={runTip} data-tooltip={runTip} disabled={state.readOnly || pending || blocked} onClick={event => canvas.run(id, null, event)}>
           {pending ? <i className="model-spinner" aria-hidden="true"/> : <span aria-hidden="true">▶</span>}<span>{models ? `${plural(models, '{count} model', '{count} models')} · ≈$${price}` : `≈$${money(resolved.callUsd)} ${t('a model')}`}</span></button></div>
         {pending && canCancel && state.active && <button className="run-cancel" type="button" onClick={() => canvas.cancel(state.runId)}>{t('Cancel')}</button>}</div>
       <button className="text-node-collapse nodrag" type="button" aria-label={t('Collapse node')} data-tooltip={t('Collapse node')} disabled={light} onClick={() => canvas.toggleNodeCollapsed(id)}><Icon name="collapse" size={15}/></button></header>
-    {body}{light ? <i {...lodHandleProps('source')}/> : <Handle type="source" position={Position.Right}/>}
+    {body}{light ? <Port type="source"/> : <Handle type="source" position={Position.Right}/>}
   </article></NodeContextMenu>;
 }

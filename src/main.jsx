@@ -24,8 +24,9 @@ import { nodeClipboardType, selectedGraph, readNodeClipboard, cloneSelection, co
 import { historyPeople as peopleInHistory, runsBy } from './history-filter.mjs';
 import { duplicateGesture, dropDrag, handBackSelection, handOverSelection, planDragDuplicate, positionChanges, retargetDrag } from './duplicate-drag.mjs';
 import './duplicate-drag.css';
-import { connectionColor, edgeDropCreatesPrompt, promptOverflows, arrowTargetAt, boardExtent, detachArrows, slideshowState, steppedSlide, slideshowOf, frameBox, foldedShift, cleanGroups, pruneGroups, ungroupTargets, canvasView, createViewCache, viewSize as measureView, visibleTitles, lodHandleProps, moveGroup, sectionContents, captureSections, moveCaptured, wrapBounds, alignSelection, freshOutputNodes, mergeAddedGroups, preserveFreshOutputGroups, mergeRemoteImageCaptions, preserveRemoteImageCaptions, stampTargetAt, attachStampAt, boxTouches, boxSelection, reselect, selectionBounds } from './canvas.mjs';
+import { connectionColor, edgeDropCreatesPrompt, promptOverflows, arrowTargetAt, boardExtent, detachArrows, slideshowState, steppedSlide, slideshowOf, frameBox, foldedShift, cleanGroups, pruneGroups, ungroupTargets, canvasView, createViewCache, viewSize as measureView, visibleTitles, moveGroup, sectionContents, captureSections, moveCaptured, wrapBounds, alignSelection, freshOutputNodes, mergeAddedGroups, preserveFreshOutputGroups, mergeRemoteImageCaptions, preserveRemoteImageCaptions, stampTargetAt, attachStampAt, boxTouches, boxSelection, reselect, selectionBounds } from './canvas.mjs';
 import { batchKinds, connectionPlan, readingOrder } from './multi-connect.mjs';
+import { Port } from './port.jsx';
 import { cloudHelperDownload, fetchHelperArchive, helperOutdated } from './helper-download.mjs';
 import { detectPlatform, loopbackBlocked } from './platform-detection.mjs';
 import { useCanvasImage, useImageButtonZoom } from './canvas-image-hooks.jsx';
@@ -201,7 +202,7 @@ function TextNode(props) {
 }
 
 function PromptInputs({ light = false }) {
-  return light ? <i {...lodHandleProps('target')}/> : <Handle type="target" position={Position.Left} aria-label={t('Connect input to prompt')}/>;
+  return light ? <Port type="target" label={t('Connect input to prompt')}/> : <Handle type="target" position={Position.Left} aria-label={t('Connect input to prompt')}/>;
 }
 
 function FullTextNode(props) {
@@ -441,21 +442,21 @@ function LightNode({ id, type, data, selected }) {
   if (data.task === splitTask) return <SplitNode id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
   if (data.task === extractTask) return <ExtractNode id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
   if (data.collapsed) return <article data-feel-node={id} className={`collapsed-node lod-node ${isImage ? 'collapsed-node-image-card' : 'collapsed-node-text-card'}${template ? ' custom-node' : ''}`} style={template}>
-    {isImage ? (data.runId || fromModel) && <LodHandle type="target"/> : <PromptInputs light/>}{isImage ? <LightImage id={id} asset={data.asset} create={view.create} collapsed/> : <Icon name="text" size={26}/>}
-    {isImage && data.mask && <ImageMask data={data} preview={false}/>} {view.working && <span className="collapsed-run-dot"/>}{view.error && <span className="collapsed-run-dot failed"/>}<LodHandle type="source"/>
+    {isImage ? (data.runId || fromModel) && <Port type="target" connectable={false}/> : <PromptInputs light/>}{isImage ? <LightImage id={id} asset={data.asset} create={view.create} collapsed/> : <Icon name="text" size={26}/>}
+    {isImage && data.mask && <ImageMask data={data} preview={false}/>} {view.working && <span className="collapsed-run-dot"/>}{view.error && <span className="collapsed-run-dot failed"/>}<Port type="source" label={isImage ? t('Connect image as reference') : t('Connect prompt to another node')}/>
   </article>;
   // Captions are left out zoomed out: at this size they would only be specks of text over the board.
-  if (isImage) return <div data-feel-node={id} className="image-node-wrapper lod-node" style={data.width ? { width: data.width } : undefined}><article className="node-card image-node">{(data.runId || fromModel) && <LodHandle type="target"/>}<LightImage id={id} asset={data.asset} aspect={data.aspect} create={view.create}/>{data.mask && <ImageMask data={data} preview={false}/>}<ResolutionBadge pixels={data.pixels}/><LodHandle type="source"/></article></div>;
+  if (isImage) return <div data-feel-node={id} className="image-node-wrapper lod-node" style={data.width ? { width: data.width } : undefined}><article className="node-card image-node">{(data.runId || fromModel) && <Port type="target" connectable={false}/>}<LightImage id={id} asset={data.asset} aspect={data.aspect} create={view.create}/>{data.mask && <ImageMask data={data} preview={false}/>}<ResolutionBadge pixels={data.pixels}/><Port type="source" label={t('Connect image as reference')}/></article></div>;
   // Same rows as the full card, so the card keeps its height (and its links stay put) when zooming in or out.
   if (data.task === videoTask) return <VideoPrompt id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
   if (data.task === upscaleTask) {
     const upscaler = upscalerOf({ data }), scale = upscaleScale({ data }), sizes = upscaler === upscalers.nanoBanana ? [[2, '2K'], [4, '4K']] : [[2, '×2'], [4, '×4']], unset = upscaler !== upscalers.nanoBanana && !view.falReady;
     return <article data-feel-node={id} className={`node-card text-node lod-node describe-node upscale-node${view.working ? ' working' : ''}`}>
-      <LodHandle type="target"/><header><span className="describe-label"><Icon name="upscale" size={14}/>{t('Upscale image')}</span></header>
+      <Port type="target" label={t('Connect images to upscale')}/><header><span className="describe-label"><Icon name="upscale" size={14}/>{t('Upscale image')}</span></header>
       <div className="upscale-settings" aria-hidden="true"><div className="upscale-options">{offeredUpscalers(view.falReady).map(([value, label]) => <span key={value} data-on={upscaler === value || undefined}>{label}</span>)}</div>
         <div className="upscale-sizes">{sizes.map(([value, label]) => <span key={value} data-on={scale === value || undefined}>{label}</span>)}</div><small>{unset ? t('Topaz and SeedVR2 are off on this site for now. Choose Nano Banana.') : t(upscaleHints[upscaler])}</small></div>
       <div className="node-inputs">{view.images ? plural(view.images, '{count} image to upscale', '{count} images to upscale') : t('Connect images, then click Upscale')}</div>
-      {view.failed && <div className="node-error nodrag">{t(view.error)}</div>}<LodHandle type="source"/>
+      {view.failed && <div className="node-error nodrag">{t(view.error)}</div>}<Port type="source" label={t('Connect prompt to another node')}/>
     </article>;
   }
   const describe = data.task === describeTask;
@@ -465,11 +466,10 @@ function LightNode({ id, type, data, selected }) {
     {/* From afar the model buttons are hidden, like the variants above; the empty row keeps the card the height it has up close. */}
     <div className="generator-buttons generator-chips" aria-hidden="true"/>
     {view.inputs && <div className="node-inputs">{t('Inputs: {inputs}', { inputs: view.inputs })}</div>}
-    {view.failed && <div className="node-error nodrag">{t(view.error)}{!cloud && <button type="button" className="run-details-link" onClick={() => canvas.openRunDetails(view.runId)}>{t('View run details')}</button>}</div>}<LodHandle type="source"/>
+    {view.failed && <div className="node-error nodrag">{t(view.error)}{!cloud && <button type="button" className="run-details-link" onClick={() => canvas.openRunDetails(view.runId)}>{t('View run details')}</button>}</div>}<Port type="source" label={t('Connect prompt to another node')}/>
   </article>;
 }
 
-const LodHandle = ({ type }) => <i {...lodHandleProps(type)}/>;
 
 function LightImage({ id, asset, aspect, create, collapsed = false, slide }) {
   const ref = useRef(null), image = useCanvasImage(assetUrl(asset), { small: true, create });
@@ -537,7 +537,7 @@ function LightGroupNode({ id, data }) {
   const slideshow = data.collapsed && data.slide, create = useCanvasValue(state => state.detail !== 'tiny' || !state.crowded), stack = slideshowStack(slideshow, data.images);
   return <article data-feel-node={id} data-stack={stack} className={`group-frame lod-node ${data.collapsed ? 'collapsed' : ''}${slideshow ? ' slideshow' : ''}`}>
     <header/>{slideshow && <div className="slideshow-stage"><LightImage id={data.slide.id} asset={data.slide.asset} create={create} collapsed slide={data.slide}/></div>}
-    {stack && <span className="slideshow-count" aria-label={plural(data.images, '{count} image', '{count} images')}><Icon name="slides" size={13}/>{data.images}</span>}{data.collapsed && <><LodHandle type="target"/><LodHandle type="source"/></>}
+    {stack && <span className="slideshow-count" aria-label={plural(data.images, '{count} image', '{count} images')}><Icon name="slides" size={13}/>{data.images}</span>}{data.collapsed && <><Port type="target" connectable={false}/><Port type="source" connectable={!!slideshow} label={slideshow ? t('Connect the shown image as reference') : undefined}/></>}
   </article>;
 }
 
