@@ -131,7 +131,7 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
     <header className="node-drag"><span className="describe-label"><Icon name="cube" size={14}/>{t('3D model')}</span>
       <div className="run-controls nodrag" inert={light ? '' : undefined}><div className="generate-slot">{pending && <span className="generation-label" role="status">{t('Generating 3D')}… {state.timer}</span>}
         <button className={`run-button nano${pending ? ' run-pending' : ''}`} type="button" data-analytics-name="Generate 3D models" aria-label={runTip} data-tooltip={runTip} disabled={state.readOnly || pending || blocked} onClick={event => canvas.run(id, null, event)}>
-          {pending ? <i className="model-spinner" aria-hidden="true"/> : <span aria-hidden="true">▶</span>}<span>{models ? `${plural(models, '{count} model', '{count} models')} · ≈$${price}` : t('Generate')}</span></button></div>
+          {pending ? <i className="model-spinner" aria-hidden="true"/> : <span aria-hidden="true">▶</span>}<span>{models ? `${plural(models, '{count} model', '{count} models')} · ≈$${price}` : `≈$${money(resolved.callUsd)} ${t('a model')}`}</span></button></div>
         {pending && canCancel && state.active && <button className="run-cancel" type="button" onClick={() => canvas.cancel(state.runId)}>{t('Cancel')}</button>}</div>
       <button className="text-node-collapse nodrag" type="button" aria-label={t('Collapse node')} data-tooltip={t('Collapse node')} disabled={light} onClick={() => canvas.toggleNodeCollapsed(id)}><Icon name="collapse" size={15}/></button></header>
     {body}{light ? <i {...lodHandleProps('source')}/> : <Handle type="source" position={Position.Right}/>}
