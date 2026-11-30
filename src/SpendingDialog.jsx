@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { keepDialogFocus } from './dialog-focus.mjs';
 import { language, plural, t } from './i18n.mjs';
 import { SpendingChart } from './SpendingChart.jsx';
-import { activeDayStats, spendingDays, spendingGroups, spendingSeries } from './spending-stats.mjs';
+import { activeDayStats, dayPeople, spendingDays, spendingGroups, spendingSeries } from './spending-stats.mjs';
 
 // Cents always show, so small amounts such as $0.04 do not read as nothing.
 const money = value => `$${(Math.round(value * 100) / 100).toFixed(2)}`;
@@ -45,7 +45,7 @@ const groupKey = 'concept-graph-spending-group', thresholdKey = 'concept-graph-s
 export function SpendingDialog({ services, onClose }) {
   const [month, setMonth] = useState(''), [data, setData] = useState(null), [error, setError] = useState('');
   const [group, setGroup] = useState(() => remembered(groupKey, 'kind') === 'provider' ? 'provider' : 'kind'), [person, setPerson] = useState('');
-  const [threshold, setThreshold] = useState(() => remembered(thresholdKey, '5'));
+  const [threshold, setThreshold] = useState(() => remembered(thresholdKey, '5')), [day, setDay] = useState('');
   const done = useRef(null);
   useEffect(() => { done.current?.focus(); }, []);
   useEffect(() => {
@@ -59,11 +59,15 @@ export function SpendingDialog({ services, onClose }) {
   const days = data ? spendingDays(data.daily, { month: data.month, group, email: chosen }) : [], stats = activeDayStats(days, minimum, data?.today);
   const totals = Object.fromEntries(spendingGroups[group].map(key => [key, days.reduce((sum, day) => sum + (day.parts[key] || 0), 0)]));
   const series = spendingSeries(group, totals);
+  // The People list is the month's, or one day's when a day is chosen (its bar on the chart, or the list's own picker).
+  const spentDays = data ? spendingDays(data.daily, { month: data.month }).filter(entry => entry.usd > 0).reverse() : [];
+  const picked = spentDays.find(entry => entry.day === day) || null, names = new Map((data?.people || []).map(entry => [entry.email, entry.name]));
+  const listed = picked ? dayPeople(data.daily, picked.day).map(entry => ({ ...entry, name: names.get(entry.email) || null })) : data?.people || [], whole = picked ? picked.usd : data?.team.usd || 0;
   return <div className="board-modal" data-analytics-area="dialog:Spending" role="dialog" aria-modal="true" aria-labelledby="spending-title" onKeyDown={event => { keepDialogFocus(event); event.stopPropagation(); if (event.key === 'Escape') onClose(); }}>
     <div className="share-card team-card spending-card">
       <div className="spending-head">
         <h2 id="spending-title">{t('Spending')}</h2>
-        {data && <select aria-label={t('Month')} value={data.month} onChange={event => setMonth(event.target.value)}>{data.months.map(item => <option key={item} value={item}>{monthName(item)}</option>)}</select>}
+        {data && <select aria-label={t('Month')} value={data.month} onChange={event => { setMonth(event.target.value); setDay(''); }}>{data.months.map(item => <option key={item} value={item}>{monthName(item)}</option>)}</select>}
       </div>
       <p className="share-note">{t('Who spent what on the team’s API keys. Amounts are estimates from the providers’ prices; the actual bill is in Google, OpenAI and fal.ai.')}</p>
       {error && <p className="cloud-error share-error" role="alert">{error}</p>}
@@ -95,27 +99,33 @@ export function SpendingDialog({ services, onClose }) {
             {chosen && <span><small>{t('Their month')}</small><b>{money(stats.total)}</b></span>}
           </div>
           {stats.total > 0 ? <>
-            <SpendingChart days={days} series={series} label={key => t(seriesLabels[key])} money={money} dayName={weekdayName} threshold={minimum} average={stats.average} today={current ? data.today : null}/>
+            <SpendingChart days={days} series={series} label={key => t(seriesLabels[key])} money={money} dayName={weekdayName} threshold={minimum} average={stats.average} today={current ? data.today : null} selected={picked?.day || ''} onSelect={setDay}/>
             <ul className="spending-legend">
               {series.map(key => <li key={key} title={seriesNotes[key] ? t(seriesNotes[key]) : undefined}><i style={{ background: `var(--series-${key})` }}/>{t(seriesLabels[key])}<em>{money(totals[key])}</em></li>)}
             </ul>
           </> : <p className="share-muted spending-empty">{t('No spending in this month.')}</p>}
         </div>
-        <h3>{t('People')}</h3>
+        <div className="spending-people-head">
+          <h3>{t('People')}</h3>
+          <select aria-label={t('Which day')} value={picked?.day || ''} onChange={event => setDay(event.target.value)}>
+            <option value="">{t('Whole month')}</option>
+            {spentDays.map(entry => <option key={entry.day} value={entry.day}>{t('{day}: {amount}', { day: weekdayName(entry.day), amount: money(entry.usd) })}</option>)}
+          </select>
+        </div>
         <ul className="share-people spending-people">
-          {data.people.map(person => {
-            const share = data.team.usd ? person.usd / data.team.usd : 0;
+          {listed.map(person => {
+            const share = whole ? person.usd / whole : 0;
             return <li key={person.email}>
               <div className="spending-person">
                 <span><b>{person.name || person.email}</b>{person.name && <small>{person.email}</small>}</span>
-                <span className="spending-amount"><b>{money(person.usd)}</b><small>{t('{percent} of the team', { percent: percent(share) })}</small></span>
+                <span className="spending-amount"><b>{money(person.usd)}</b><small>{picked ? t('{percent} of the day', { percent: percent(share) }) : t('{percent} of the team', { percent: percent(share) })}</small></span>
               </div>
               <div className="spending-share" aria-hidden="true"><i style={{ width: `${share * 100}%` }}/></div>
               <div className="spending-kinds">{person.kinds.map(item => <span key={item.kind} title={item.kind === 'earlier' ? t('Made before the site recorded what each generation was.') : undefined}>{kindLabel(item, data.splitSince)}<em>{money(item.usd)}</em></span>)}</div>
-              {current && (person.todayImages > 0 || person.todayUsd > 0) && <small className="spending-today">{t('Today: {images} of {limit} images, {spent}', { images: person.todayImages, limit: data.dailyImages, spent: money(person.todayUsd) })}</small>}
+              {!picked && current && (person.todayImages > 0 || person.todayUsd > 0) && <small className="spending-today">{t('Today: {images} of {limit} images, {spent}', { images: person.todayImages, limit: data.dailyImages, spent: money(person.todayUsd) })}</small>}
             </li>;
           })}
-          {!data.people.length && <li className="share-muted">{t('No spending in this month.')}</li>}
+          {!listed.length && <li className="share-muted">{t('No spending in this month.')}</li>}
         </ul>
       </>}
       <div className="share-actions"><span/><button ref={done} className="primary-button" type="button" aria-label={t('Done')} onClick={onClose}>{t('Done')}</button></div>

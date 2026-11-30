@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activeDayStats, axisTicks, spendingDays, spendingGroups, spendingSeries } from '../src/spending-stats.mjs';
+import { activeDayStats, axisTicks, dayPeople, spendingDays, spendingGroups, spendingSeries } from '../src/spending-stats.mjs';
 
 const rows = [
   { day: '2026-11-02', email: 'a@studio.example', kind: 'earlier', provider: 'unknown', usd: 0.4 },
@@ -49,4 +49,18 @@ test('the legend lists what cost most first, and the unsplit lump last however m
   assert.deepEqual(spendingSeries('kind', totals), ['nano', 'gpt', 'video', 'model3d', 'upscale', 'describe', 'extract', 'earlier']);
   assert.deepEqual(spendingSeries('provider', { google: 5, openai: 9, fal: 0, unknown: 20 }), ['openai', 'google', 'unknown']);
   assert.deepEqual(spendingSeries('kind', {}), []);
+});
+
+test('one day\'s people: most spent first, kinds added up across keys, other days left out', () => {
+  const rows = [
+    { day: '2026-11-30', email: 'a@x', kind: 'nano', provider: 'google', usd: 2, outputs: 50, made: 50 },
+    { day: '2026-11-30', email: 'b@x', kind: 'gpt', provider: 'openai', usd: 5, outputs: 40, made: 40 },
+    { day: '2026-11-30', email: 'b@x', kind: 'describe', provider: 'google', usd: 0.01, outputs: 0, made: 2 },
+    { day: '2026-11-30', email: 'b@x', kind: 'describe', provider: 'openai', usd: 0.01, outputs: 0, made: 1 },
+    { day: '2026-11-29', email: 'a@x', kind: 'nano', provider: 'google', usd: 9, outputs: 200, made: 200 },
+  ];
+  const people = dayPeople(rows, '2026-11-30');
+  assert.deepEqual(people.map(entry => [entry.email, Math.round(entry.usd * 100) / 100]), [['b@x', 5.02], ['a@x', 2]]);
+  assert.deepEqual(people[0].kinds.map(item => [item.kind, item.made, item.outputs]), [['gpt', 40, 40], ['describe', 3, 0]]);
+  assert.deepEqual(dayPeople(rows, '2026-11-28'), []);
 });
