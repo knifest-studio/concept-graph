@@ -13,7 +13,7 @@ const roundedTop = (x, y, width, size, radius) => {
 
 // The month's spending as one stacked bar a day. Faded bars spent less than the active-day threshold and are left out of
 // the average, drawn as the dashed line; weekends sit on a tinted band. Hovering a day shows what it was made of.
-export function SpendingChart({ days, series, label, money, dayName, threshold, average, today }) {
+export function SpendingChart({ days, series, label, money, dayName, threshold, average, today, selected = '', onSelect }) {
   const box = useRef(null), [width, setWidth] = useState(640), [hover, setHover] = useState(null);
   useEffect(() => {
     const element = box.current;
@@ -31,6 +31,7 @@ export function SpendingChart({ days, series, label, money, dayName, threshold, 
   return <div className="spending-chart" ref={box} onMouseLeave={() => setHover(null)}>
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={t('Spending by day')}>
       {days.map((day, index) => weekend(day.day) && <rect key={`w${day.day}`} className="spending-weekend" x={left + band * index} y={top - 6} width={band} height={base - top + 6}/>)}
+      {days.map((day, index) => day.day === selected && <rect key={`s${day.day}`} className="spending-selected" x={left + band * index} y={top - 6} width={band} height={base - top + 6}/>)}
       {hover !== null && <rect className="spending-hover" x={left + band * hover} y={top - 6} width={band} height={base - top + 6}/>}
       {ticks.map(tick => <g key={tick}>
         <line className={tick ? 'spending-grid' : 'spending-baseline'} x1={left} x2={width - right} y1={base - tick * scale} y2={base - tick * scale}/>
@@ -54,13 +55,14 @@ export function SpendingChart({ days, series, label, money, dayName, threshold, 
         <text x={width - right} y={base - average * scale - 5} textAnchor="end">{t('average {amount}', { amount: money(average) })}</text>
       </g>}
       {days.map((day, index) => (index % labelEvery === 0 || day.day === today) && <text key={`l${day.day}`} className={day.day === today ? 'spending-axis today' : 'spending-axis'} x={left + band * (index + .5)} y={height - 6} textAnchor="middle">{Number(day.day.slice(8))}</text>)}
-      {days.map((day, index) => <rect key={`h${day.day}`} className="spending-hit" x={left + band * index} y={0} width={band} height={height} onMouseEnter={() => setHover(index)}/>)}
+      {days.map((day, index) => <rect key={`h${day.day}`} className="spending-hit" x={left + band * index} y={0} width={band} height={height} onMouseEnter={() => setHover(index)} onClick={() => onSelect?.(day.day === selected ? '' : day.day)}/>)}
     </svg>
     {shown && <div className={hover < days.length / 2 ? 'spending-tip right' : 'spending-tip left'} style={{ left: left + band * (hover + (hover < days.length / 2 ? 1 : 0)) }} role="status">
       <b>{dayName(shown.day)}</b>
       <strong>{money(shown.usd)}</strong>
       {series.filter(key => shown.parts[key] > 0).reverse().map(key => <span key={key}><i style={{ background: `var(--series-${key})` }}/>{label(key)}<em>{money(shown.parts[key])}</em></span>)}
       {shown.usd > 0 && shown.usd < threshold && <small>{t('Below {amount}: not counted in the average', { amount: money(threshold) })}</small>}
+      {onSelect && shown.usd > 0 && <small>{shown.day === selected ? t('Click again for the whole month') : t('Click to see who spent it')}</small>}
     </div>}
     <div className="sr-only"><table>
       <caption>{t('Spending by day')}</caption>

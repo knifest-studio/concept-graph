@@ -375,7 +375,7 @@ export class Directory extends DurableObject {
     const list = [...people.values()].filter(entry => entry.made || entry.usd).map(entry => ({ ...entry, kinds: entry.kinds.sort((a, b) => b.usd - a.usd) })).sort((a, b) => b.usd - a.usd || b.made - a.made);
     // The month day by day for the chart: money as the month above counts it, per person, kind and whose key it ran on.
     const daily = this.ctx.storage.sql.exec(`SELECT day, email, COALESCE(kind, 'earlier') AS kind, ${providerOf} AS vendor, COALESCE(SUM(usd), 0) AS usd,
-      SUM(CASE WHEN open = 0 OR createdAt > ? THEN images ELSE 0 END) AS outputs FROM nano_usage WHERE month = ? GROUP BY day, email, kind, vendor ORDER BY day, email, kind, vendor`, live, chosen).toArray()
+      SUM(CASE WHEN open = 0 OR createdAt > ? THEN images ELSE 0 END) AS outputs, SUM(CASE WHEN images > 0 OR usd > 0 THEN 1 ELSE 0 END) AS made FROM nano_usage WHERE month = ? GROUP BY day, email, kind, vendor ORDER BY day, email, kind, vendor`, live, chosen).toArray()
       .filter(row => row.usd > 0 || row.outputs > 0).map(({ vendor, ...row }) => ({ ...row, provider: vendor || 'unknown' }));
     return { month: chosen, months: [...new Set([current, ...months])].sort().reverse(), today, splitSince: split ? new Date(split).toISOString().slice(0, 10) : null, people: list, daily,
       team: { usd: list.reduce((sum, entry) => sum + entry.usd, 0), todayUsd: list.reduce((sum, entry) => sum + entry.todayUsd, 0), made: list.reduce((sum, entry) => sum + entry.made, 0) } };

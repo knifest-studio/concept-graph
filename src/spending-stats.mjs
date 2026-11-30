@@ -31,6 +31,22 @@ export function spendingDays(rows, { month, group = 'kind', email = '' }) {
   return days;
 }
 
+// Who spent what on one day, most first, from the spending API's `daily` rows: each person's money and what they made,
+// split by kind like the month's list (a kind's rows on different keys add up).
+export function dayPeople(rows, day) {
+  const people = new Map();
+  for (const row of rows || []) {
+    if (row.day !== day) continue;
+    const entry = people.get(row.email) || { email: row.email, usd: 0, kinds: new Map() }, kind = row.kind || 'earlier';
+    const item = entry.kinds.get(kind) || { kind, made: 0, outputs: 0, usd: 0 };
+    item.made += Number(row.made) || 0; item.outputs += Number(row.outputs) || 0; item.usd += Number(row.usd) || 0;
+    entry.kinds.set(kind, item); entry.usd += Number(row.usd) || 0;
+    people.set(row.email, entry);
+  }
+  return [...people.values()].map(entry => ({ ...entry, kinds: [...entry.kinds.values()].filter(item => item.usd > 0 || item.outputs > 0).sort((a, b) => b.usd - a.usd) }))
+    .filter(entry => entry.usd > 0 || entry.kinds.length).sort((a, b) => b.usd - a.usd || a.email.localeCompare(b.email));
+}
+
 // The days that count towards the average: those that spent at least `threshold` (and anything at all), so weekends and
 // quiet days do not pull the typical working day down. `elapsed` is how many of the month's days have begun.
 export function activeDayStats(days, threshold, today) {

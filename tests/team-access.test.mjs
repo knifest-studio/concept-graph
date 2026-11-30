@@ -214,6 +214,8 @@ runtimeTest('spending lists the month day by day with whose key paid, derived fo
   ]);
   // The days add up to the month the window shows, held calls included as the budget counts them.
   assert.equal(Math.round(seen.daily.reduce((sum, row) => sum + row.usd, 0) * 100), Math.round(seen.team.usd * 100));
+  // Each day row also counts its calls, so one day's people can say how many descriptions or older generations they made.
+  assert.ok(seen.daily.every(row => Number.isInteger(row.made) && row.made >= 0));
   assert.deepEqual(directory.spending('owner@studio.example', '2026-10', now).daily.map(row => [row.day, row.provider]), [['2026-10-30', 'openai']]);
 });
 
