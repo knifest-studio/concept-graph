@@ -44,17 +44,30 @@ export const extractModel = 'fal-ai/sam-3/image', extractUsd = .005;
 // The card's height for a server without the browser's measurement (measured on the board, Nov 27 2026).
 export const extractCardHeight = (data, images = 1) => 214 + 48 * Math.max(0, images - 1);
 export const poseTask = 'pose', controlnetTask = 'controlnet';
-export const poseModel = 'fal-ai/dwpose', controlnetModel = 'fal-ai/z-image/turbo/controlnet';
+export const poseModel = 'fal-ai/dwpose', controlnetModel = 'fal-ai/flux-general';
+export const controlnetUnion = 'Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro';
+export const controlPreprocessors = Object.freeze({ pose: poseModel, depth: 'fal-ai/image-preprocessors/depth-anything/v2', canny: 'fal-ai/image-preprocessors/lineart' });
 // DWPose is billed by compute time, which the response does not report.
-export const poseUsd = .002, controlnetUsdPerMegapixel = .0065;
+export const poseUsd = .002, controlnetUsdPerMegapixel = .075;
 export const isPose = node => node?.type === 'text' && node.data?.task === poseTask;
 export const isControlNet = node => node?.type === 'text' && node.data?.task === controlnetTask;
 export const isImageControl = node => isPose(node) || isControlNet(node);
-export const controlModes = Object.freeze(['pose', 'depth', 'canny', 'none']);
-export const controlStrengths = Object.freeze(Array.from({ length: 21 }, (_, step) => step / 20));
+export const controlModes = Object.freeze(Object.keys(controlPreprocessors));
 export const maxControlCount = 4;
-export const controlSettings = data => ({ mode: data.controlMode ?? 'pose', strength: data.controlStrength ?? .75, count: data.controlCount ?? 1 });
-export const controlnetEstimate = count => controlnetUsdPerMegapixel * 2 * count;
+export const controlSettings = data => ({
+  mode: data.controlMode === 'none' ? 'pose' : data.controlMode ?? 'pose',
+  map: data.controlMode === 'none' || data.controlMap === true,
+  strength: data.controlStrength ?? .75,
+  count: data.controlCount ?? 1,
+});
+export const controlPreprocessor = ({ mode, map }, fromPose) => map || (mode === 'pose' && fromPose) ? null : controlPreprocessors[mode];
+export function controlnetSize(pixels) {
+  const aspect = pixels?.width > 0 && pixels?.height > 0 ? Math.min(4, Math.max(.25, pixels.width / pixels.height)) : 1;
+  const round = side => Math.round(side / 16) * 16;
+  return { width: round(1024 * Math.sqrt(aspect)), height: round(1024 / Math.sqrt(aspect)) };
+}
+export const controlnetCost = ({ width, height }) => width * height / 1e6 * controlnetUsdPerMegapixel;
+export const controlnetEstimate = (size, count, preprocessor) => controlnetCost(size) * count + (preprocessor === poseModel ? poseUsd : 0);
 export const maxSplitImages = 10;
 // What a split node cuts: its stored grid, or 3 × 3 with trimming until someone chooses.
 export function splitGrid(data = {}) {
@@ -274,7 +287,7 @@ export const codexSettingLines = applied => [
 // Describe nodes without Codex use Gemini or GPT with image input on the respective site key.
 export const describeModel = 'gemini-3.5-flash-lite', gptDescribeModel = 'gpt-6.1-terra';
 export const topazModel = 'fal-ai/topaz/upscale/image', seedvrModel = 'fal-ai/seedvr/upscale/image';
-export const modelNames = Object.freeze({ ...Object.fromEntries(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => [`${model.path}/${mode}-to-video`, model.name]))), ['minimax/h3-max/reference-to-video']: 'MiniMax H3 Max', [nanoModel]: 'Nano Banana 2.1', [gptImageModel]: 'GPT Image', [describeModel]: 'Gemini 3.5 Flash-Lite', [gptDescribeModel]: 'GPT-6.1 Terra', [topazModel]: 'Topaz', [seedvrModel]: 'SeedVR2', [extractModel]: 'SAM 3', [poseModel]: 'DWPose', [controlnetModel]: 'Z-Image Turbo ControlNet', ...model3dNames, ...retopoNames });
+export const modelNames = Object.freeze({ ...Object.fromEntries(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => [`${model.path}/${mode}-to-video`, model.name]))), ['minimax/h3-max/reference-to-video']: 'MiniMax H3 Max', [nanoModel]: 'Nano Banana 2.1', [gptImageModel]: 'GPT Image', [describeModel]: 'Gemini 3.5 Flash-Lite', [gptDescribeModel]: 'GPT-6.1 Terra', [topazModel]: 'Topaz', [seedvrModel]: 'SeedVR2', [extractModel]: 'SAM 3', [poseModel]: 'DWPose', [controlnetModel]: 'FLUX.1 [dev] ControlNet Union', ...model3dNames, ...retopoNames });
 export const templatePalette = Object.freeze(['#7c3aed', '#2563eb', '#0f766e', '#b45309', '#be185d', '#b91c1c', '#4d7c0f', '#4338ca', '#0369a1', '#9a3412']);
 
 export function templateColor(template) {
@@ -334,8 +347,9 @@ export function validateGraph(value) {
     if (node.type === 'text' && node.data.task !== undefined && ![describeTask, upscaleTask, model3dTask, retopoTask, videoTask, splitTask, extractTask, poseTask, controlnetTask].includes(node.data.task)) throw new Error('Invalid node task.');
     if (node.type === 'text' && node.data.extractMode !== undefined && (!isExtract(node) || node.data.extractMode !== 'box')) throw new Error('Invalid extract mode.');
     if (node.data.poseHands !== undefined && (!isPose(node) || typeof node.data.poseHands !== 'boolean')) throw new Error('Invalid pose hands setting.');
-    if (node.data.controlMode !== undefined && (!isControlNet(node) || !controlModes.includes(node.data.controlMode))) throw new Error('Invalid ControlNet mode.');
-    if (node.data.controlStrength !== undefined && (!isControlNet(node) || !controlStrengths.includes(node.data.controlStrength))) throw new Error('Invalid ControlNet strength.');
+    if (node.data.controlMode !== undefined && (!isControlNet(node) || (node.data.controlMode !== 'none' && !controlModes.includes(node.data.controlMode)))) throw new Error('Invalid ControlNet mode.');
+    if (node.data.controlMap !== undefined && (!isControlNet(node) || typeof node.data.controlMap !== 'boolean')) throw new Error('Invalid ControlNet ready map setting.');
+    if (node.data.controlStrength !== undefined && (!isControlNet(node) || !Number.isFinite(node.data.controlStrength) || node.data.controlStrength < 0 || node.data.controlStrength > 1)) throw new Error('Invalid ControlNet strength.');
     if (node.data.controlCount !== undefined && (!isControlNet(node) || !Number.isInteger(node.data.controlCount) || node.data.controlCount < 1 || node.data.controlCount > maxControlCount)) throw new Error('Invalid ControlNet image count.');
     if (isSplit(node)) validateSplit(node.data);
     if (node.type === 'text' && node.data.upscaler !== undefined && !Object.values(upscalers).includes(node.data.upscaler)) throw new Error('Invalid upscaler.');
