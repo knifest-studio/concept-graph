@@ -233,6 +233,9 @@ const lineIcon = (paths, size = 22) => <svg width={size} height={size} viewBox="
 const toolIcons = { select: <path d="M5.5 3.5 19 10.2l-6.3 1.9L9.9 18.8Z"/>, section: <><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="6" y="7" width="7" height="3" rx="1.5"/></>,
   stamp: <><path d="M12 3a3 3 0 0 1 3 3c0 1.7-1 2.4-1 4v2h-4v-2c0-1.6-1-2.3-1-4a3 3 0 0 1 3-3Z"/><path d="M5 14.5h14v3.5H5zM6 21h12"/></>,
   textbox: <path d="M5 7V4.5h14V7M12 4.5v15m-3 0h6"/> };
+// The tool a teammate holds, in their name tag beside their cursor.
+const badgeIcons = { ...toolIcons, sticky: <path d="M5 5h14v9l-5 5H5Zm9 14v-5h5"/>, shape: <><rect x="3.5" y="3.5" width="10" height="10" rx="1.5"/><circle cx="16" cy="16" r="5"/></>, arrow: <path d="M5 19 19 5m-8 0h8v8"/> };
+export const ToolBadge = ({ tool }) => badgeIcons[tool] ? <svg className="tool-badge" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{badgeIcons[tool]}</svg> : null;
 // The props: a marker whose tip is the pen colour, a stack of stickies in the sticky colour, and FigJam's square, arrow and circle.
 const Marker = ({ color }) => <svg width="30" height="58" viewBox="0 0 30 58" aria-hidden="true"><path d="M15 2 20 14H10Z" fill={color}/><path d="M10 14h10l4 10H6Z" fill="#e4e4ec"/><rect x="6" y="24" width="18" height="34" rx="2" fill="#fff" stroke="#d3d3dd"/><path d="M19 26v30" stroke="#ececf2" strokeWidth="3"/></svg>;
 const StickyStack = ({ color }) => <svg width="50" height="56" viewBox="0 0 50 56" aria-hidden="true"><rect x="8" y="8" width="36" height="46" rx="2" transform="rotate(-9 26 31)" style={{ fill: `color-mix(in srgb, ${color} 82%, #25243d)` }}/><path d="M6 12h36v36l-8 8H6Z" fill={color}/><path d="M34 56v-8h8Z" style={{ fill: `color-mix(in srgb, ${color} 70%, #25243d)` }}/></svg>;

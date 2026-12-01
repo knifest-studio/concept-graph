@@ -912,7 +912,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const [pen, setPen] = useState({ color: penPalette[0], width: 4 }), [stickyColor, setStickyColor] = useState(stickyPalette[0]), [stamp, setStamp] = useState('like');
   const [shape, setShape] = useState({ kind: 'rectangle', color: shapePalette[0] }), [arrowColor, setArrowColor] = useState(arrowPalette[0]), arrowDraft = useRef(null), [textStyle, setTextStyle] = useState({ size: textboxSize }), freshText = useRef(null);
   const strokePreview = useRef(null), stroke = useRef(null), toolRef = useRef('select'), sectionPreview = useRef(null), sectionDraft = useRef(null), sectionMoves = useRef(new Map());
-  const chooseTool = value => { if (stroke.current || sectionDraft.current || arrowDraft.current) moving.current = false; toolRef.current = value; setTool(value); stroke.current = null; sectionDraft.current = null; arrowDraft.current = null; strokePreview.current?.show([]); sectionPreview.current?.show(null); if (canvasElement.current) delete canvasElement.current.dataset.penDown; };
+  const chooseTool = value => { if (stroke.current) cloudSession?.stroke?.(null); if (stroke.current || sectionDraft.current || arrowDraft.current) moving.current = false; toolRef.current = value; setTool(value); stroke.current = null; sectionDraft.current = null; arrowDraft.current = null; strokePreview.current?.show([]); sectionPreview.current?.show(null); if (canvasElement.current) delete canvasElement.current.dataset.penDown; };
   const [focusControl, setFocusControl] = useState('text'), [highlight, setHighlight] = useState(null), [helperOffline, setHelperOffline] = useState(false);
   const viewOnlyNoticed = useRef(0), imageDrop = useRef(null), canvasElement = useRef(null), highlightTimer = useRef(null), pendingIntent = useRef(null), alive = useRef(true), runAction = useRef(null), generationStarting = useRef(new Set());
   const guide = useGettingStarted(gettingStartedKey(viewer));
@@ -1098,6 +1098,8 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   useEffect(() => { if (cloudSession?.error) notify(cloudSession.error); }, [cloudSession?.error, notify]);
   // Teammates on this board see whether this person's Codex can take their generations.
   useEffect(() => { cloudSession?.shareCodex?.(ownReady); }, [ownReady]);
+  // Teammates see which tool this person holds on their cursor.
+  useEffect(() => { cloudSession?.tool?.(tool); }, [cloudSession, tool]);
   useEffect(() => {
     if (!cloudSession) return;
     cloudSession.notify = notify; cloudSession.inform = inform;
@@ -2177,6 +2179,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
       stroke.current = { pointerId: event.pointerId, points: [[position.x, position.y]], pen: { ...pen } };
       // The pencil cursor stays while the stroke is drawn, whatever it passes over.
       event.currentTarget.dataset.penDown = ''; event.currentTarget.setPointerCapture(event.pointerId); strokePreview.current?.show(stroke.current.points, stroke.current.pen);
+      cloudSession?.stroke?.({ points: stroke.current.points, pen: stroke.current.pen, cursor: position });
     } else if (toolRef.current === 'sticky') {
       finishBoardEdit();
       addAnnotation({ type: 'sticky', position: { x: position.x - 100, y: position.y - 100 }, data: { text: '', color: stickyColor } }); chooseTool('select');
@@ -2207,12 +2210,13 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   };
   const annotationMove = event => {
     const draft = sectionDraft.current;
-    if (draft?.pointerId === event.pointerId) { event.stopPropagation(); sectionPreview.current?.show(draftRect(draft, event)); return; }
+    // A drag that a tool takes over stops here, before the board's own pointer sharing, so teammates are told of it here.
+    if (draft?.pointerId === event.pointerId) { event.stopPropagation(); sectionPreview.current?.show(draftRect(draft, event)); cloudSession?.pointer(flow.screenToFlowPosition({ x: event.clientX, y: event.clientY })); return; }
     const line = arrowDraft.current;
     if (line?.pointerId === event.pointerId) {
       event.stopPropagation();
       const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
-      strokePreview.current?.show([[line.from.x, line.from.y], [point.x, point.y]], { color: arrowColor, width: 2.5 });
+      strokePreview.current?.show([[line.from.x, line.from.y], [point.x, point.y]], { color: arrowColor, width: 2.5 }); cloudSession?.pointer(point);
       return;
     }
     const current = stroke.current;
@@ -2226,6 +2230,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     }
     if (current.points.length > 4000) current.points = simplifyStroke(current.points, .75, 2000);
     strokePreview.current?.show([...current.points], current.pen);
+    const tip = current.points.at(-1); cloudSession?.stroke?.({ points: current.points, pen: current.pen, cursor: { x: tip[0], y: tip[1] } });
   };
   const annotationUp = (event, cancelled = false) => {
     const draft = sectionDraft.current;
@@ -2258,7 +2263,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     }
     const current = stroke.current;
     if (!current || current.pointerId !== event.pointerId) return;
-    event.stopPropagation(); moving.current = false; stroke.current = null; strokePreview.current?.show([]); delete event.currentTarget.dataset.penDown;
+    event.stopPropagation(); moving.current = false; stroke.current = null; strokePreview.current?.show([]); delete event.currentTarget.dataset.penDown; cloudSession?.stroke?.(null, { later: !cancelled });
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     if (!cancelled) {
       const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); current.points.push([point.x, point.y]);

@@ -15,7 +15,9 @@ import { applyLocalGraph, CloudGraphReader } from './cloud-sync.mjs';
 import { CloudGeneration } from './cloud-generation.mjs';
 import { CodexSharing, sharingMessage } from './codex-sharing.mjs';
 import { CodexRequests, CodexSharingDetails, TeammateCodex } from './CodexSharing.jsx';
-import { boardAuthor } from './annotations.mjs';
+import { boardAuthor, strokePath } from './annotations.mjs';
+import { peerStroke, peerTool, sharedStroke } from './peer-drawing.mjs';
+import { ToolBadge } from './BoardAnnotations.jsx';
 import { generators } from '../graph.mjs';
 import { runTracker } from './generation-analytics.mjs';
 import { terminalRun } from './run-outputs.mjs';
@@ -174,11 +176,16 @@ function store(value) {
   return { get: () => value, set: next => { value = next; listeners.forEach(listener => listener()); }, subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); } };
 }
 
+// A teammate with the Pencil shows a pencil in their colour, its tip on their pointer; other tools show their icon in the
+// name tag. A stroke they are drawing shows as it grows, under the cursors and above every card.
+const peerPencil = 'M0 0L6.5-4.5H21Q23-4.5 23-2.5V2.5Q23 4.5 21 4.5H6.5Z';
 function Cursors({ cursors, pings, visible }) {
   const peers = useSyncExternalStore(cursors.subscribe, cursors.get).filter(visible), spots = useSyncExternalStore(pings.subscribe, pings.get).filter(visible);
-  return <ViewportPortal><AttentionPings pings={spots}/>{peers.filter(peer => Number.isFinite(peer.cursor?.x) && Number.isFinite(peer.cursor?.y)).map(peer => <div className="cloud-cursor" key={peer.id} style={{ transform: `translate(${peer.cursor.x}px, ${peer.cursor.y}px)`, color: peer.user.color }}>
-    <svg width="18" height="23" viewBox="0 0 18 23" fill="currentColor" aria-hidden="true"><path d="M1 1 16 13l-7 1-3 7Z" stroke="white" strokeWidth="1.5"/></svg><span style={{ background: peer.user.color }}>{peer.user.name}</span>
-  </div>)}</ViewportPortal>;
+  return <ViewportPortal><AttentionPings pings={spots}/>{peers.map(peer => { const stroke = peerStroke(peer.stroke); return stroke && <svg key={`stroke-${peer.id}`} className="stroke-preview peer-stroke" width="1" height="1" aria-hidden="true"><path d={strokePath(stroke.points)} fill="none" stroke={stroke.color} strokeWidth={stroke.width} strokeLinecap="round" strokeLinejoin="round"/></svg>; })}
+    {peers.filter(peer => Number.isFinite(peer.cursor?.x) && Number.isFinite(peer.cursor?.y)).map(peer => { const tool = peerTool(peer.tool); return <div className="cloud-cursor" data-tool={tool || undefined} key={peer.id} style={{ transform: `translate(${peer.cursor.x}px, ${peer.cursor.y}px)`, color: peer.user.color }}>
+    {tool === 'pen' ? <svg className="cloud-cursor-pen" width="26" height="26" viewBox="0 0 26 26" fill="currentColor" aria-hidden="true"><g transform="translate(3 23) rotate(-45)" stroke="white" strokeWidth="1.5" strokeLinejoin="round"><path d={peerPencil}/><path d="M17.5-4.5V4.5" fill="none"/></g></svg>
+      : <svg width="18" height="23" viewBox="0 0 18 23" fill="currentColor" aria-hidden="true"><path d="M1 1 16 13l-7 1-3 7Z" stroke="white" strokeWidth="1.5"/></svg>}<span style={{ background: peer.user.color }}>{tool && tool !== 'pen' && <ToolBadge tool={tool}/>}{peer.user.name}</span>
+  </div>; })}</ViewportPortal>;
 }
 
 const emptySharing = { ready: false, teammates: [], outgoing: null, incoming: [], shared: [] };
@@ -328,6 +335,23 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
       if (position && Date.now() - lastPointer < 110) return;
       lastPointer = Date.now(); provider.awareness.setLocalStateField('cursor', position);
     };
+    // The tool in hand (none for Select) and the stroke being drawn travel in presence with the cursor. A stroke goes out at
+    // most every 60 ms, cursor included, as one update; after release it stays 400 ms, until the finished drawing has reached
+    // everyone, so it never blinks out before the drawing appears.
+    next.tool = tool => { const value = peerTool(tool); if ((provider.awareness.getLocalState()?.tool ?? null) !== value) provider.awareness.setLocalStateField('tool', value); };
+    let strokeTimer = 0, strokeSent = 0, strokeDraft = null;
+    const sendStroke = () => {
+      strokeTimer = 0;
+      const local = provider.awareness.getLocalState();
+      if (!local || (!strokeDraft && !local.stroke)) return;
+      strokeSent = Date.now();
+      provider.awareness.setLocalState({ ...local, stroke: strokeDraft && sharedStroke(strokeDraft.points, strokeDraft.pen), ...(strokeDraft && !document.hidden ? { cursor: strokeDraft.cursor } : {}) });
+    };
+    next.stroke = (draft, { later = false } = {}) => {
+      strokeDraft = draft; clearTimeout(strokeTimer); strokeTimer = 0;
+      const wait = draft ? 60 - (Date.now() - strokeSent) : later ? 400 : 0;
+      if (wait > 0) strokeTimer = setTimeout(sendStroke, wait); else sendStroke();
+    };
     next.page = page => { if (provider.awareness.getLocalState()?.page !== page) provider.awareness.setLocalStateField('page', page); };
     // The middle of what this person sees, so a teammate can find them while their pointer is off the board.
     next.view = view => provider.awareness.setLocalStateField('view', view);
@@ -375,7 +399,7 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
     const greet = ({ added }) => { const local = provider.awareness.getLocalState(); if (local && added.some(id => id !== doc.clientID)) provider.awareness.setLocalState({ ...local }); };
     const presence = () => {
       const states = [...provider.awareness.getStates()].filter(([id, state]) => id !== doc.clientID && state.user);
-      cursors.set(states.map(([id, state]) => ({ id, user: state.user, page: state.page, cursor: state.cursor, view: state.view })));
+      cursors.set(states.map(([id, state]) => ({ id, user: state.user, page: state.page, cursor: state.cursor, view: state.view, tool: state.tool, stroke: state.stroke })));
       // The board re-renders only when someone joins, leaves, renames or changes page, not when a cursor moves.
       const roster = states.map(([id, state]) => ({ id, user: state.user, page: state.page, voice: state.voice }));
       setPeers(current => JSON.stringify(current) === JSON.stringify(roster) ? current : roster);
@@ -439,7 +463,7 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
       next.flush?.(); next.closed = true;
       next.chat.destroy();
       voice.leave(); window.removeEventListener('pagehide', voice.leave);
-      stopAnalyticsRuns(); ownRuns.stop(); next.jobs.stop(); clearInterval(shareTimer); clearTimeout(shareSoon); doc.getMap('runs').unobserve(runsChanged); doc.getMap('runs').unobserve(nanoFinished); sharing.destroy(); reader.destroy(); provider.awareness.setLocalState(null); setCall(null);
+      stopAnalyticsRuns(); ownRuns.stop(); next.jobs.stop(); clearInterval(shareTimer); clearTimeout(strokeTimer); clearTimeout(shareSoon); doc.getMap('runs').unobserve(runsChanged); doc.getMap('runs').unobserve(nanoFinished); sharing.destroy(); reader.destroy(); provider.awareness.setLocalState(null); setCall(null);
       document.removeEventListener('visibilitychange', hidden);
       provider.awareness.off('change', presence); provider.awareness.off('change', greet); provider.awareness.off('change', shareLater); provider.awareness.off('update', keepAlive); provider.awareness.off('update', ownPresence); provider.off('status', status); provider.off('sync', sync);
       provider.off('custom-message', accessMessage); provider.off('connection-close', closed);
