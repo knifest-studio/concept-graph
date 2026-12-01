@@ -1020,10 +1020,8 @@ export class BoardRoom extends YServer {
     const { request } = job, signal = job.controller.signal;
     signal.throwIfAborted();
     this.startedUpscale(job, request.count);
-    const asset = request.images[index]?.asset, imageUrl = !request.pose && job.siteOrigin && this.env.SESSION_SECRET && /\.(png|jpg|webp)$/.test(asset || '')
-      ? `${job.siteOrigin}/api/video-inputs/${asset}?token=${await signVideoInput(asset, this.env.SESSION_SECRET)}` : undefined;
     await falImageControl(request, index, reference, {
-      key: this.env.FAL_KEY, endpoint: upscaleSettings(this.env).endpoint, signal, imageUrl,
+      key: this.env.FAL_KEY, endpoint: upscaleSettings(this.env).endpoint, signal,
       onCost: usd => { result.usd = usd; },
       place: async image => {
         signal.throwIfAborted();
