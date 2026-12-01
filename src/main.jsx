@@ -34,7 +34,8 @@ import { archiveEntries, downloadAsset, downloadTargets, fileBase, zipImages } f
 import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { agoForms, boardFromPath, nodeFromHash, nodePath, relativeTime } from './cloud-boards.mjs';
 import { agentShownMs } from './BoardPresence.jsx';
-import { AnnotationTools, ArrowNode, AuthorBadge, ColorPicker, DrawingNode, TextboxNode, LightAnnotation, SectionPreview, ShapeNode, StickyNode, StampNode, StrokePreview } from './BoardAnnotations.jsx';
+import { AnnotationTools, ArrowNode, AuthorBadge, ColorPicker, DrawingNode, TextboxNode, LaserLayer, LightAnnotation, SectionPreview, ShapeNode, StickyNode, StampNode, StrokePreview } from './BoardAnnotations.jsx';
+import { laserColor, laserCursor, laserGoneMs, laserIdleMs, trimLaser } from './laser.mjs';
 import { arrowPalette, arrowPosition, shiftArrow, boardAuthor, stamps, drawingFromStroke, isAnnotation, penPalette, reconcileArrows, shapeDefault, shapePalette, simplifyStroke, textboxSize, textboxWidths, stickyPalette, contrastColor, reconcileStampAttachments } from './annotations.mjs';
 import { cleanSections, maxSections, mergeSections, nextSectionName, sectionDefault, sectionMinimum, sectionPalette } from './sections.mjs';
 import { captureHistory, cleanEdges, cleanNodes, historySignature, snapshotSignature } from './history.mjs';
@@ -912,7 +913,15 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const [pen, setPen] = useState({ color: penPalette[0], width: 4 }), [stickyColor, setStickyColor] = useState(stickyPalette[0]), [stamp, setStamp] = useState('like');
   const [shape, setShape] = useState({ kind: 'rectangle', color: shapePalette[0] }), [arrowColor, setArrowColor] = useState(arrowPalette[0]), arrowDraft = useRef(null), [textStyle, setTextStyle] = useState({ size: textboxSize }), freshText = useRef(null);
   const strokePreview = useRef(null), stroke = useRef(null), toolRef = useRef('select'), sectionPreview = useRef(null), sectionDraft = useRef(null), sectionMoves = useRef(new Map());
-  const chooseTool = value => { if (stroke.current) cloudSession?.stroke?.(null); if (stroke.current || sectionDraft.current || arrowDraft.current) moving.current = false; toolRef.current = value; setTool(value); stroke.current = null; sectionDraft.current = null; arrowDraft.current = null; strokePreview.current?.show([]); sectionPreview.current?.show(null); if (canvasElement.current) delete canvasElement.current.dataset.penDown; };
+  // The Laser's current burst: its marks, the pointer drawing one now, and the timer that fades or removes it.
+  const laserLayer = useRef(null), laser = useRef(null), ownLaserColor = laserColor(cloudSession?.user?.color);
+  const clearLaser = () => { const beam = laser.current; if (!beam) return; clearTimeout(beam.timer); laser.current = null; laserLayer.current?.show(null); cloudSession?.laser?.(null); if (canvasElement.current) delete canvasElement.current.dataset.laserDown; };
+  const fadeLaser = beam => {
+    if (laser.current !== beam) return;
+    beam.fading = true; laserLayer.current?.fade(); cloudSession?.laser?.(null);
+    beam.timer = setTimeout(() => { if (laser.current === beam) { laser.current = null; laserLayer.current?.show(null); } }, laserGoneMs);
+  };
+  const chooseTool = value => { clearLaser(); if (stroke.current) cloudSession?.stroke?.(null); if (stroke.current || sectionDraft.current || arrowDraft.current) moving.current = false; toolRef.current = value; setTool(value); stroke.current = null; sectionDraft.current = null; arrowDraft.current = null; strokePreview.current?.show([]); sectionPreview.current?.show(null); if (canvasElement.current) delete canvasElement.current.dataset.penDown; };
   const [focusControl, setFocusControl] = useState('text'), [highlight, setHighlight] = useState(null), [helperOffline, setHelperOffline] = useState(false);
   const viewOnlyNoticed = useRef(0), imageDrop = useRef(null), canvasElement = useRef(null), highlightTimer = useRef(null), pendingIntent = useRef(null), alive = useRef(true), runAction = useRef(null), generationStarting = useRef(new Set());
   const guide = useGettingStarted(gettingStartedKey(viewer));
@@ -2174,7 +2183,15 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (toolRef.current === 'select' || event.button !== 0 || !event.target.closest('.react-flow') || mcpLocked.current || modalOpen.current) return;
     event.preventDefault(); event.stopPropagation();
     const position = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
-    if (toolRef.current === 'pen') {
+    if (toolRef.current === 'laser') {
+      // Pointing again before the marks fade adds to them; once they fade, a new burst starts.
+      const current = laser.current && !laser.current.fading ? laser.current : null;
+      if (laser.current) clearTimeout(laser.current.timer);
+      const beam = current || { marks: [], color: ownLaserColor };
+      beam.marks.push([[position.x, position.y]]); beam.pointerId = event.pointerId; beam.fading = false; beam.timer = 0; laser.current = beam;
+      event.currentTarget.dataset.laserDown = ''; event.currentTarget.setPointerCapture(event.pointerId);
+      laserLayer.current?.show(beam.marks, beam.color); cloudSession?.laser?.({ marks: beam.marks, color: beam.color, cursor: position });
+    } else if (toolRef.current === 'pen') {
       moving.current = true;
       stroke.current = { pointerId: event.pointerId, points: [[position.x, position.y]], pen: { ...pen } };
       // The pencil cursor stays while the stroke is drawn, whatever it passes over.
@@ -2209,6 +2226,18 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     return { x: Math.min(draft.start.x, point.x), y: Math.min(draft.start.y, point.y), width: Math.abs(point.x - draft.start.x), height: Math.abs(point.y - draft.start.y) };
   };
   const annotationMove = event => {
+    const beam = laser.current;
+    if (beam && beam.pointerId === event.pointerId) {
+      event.stopPropagation();
+      const mark = beam.marks.at(-1), coalesced = event.nativeEvent.getCoalescedEvents?.(), samples = coalesced?.length ? coalesced : [event];
+      for (const sample of samples) {
+        const point = flow.screenToFlowPosition({ x: sample.clientX, y: sample.clientY }), last = mark.at(-1);
+        if (Math.hypot(point.x - last[0], point.y - last[1]) >= .5) mark.push([point.x, point.y]);
+      }
+      trimLaser(beam.marks); laserLayer.current?.show(beam.marks, beam.color);
+      const tip = beam.marks.at(-1).at(-1); cloudSession?.laser?.({ marks: beam.marks, color: beam.color, cursor: { x: tip[0], y: tip[1] } });
+      return;
+    }
     const draft = sectionDraft.current;
     // A drag that a tool takes over stops here, before the board's own pointer sharing, so teammates are told of it here.
     if (draft?.pointerId === event.pointerId) { event.stopPropagation(); sectionPreview.current?.show(draftRect(draft, event)); cloudSession?.pointer(flow.screenToFlowPosition({ x: event.clientX, y: event.clientY })); return; }
@@ -2233,6 +2262,13 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     const tip = current.points.at(-1); cloudSession?.stroke?.({ points: current.points, pen: current.pen, cursor: { x: tip[0], y: tip[1] } });
   };
   const annotationUp = (event, cancelled = false) => {
+    const beam = laser.current;
+    if (beam && beam.pointerId === event.pointerId) {
+      event.stopPropagation(); beam.pointerId = null; delete event.currentTarget.dataset.laserDown;
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+      beam.timer = setTimeout(() => fadeLaser(beam), laserIdleMs);
+      return;
+    }
     const draft = sectionDraft.current;
     if (draft?.pointerId === event.pointerId) {
       event.stopPropagation(); moving.current = false; sectionDraft.current = null; sectionPreview.current?.show(null);
@@ -2838,7 +2874,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
       }
       // Copying and Escape above are all a viewer's shortcuts do.
       if (readOnlyRef.current) return;
-      const tools = { 'tool.select': 'select', 'tool.pen': 'pen', 'tool.sticky': 'sticky', 'tool.text': 'textbox', 'tool.stamp': 'stamp', 'tool.rectangle': 'shape', 'tool.ellipse': 'shape', 'tool.arrow': 'arrow' };
+      const tools = { 'tool.select': 'select', 'tool.pen': 'pen', 'tool.laser': 'laser', 'tool.sticky': 'sticky', 'tool.text': 'textbox', 'tool.stamp': 'stamp', 'tool.rectangle': 'shape', 'tool.ellipse': 'shape', 'tool.arrow': 'arrow' };
       if (Object.hasOwn(tools, action)) {
         event.preventDefault();
         if (tools[action] === 'shape') setShape(current => ({ ...current, kind: action === 'tool.rectangle' ? 'rectangle' : 'ellipse' }));
@@ -3550,11 +3586,11 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
           {historyPeople.map(person => <button type="button" key={person.name} aria-pressed={historyPerson === person.name} onClick={() => setHistoryBy(person.name)}><i style={person.color ? { background: person.color } : undefined}/>{person.name}<small>{person.count}</small></button>)}</div>}
         {[...historyRuns].reverse().map(run => { const remains = !busy(run) && boardNodeIds ? runRemains(run, boardNodeIds) : null; return <HistoryItem key={run.id} run={run} now={busy(run) ? now : 0} page={pages.length > 1 ? pageNames.get(runPage(run.page)) : ''} canCancel={!readOnly && (!cloud || run.by?.name === cloudSession.user.name)} canvas={canvas} deleted={remains?.deleted || 0} nowhere={!!remains?.nowhere}/>; })}</div>}
     </aside>
-    <main ref={canvasRef} data-board-tool={tool} onClickCapture={annotationClick} onDoubleClickCapture={annotationClick} onTouchStartCapture={event => { if (toolRef.current !== 'select' && event.target.closest('.react-flow')) event.stopPropagation(); }} onPointerDownCapture={annotationDown} onPointerMoveCapture={annotationMove} onPointerUpCapture={event => annotationUp(event)} onPointerCancelCapture={event => annotationUp(event, true)} onLostPointerCapture={event => annotationUp(event, true)} className={`canvas${fileOver ? ' file-drag-over' : ''}`} inert={switching || !!transfer || !loaded ? true : undefined} onPointerMove={event => { mouse.current = { x: event.clientX, y: event.clientY }; cloudSession?.pointer(flow.screenToFlowPosition(mouse.current)); }} onPointerLeave={() => cloudSession?.pointer(null)} onDragOver={event => { event.preventDefault(); if (mcpLocked.current || readOnly) return; const types = [...event.dataTransfer.types]; if (types.includes(toolType)) event.dataTransfer.dropEffect = 'copy'; else if (types.includes('Files')) { event.dataTransfer.dropEffect = 'copy'; setFileOver(true); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFileOver(false); }} onDrop={event => { event.preventDefault(); setFileOver(false); if (mcpLocked.current || readOnly) return; const position = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); if ([...event.dataTransfer.types].includes(toolType)) dropTool(event.dataTransfer.getData(toolType), position, event.target); else addFiles([...event.dataTransfer.files], position); }}>
+    <main ref={canvasRef} data-board-tool={tool} style={{ '--laser-cursor': laserCursor(ownLaserColor) }} onClickCapture={annotationClick} onDoubleClickCapture={annotationClick} onTouchStartCapture={event => { if (toolRef.current !== 'select' && event.target.closest('.react-flow')) event.stopPropagation(); }} onPointerDownCapture={annotationDown} onPointerMoveCapture={annotationMove} onPointerUpCapture={event => annotationUp(event)} onPointerCancelCapture={event => annotationUp(event, true)} onLostPointerCapture={event => annotationUp(event, true)} className={`canvas${fileOver ? ' file-drag-over' : ''}`} inert={switching || !!transfer || !loaded ? true : undefined} onPointerMove={event => { mouse.current = { x: event.clientX, y: event.clientY }; cloudSession?.pointer(flow.screenToFlowPosition(mouse.current)); }} onPointerLeave={() => cloudSession?.pointer(null)} onDragOver={event => { event.preventDefault(); if (mcpLocked.current || readOnly) return; const types = [...event.dataTransfer.types]; if (types.includes(toolType)) event.dataTransfer.dropEffect = 'copy'; else if (types.includes('Files')) { event.dataTransfer.dropEffect = 'copy'; setFileOver(true); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFileOver(false); }} onDrop={event => { event.preventDefault(); setFileOver(false); if (mcpLocked.current || readOnly) return; const position = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); if ([...event.dataTransfer.types].includes(toolType)) dropTool(event.dataTransfer.getData(toolType), position, event.target); else addFiles([...event.dataTransfer.files], position); }}>
       <div className="canvas-top"><span>{currentBoard?.name}</span>{loaded && <GenerationTray launching={!!starting} runs={runs} user={cloudSession?.user} viewer={viewer} onCancel={cancel} onFocus={showRun} onHistory={() => setTab('history')}/>}</div>
       <ReactFlow nodes={flowNodes} edges={flowEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onlyRenderVisibleElements elevateNodesOnSelect={false} onNodesChange={canvas.nodesChanged} onEdgesChange={canvas.edgesChanged} onConnect={canvas.connect} onConnectStart={canvas.connectStart} onConnectEnd={canvas.connectEnd} connectionLineStyle={connectionLineStyle} connectionLineComponent={ConnectionLine} connectionRadius={connectionRadius} onNodeDragStart={canvas.nodeDragStart} onNodeDrag={canvas.nodeDrag} onNodeDragStop={canvas.nodeDragStopped} onMoveStart={canvas.moveStart} onMoveEnd={canvas.moveEnd} onPaneClick={canvas.paneClick} zoomOnDoubleClick={tool === 'select'} nodesDraggable={tool === 'select' && !readOnly} nodesConnectable={tool === 'select' && !readOnly} elementsSelectable={tool === 'select'} defaultEdgeOptions={defaultEdgeOptions} translateExtent={extent} minZoom={minZoom} maxZoom={2} deleteKeyCode={null} panOnScroll selectionOnDrag={tool === 'select'} selectionMode={SelectionMode.Partial} panOnDrag={panButtons} selectionKeyCode={null} multiSelectionKeyCode={multiSelectKeys} onNodeClick={canvas.nodeClick} onPointerDownCapture={canvas.marqueeDown} onClickCapture={canvas.shiftTextClick} onPointerUp={canvas.marqueeEnd} onPointerCancel={canvas.marqueeEnd} proOptions={proOptions}>
         {!readOnly && !modalOpen.current && <CustomNodeActions node={selectedCount === 1 ? view.nodes.find(node => node.selected && !node.hidden && plainPrompt(node)) : null} tip={!discovery.used && templateTip && selectedCount === 1 ? view.nodes.find(node => node.id === templateTip.id && node.selected && !node.hidden) : null} actions={canvas} onDismiss={() => { if (cloud) track('tip_event', { tip: 'duplicate_to_custom_node', action: 'dismissed' }); setTemplateTip(null); }}/>}
-        <Background color="var(--grid)" gap={24} size={1}/><ConnectionNumbers/><SectionTitles sections={view.sections}/><SelectionBounds nodes={view.nodes}/><DeckAnimation page={activePage} groups={scoped.groups} nodes={view.nodes} edges={scoped.edges} links={view.edges} copies={view.copies} src={assetUrl}/>{cloudSession?.cursors(peer => resolvePage(pages, peer.page) === activePage)}<StrokePreview ref={strokePreview}/><SectionPreview ref={sectionPreview}/>
+        <Background color="var(--grid)" gap={24} size={1}/><ConnectionNumbers/><SectionTitles sections={view.sections}/><SelectionBounds nodes={view.nodes}/><DeckAnimation page={activePage} groups={scoped.groups} nodes={view.nodes} edges={scoped.edges} links={view.edges} copies={view.copies} src={assetUrl}/>{cloudSession?.cursors(peer => resolvePage(pages, peer.page) === activePage)}<StrokePreview ref={strokePreview}/><LaserLayer ref={laserLayer}/><SectionPreview ref={sectionPreview}/>
       </ReactFlow>
       {loaded && !scoped.nodes.length && !scoped.sections.length && tool === 'select' && <div className="empty-board"><div className="empty-glyph"><Icon name="branch" size={36}/></div><span className="eyebrow">{t('ONE IDEA. MANY DIRECTIONS.')}</span>{readOnly ? <><h2>{t('This page is empty')}</h2><p>{t('You can view this board but not change it.')}</p></> : <><h2>{t('What are you imagining?')}</h2><p>{t('Describe an image, then click Generate.')}</p><button className="primary-button" onClick={() => addText()}><Icon name="plus" size={16}/> {t('Add text prompt')}</button></>}</div>}
       {readOnly && <div className="view-only-banner" role="status"><Icon name="eye" size={15}/><span><strong>{t('View only.')}</strong> {cloudSession.editRequested ? t('You asked its owner for edit access. Editing turns on here as soon as they allow it.') : t('You can look around, but you can’t edit or generate on this board.')}</span>

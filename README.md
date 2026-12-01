@@ -53,6 +53,7 @@ Cloud tabs offer **Reload** or **Later** when a new app version is available. Th
 - Connect a local MCP-capable agent to read and change boards, inspect images and start generation.
 - On cloud boards, **Copy link to node** in a node’s context menu shares a link that takes people with board access straight to that node.
 - Sketch around your ideas as in FigJam: draw with the pen, add stickies, stamps and sections, place rectangles, ellipses, diamonds and triangles with text inside (R, O), and connect things with arrows (L) that stay attached when they move.
+- Point things out with the laser (K): its glowing marks in your colour stay while you keep pointing and fade a moment after you stop, and nothing is saved to the board. Teammates see the laser, a pen stroke while it is drawn, and which tool you hold.
 - Add plain text with the **Text** tool (Shift+T): click and type, and the text grows as you write; drag instead to set its width so it wraps. Pick its size (S to XXL) and colour when it is selected, and drag its sides to change the width. Text left empty disappears.
 - Drag a sticky, shape or text from the bottom toolbar onto the board, or choose the tool and click where it should go.
 - Drag a selected image's corner to make its card bigger or smaller; the picture keeps its proportions. **Default card size** in its menu brings it back. This changes only how large it looks on the board, not its pixels (**Resize…** does that).

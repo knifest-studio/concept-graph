@@ -1,6 +1,6 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { NodeResizeControl, NodeResizer, ViewportPortal, useReactFlow } from '@xyflow/react';
+import { NodeResizeControl, NodeResizer, ViewportPortal, useReactFlow, useStore } from '@xyflow/react';
 import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { useCanvasValue } from './canvas-context.jsx';
 import './annotations.css';
@@ -220,19 +220,20 @@ export function LightAnnotation({ id, type, data }) {
 
 // Laid out like FigJam's toolbar: Select; the marker, sticky and shapes "props" that peek up from the bar; then line
 // icons. Shapes and arrows share one prop, as FigJam's shapes and connectors do, and a tray above picks the kind and colour.
-const toolNames = { select: ['Select', ['tool.select']], pen: ['Pen', ['tool.pen']], shape: ['Shape', ['tool.rectangle', 'tool.ellipse']], arrow: ['Arrow', ['tool.arrow']], sticky: ['Sticky', ['tool.sticky']], textbox: ['Text', ['tool.text']], stamp: ['Stamp', ['tool.stamp']], section: ['Section', ['section.wrap']] };
+const toolNames = { select: ['Select', ['tool.select']], pen: ['Pen', ['tool.pen']], laser: ['Laser', ['tool.laser']], shape: ['Shape', ['tool.rectangle', 'tool.ellipse']], arrow: ['Arrow', ['tool.arrow']], sticky: ['Sticky', ['tool.sticky']], textbox: ['Text', ['tool.text']], stamp: ['Stamp', ['tool.stamp']], section: ['Section', ['section.wrap']] };
 const toolKeys = (value, shortcuts) => toolNames[value][1].map(id => shortcutHint(id, shortcuts)).filter(Boolean).join(' / ');
 const sectionHint = shortcuts => { const key = shortcutHint('section.wrap', shortcuts); return key ? t('drag on the canvas to draw; with a selection, {key} wraps it', { key }) : t('drag on the canvas to draw'); };
 const toolHint = (value, shortcuts) => value === 'select' ? '' : value === 'section' ? ` · ${sectionHint(shortcuts)}`
   : value === 'shape' ? ` · ${t('click to place or drag to size')}` : value === 'arrow' ? ` · ${t('drag between things to connect them')}`
-  : value === 'textbox' ? ` · ${t('click to type, or drag to set the width')}` : value === 'sticky' ? ` · ${t('click canvas to place, or drag onto it')}` : ` · ${t('click canvas to place')}`;
+  : value === 'laser' ? ` · ${t('drag to point; it fades when you stop')}` : value === 'textbox' ? ` · ${t('click to type, or drag to set the width')}` : value === 'sticky' ? ` · ${t('click canvas to place, or drag onto it')}` : ` · ${t('click canvas to place')}`;
 const stampNames = { like: 'like stamp', heart: 'heart stamp', star: 'star stamp', check: 'check stamp', question: 'question stamp', fire: 'fire stamp', laugh: 'laugh stamp', clown: 'clown stamp' };
 const stampName = kind => Object.hasOwn(stampNames, kind) ? t(stampNames[kind]) : `${kind} stamp`;
 const toolOptions = { pen: 'pen options', shape: 'shape options', arrow: 'arrow options', sticky: 'sticky options', textbox: 'text options', stamp: 'stamp options' };
 const lineIcon = (paths, size = 22) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths}</svg>;
 const toolIcons = { select: <path d="M5.5 3.5 19 10.2l-6.3 1.9L9.9 18.8Z"/>, section: <><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="6" y="7" width="7" height="3" rx="1.5"/></>,
   stamp: <><path d="M12 3a3 3 0 0 1 3 3c0 1.7-1 2.4-1 4v2h-4v-2c0-1.6-1-2.3-1-4a3 3 0 0 1 3-3Z"/><path d="M5 14.5h14v3.5H5zM6 21h12"/></>,
-  textbox: <path d="M5 7V4.5h14V7M12 4.5v15m-3 0h6"/> };
+  textbox: <path d="M5 7V4.5h14V7M12 4.5v15m-3 0h6"/>,
+  laser: <><path d="M4 20c3-1 5-3.5 6.5-6S14 8.5 16.5 7"/><circle cx="18.5" cy="5.5" r="2.6" fill="currentColor"/></> };
 // The tool a teammate holds, in their name tag beside their cursor.
 const badgeIcons = { ...toolIcons, sticky: <path d="M5 5h14v9l-5 5H5Zm9 14v-5h5"/>, shape: <><rect x="3.5" y="3.5" width="10" height="10" rx="1.5"/><circle cx="16" cy="16" r="5"/></>, arrow: <path d="M5 19 19 5m-8 0h8v8"/> };
 export const ToolBadge = ({ tool }) => badgeIcons[tool] ? <svg className="tool-badge" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{badgeIcons[tool]}</svg> : null;
@@ -250,8 +251,8 @@ export function AnnotationTools({ tool, onTool, pen, setPen, stickyColor, setSti
   return <>
     <div className="toolbar-group" role="group" aria-label={t('Board tools')}>{button('select', lineIcon(toolIcons.select))}</div><i className="toolbar-divider"/>
     <div className="toolbar-group toolbar-props">{button('pen', <Marker color={pen.color}/>, 'tool-prop')}{button('sticky', <StickyStack color={stickyColor}/>, 'tool-prop')}{button('shape', <ShapesArt/>, 'tool-prop')}</div><i className="toolbar-divider"/>
-    <div className="toolbar-group">{button('textbox', lineIcon(toolIcons.textbox))}{button('section', lineIcon(toolIcons.section))}{button('stamp', lineIcon(toolIcons.stamp))}</div>
-    {!['select', 'section'].includes(tool) && <div className="annotation-options" role="group" aria-label={Object.hasOwn(toolOptions, tool) ? t(toolOptions[tool]) : `${tool} options`}>{['shape', 'arrow'].includes(tool) ? <>
+    <div className="toolbar-group">{button('textbox', lineIcon(toolIcons.textbox))}{button('section', lineIcon(toolIcons.section))}{button('stamp', lineIcon(toolIcons.stamp))}{button('laser', lineIcon(toolIcons.laser))}</div>
+    {!['select', 'section', 'laser'].includes(tool) && <div className="annotation-options" role="group" aria-label={Object.hasOwn(toolOptions, tool) ? t(toolOptions[tool]) : `${tool} options`}>{['shape', 'arrow'].includes(tool) ? <>
         {shapeKinds.map(kind => <button type="button" key={kind} aria-label={shapeName(kind)} aria-pressed={tool === 'shape' && shape.kind === kind} data-tooltip={withShortcut(shapeName(kind), kind === 'rectangle' ? 'tool.rectangle' : kind === 'ellipse' ? 'tool.ellipse' : null, shortcuts)} onClick={() => { setShape(current => ({ ...current, kind })); onTool('shape'); }}>{shapeIcon(kind)}</button>)}
         <button type="button" aria-label={t('Arrow')} aria-pressed={tool === 'arrow'} data-tooltip={`${withShortcut(t('Arrow'), 'tool.arrow', shortcuts)}${toolHint('arrow', shortcuts)}`} onClick={() => onTool('arrow')}>{lineIcon(<path d="M5 19 19 5m-8 0h8v8"/>, 16)}</button><i className="tray-divider"/>
         {tool === 'arrow' ? swatches(arrowPalette, arrowColor, setArrowColor, t('New arrow color')) : swatches(shapePalette, shape.color, color => setShape(current => ({ ...current, color })), t('New shape color'))}</>
@@ -269,6 +270,21 @@ export const SectionPreview = forwardRef(function SectionPreview(_, ref) {
   useImperativeHandle(ref, () => ({ show: value => setRect(value) }), []);
   if (!rect) return null;
   return <ViewportPortal><div className="section-draft" style={{ transform: `translate(${rect.x}px, ${rect.y}px)`, width: rect.width, height: rect.height }} aria-hidden="true"/></ViewportPortal>;
+});
+
+// Laser marks: a glow, a line in the person's colour and a white core, the same width on screen at any zoom. `fading`
+// fades them out together (laserFadeMs).
+export function LaserMarks({ marks, color, fading = false }) {
+  const zoom = useStore(state => state.transform[2]);
+  return <ViewportPortal><svg className={`laser-marks${fading ? ' fading' : ''}`} width="1" height="1" aria-hidden="true" style={{ color }}>{marks.map((points, index) => { const path = strokePath(points); return <g key={index}>
+    <path d={path} stroke="currentColor" strokeOpacity=".35" strokeWidth={14 / zoom}/><path d={path} stroke="currentColor" strokeWidth={5 / zoom}/><path d={path} stroke="#fff" strokeOpacity=".55" strokeWidth={1.2 / zoom}/></g>; })}</svg></ViewportPortal>;
+}
+
+// This person's own laser marks; show(null) removes them at once.
+export const LaserLayer = forwardRef(function LaserLayer(_, ref) {
+  const [laser, setLaser] = useState(null);
+  useImperativeHandle(ref, () => ({ show: (marks, color) => setLaser(marks?.length ? { marks: [...marks], color, fading: false } : null), fade: () => setLaser(current => current && { ...current, fading: true }) }), []);
+  return laser && <LaserMarks marks={laser.marks} color={laser.color} fading={laser.fading}/>;
 });
 
 export const StrokePreview = forwardRef(function StrokePreview(_, ref) {

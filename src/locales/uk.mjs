@@ -828,6 +828,8 @@ export default {
   'Arrowhead at end': 'Вістря в кінці',
   'Select': 'Вибір',
   'Pen': 'Олівець',
+  'Laser': 'Лазер',
+  'drag to point; it fades when you stop': 'ведіть, щоб показати; слід згасне, коли зупинитеся',
   'Shape': 'Фігура',
   'Sticky': 'Стікер',
   'Stamp': 'Штамп',

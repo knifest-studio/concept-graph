@@ -20,5 +20,5 @@ export function peerStroke(value) {
 }
 
 // The tool a teammate holds, as shown on their cursor; Select (and anything unknown) shows the plain pointer.
-export const peerTools = new Set(['pen', 'sticky', 'shape', 'arrow', 'textbox', 'section', 'stamp']);
+export const peerTools = new Set(['pen', 'laser', 'sticky', 'shape', 'arrow', 'textbox', 'section', 'stamp']);
 export const peerTool = value => peerTools.has(value) ? value : null;

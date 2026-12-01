@@ -11,6 +11,8 @@ const tools = 'Canvas tools', editing = 'Editing', layers = 'Layers', navigation
 export const shortcutRegistry = Object.freeze([
   entry('tool.select', 'Select', tools, 'canvas', ['KeyV']),
   entry('tool.pen', 'Pen', tools, 'canvas', ['KeyP']),
+  // Excalidraw's laser key.
+  entry('tool.laser', 'Laser', tools, 'canvas', ['KeyK']),
   entry('tool.sticky', 'Sticky note', tools, 'canvas', ['KeyS']),
   // T already adds a prompt, so plain text (FigJam's T) takes Shift+T.
   entry('tool.text', 'Text', tools, 'canvas', ['Shift+KeyT']),
