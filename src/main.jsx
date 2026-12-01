@@ -912,7 +912,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const [pen, setPen] = useState({ color: penPalette[0], width: 4 }), [stickyColor, setStickyColor] = useState(stickyPalette[0]), [stamp, setStamp] = useState('like');
   const [shape, setShape] = useState({ kind: 'rectangle', color: shapePalette[0] }), [arrowColor, setArrowColor] = useState(arrowPalette[0]), arrowDraft = useRef(null), [textStyle, setTextStyle] = useState({ size: textboxSize }), freshText = useRef(null);
   const strokePreview = useRef(null), stroke = useRef(null), toolRef = useRef('select'), sectionPreview = useRef(null), sectionDraft = useRef(null), sectionMoves = useRef(new Map());
-  const chooseTool = value => { if (stroke.current || sectionDraft.current || arrowDraft.current) moving.current = false; toolRef.current = value; setTool(value); stroke.current = null; sectionDraft.current = null; arrowDraft.current = null; strokePreview.current?.show([]); sectionPreview.current?.show(null); };
+  const chooseTool = value => { if (stroke.current || sectionDraft.current || arrowDraft.current) moving.current = false; toolRef.current = value; setTool(value); stroke.current = null; sectionDraft.current = null; arrowDraft.current = null; strokePreview.current?.show([]); sectionPreview.current?.show(null); if (canvasElement.current) delete canvasElement.current.dataset.penDown; };
   const [focusControl, setFocusControl] = useState('text'), [highlight, setHighlight] = useState(null), [helperOffline, setHelperOffline] = useState(false);
   const viewOnlyNoticed = useRef(0), imageDrop = useRef(null), canvasElement = useRef(null), highlightTimer = useRef(null), pendingIntent = useRef(null), alive = useRef(true), runAction = useRef(null), generationStarting = useRef(new Set());
   const guide = useGettingStarted(gettingStartedKey(viewer));
@@ -2175,7 +2175,8 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (toolRef.current === 'pen') {
       moving.current = true;
       stroke.current = { pointerId: event.pointerId, points: [[position.x, position.y]], pen: { ...pen } };
-      event.currentTarget.setPointerCapture(event.pointerId); strokePreview.current?.show(stroke.current.points, stroke.current.pen);
+      // The pencil cursor stays while the stroke is drawn, whatever it passes over.
+      event.currentTarget.dataset.penDown = ''; event.currentTarget.setPointerCapture(event.pointerId); strokePreview.current?.show(stroke.current.points, stroke.current.pen);
     } else if (toolRef.current === 'sticky') {
       finishBoardEdit();
       addAnnotation({ type: 'sticky', position: { x: position.x - 100, y: position.y - 100 }, data: { text: '', color: stickyColor } }); chooseTool('select');
@@ -2257,7 +2258,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     }
     const current = stroke.current;
     if (!current || current.pointerId !== event.pointerId) return;
-    event.stopPropagation(); moving.current = false; stroke.current = null; strokePreview.current?.show([]);
+    event.stopPropagation(); moving.current = false; stroke.current = null; strokePreview.current?.show([]); delete event.currentTarget.dataset.penDown;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     if (!cancelled) {
       const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); current.points.push([point.x, point.y]);
