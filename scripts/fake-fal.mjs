@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { cubeGlb } from '../tests/fixtures/cube-glb.mjs';
 import { picture, rgbPng, send } from './fake-image.mjs';
 import { findThings } from './fake-sam3.mjs';
-import { controlnetModel, imageFormat, maxControlCount, model3dModels, poseModel, topazModel, seedvrModel } from '../graph.mjs';
+import { controlModes, controlnetModel, controlnetUnion, controlPreprocessors, imageFormat, maxControlCount, model3dModels, poseModel, topazModel, seedvrModel } from '../graph.mjs';
 import { meshViews, model3dCallUsd, model3dNames } from '../src/model3d-generation.mjs';
 import { retopoCallUsd, retopoEndpoints, retopoVersions } from '../src/retopo-generation.mjs';
 
@@ -51,10 +51,23 @@ function posePicture(size, full) {
   return rgbPng(size, size, rows);
 }
 
+function controlMapPicture(size, edges) {
+  const stride = size * 3 + 1, rows = Buffer.alloc(size * stride);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const tone = edges ? (x === y || x + y === size - 1 ? 255 : 0) : Math.round(255 * y / (size - 1));
+      const offset = y * stride + 1 + x * 3;
+      rows.fill(tone, offset, offset + 3);
+    }
+  }
+  return rgbPng(size, size, rows);
+}
+
 export function fakeFalHandler({ delay = 2000 } = {}) {
   const videos = new Set(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => `${model.path}/${mode}-to-video`)));
   videos.add('minimax/h3-max/reference-to-video'); videos.delete('minimax/h3/reference-to-video');
-  const jobs = new Map(), tripoJobs = new Map(), tokens = new Set(), pngFiles = new Map(), endpoints = new Set([...videos, topazModel, seedvrModel, poseModel, controlnetModel, retopoEndpoints.rodin, 'fal-ai/sam-3/image', ...Object.keys(model3dNames).filter(model => !model.startsWith('tripo/'))]);
+  const preprocessors = new Set(Object.values(controlPreprocessors)), controlMaps = new Map();
+  const jobs = new Map(), tripoJobs = new Map(), tokens = new Set(), pngFiles = new Map(), endpoints = new Set([...videos, topazModel, seedvrModel, ...preprocessors, controlnetModel, retopoEndpoints.rodin, 'fal-ai/sam-3/image', ...Object.keys(model3dNames).filter(model => !model.startsWith('tripo/'))]);
   return async (request, response) => {
     const origin = `http://${request.headers.host}`, path = new URL(request.url, origin).pathname;
     if (request.method === 'GET' && path === '/video.mp4') {
@@ -117,9 +130,10 @@ export function fakeFalHandler({ delay = 2000 } = {}) {
       try { const bytes = await readInput(request); if (!bytes) return send(response, 413, { detail: 'Input too large.' }); input = JSON.parse(bytes); }
       catch { return send(response, 400, { detail: 'Body is not JSON.' }); }
       const model = path.slice(1), image = input?.input_image_url || input?.image_url || input?.image_urls?.[0], retopo = model === retopoEndpoints.rodin;
+      const flux = model === controlnetModel;
       const modelUrl = retopo && loggedModelUrl(input?.model_url);
       if (retopo && !modelUrl) return send(response, 422, { detail: 'Expected a GLB or FBX URL.' });
-      if (!retopo && !videos.has(model) && (typeof image !== 'string' || !image.startsWith('data:image/'))) return send(response, 422, { detail: 'Expected an image data URI.' });
+      if (!retopo && !flux && !videos.has(model) && (typeof image !== 'string' || !image.startsWith('data:image/'))) return send(response, 422, { detail: 'Expected an image data URI.' });
       const id = randomUUID(), url = `${origin}/requests/${id}`;
       // SAM 3: the things on a plain background, found now and answered once the job completes.
       if (model === 'fal-ai/sam-3/image') {
@@ -130,16 +144,27 @@ export function fakeFalHandler({ delay = 2000 } = {}) {
         console.log(`${new Date().toISOString()} queued ${model} ${id} ${JSON.stringify({ ...input, image_url: input.image_url.slice(0, 30) + '…' })}: ${files.length} found`);
         return send(response, 200, { request_id: id, status_url: `${url}/status`, response_url: url, cancel_url: `${url}/cancel` });
       }
-      if (model === poseModel || model === controlnetModel) {
-        const pose = model === poseModel, size = pose ? 128 : 512, count = pose ? 1 : input.num_images ?? 1;
+      if (flux || preprocessors.has(model)) {
+        const { width, height } = flux ? input?.image_size || {} : { width: 128, height: 128 };
+        const count = flux ? input.num_images ?? 1 : 1;
         if (!Number.isInteger(count) || count < 1 || count > maxControlCount) return send(response, 422, { detail: 'Expected one to four outputs.' });
+        if (![width, height].every(side => Number.isInteger(side) && side > 0 && side <= 2048)) return send(response, 422, { detail: 'Expected image_size with width and height up to 2048.' });
+        const union = input.controlnet_unions?.[0], control = union?.controls?.[0], controlUrl = control?.control_image_url;
+        const preprocessor = flux ? controlMaps.get(controlUrl) || 'none' : model;
+        if (flux && (union?.path !== controlnetUnion || !controlModes.includes(control?.control_mode) ||
+          typeof controlUrl !== 'string' || (!controlMaps.has(controlUrl) && !controlUrl.startsWith('data:image/')))) return send(response, 422, { detail: 'Expected a ControlNet Union map and mode.' });
         const images = Array.from({ length: count }, (_, index) => {
-          const file = randomUUID();
-          pngFiles.set(file, pose ? posePicture(size, input.draw_mode === 'full-pose') : picture(`${input.prompt} ${id} ${index}`, size, size));
-          return { url: `${origin}/outputs/${file}.png`, content_type: 'image/png', width: size, height: size };
+          const file = randomUUID(), url = `${origin}/outputs/${file}.png`;
+          const bytes = flux ? picture(`${input.prompt} ${id} ${index}`, width, height)
+            : model === poseModel ? posePicture(width, input.draw_mode === 'full-pose') : controlMapPicture(width, model === controlPreprocessors.canny);
+          pngFiles.set(file, bytes);
+          if (!flux) controlMaps.set(url, model);
+          return { url, content_type: 'image/png', width, height };
         });
-        jobs.set(id, { model, at: Date.now(), cancelled: false, result: pose ? { image: images[0] } : { images } });
-        console.log(`${new Date().toISOString()} queued ${model} ${id} (${count} outputs)${input.preprocess ? ` preprocess ${input.preprocess}` : ''}${input.draw_mode ? ` ${input.draw_mode}` : ''}`);
+        jobs.set(id, { model, at: Date.now(), cancelled: false, result: flux ? { images } : { image: images[0] } });
+        const details = flux ? { control_mode: control.control_mode, preprocessor, image_size: input.image_size, num_images: count }
+          : { preprocessor, draw_mode: input.draw_mode, coarse: input.coarse };
+        console.log(`${new Date().toISOString()} queued ${model} ${id} ${JSON.stringify(details)}`);
         return send(response, 200, { request_id: id, status_url: `${url}/status`, response_url: url, cancel_url: `${url}/cancel` });
       }
       jobs.set(id, { model, quad: retopo ? input.geometry_file_format === 'fbx' : input?.quad === true, at: Date.now(), cancelled: false });

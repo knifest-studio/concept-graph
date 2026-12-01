@@ -4,7 +4,7 @@ import { isRetopo, retopoTask, retopoOutputSettings } from '../src/retopo-genera
 import { generateRetopo, retopoRequest, retopoSourceProblem } from './retopo.mjs';
 import { splitSources } from '../src/split-node.mjs';
 import { cutElements, extractConcept, extractRequest, falExtract } from './extract.mjs';
-import { falImageControl, imageControlRequest } from './image-control.mjs';
+import { falImageControl, imageControlEstimate, imageControlRequest } from './image-control.mjs';
 import { falVideo, videoRequest, videoFile, storeVideoMp4 } from './video.mjs';
 import { signVideoInput } from './auth.mjs';
 import { YServer } from 'y-partyserver';
@@ -465,7 +465,7 @@ export class BoardRoom extends YServer {
       if (video) request.generation = resolveVideo(request.target, request.images);
       const sources = request.upscale ? await this.imageSizes(request.images) : [];
       const resolved = request.resolved, calls = model3d ? resolved.calls.length : request.upscale || request.extract || control ? request.images.length : describe || video ? 1 : promptVariants(request.target);
-      const estimates = Array.from({ length: calls }, (_, index) => video ? request.generation.usd : model3d ? resolved.callUsd : request.extract ? extractUsd : control ? request.estimateUsd : request.upscale ? upscaleEstimate(request.upscaler, request.scale, sources[index]) : describe ? (gpt ? gptDescribeEstimate : describeEstimate)(measure) : gpt ? gptImageEstimate(measure) : nanoEstimate(measure));
+      const estimates = Array.from({ length: calls }, (_, index) => video ? request.generation.usd : model3d ? resolved.callUsd : request.extract ? extractUsd : control ? imageControlEstimate(request, index) : request.upscale ? upscaleEstimate(request.upscaler, request.scale, sources[index]) : describe ? (gpt ? gptDescribeEstimate : describeEstimate)(measure) : gpt ? gptImageEstimate(measure) : nanoEstimate(measure));
       // What the calls make, for the owner's Spending window.
       const kind = video ? 'video' : model3d ? 'model3d' : request.upscale ? 'upscale' : request.extract ? 'extract' : control ? node.data.task : describe ? 'describe' : gpt ? 'gpt' : 'nano';
       const reservations = [], release = async () => {
@@ -491,7 +491,7 @@ export class BoardRoom extends YServer {
       const task = video ? { task: 'video', videoModel: request.generation.model, settings: { requested: request.generation.requested, applied: request.generation.applied, unsupported: request.generation.unsupported }, usd: request.generation.usd }
         : model3d ? { ...(retopo ? { task: retopoTask, retopoProvider: resolved.provider } : { task: 'model3d', modeler: resolved.modeler }), outputCount: calls, settings: { requested: resolved.requested, applied: resolved.applied, unsupported: resolved.unsupported } }
         : describe ? { task: 'describe' } : request.upscale ? { task: 'upscale', scale: request.scale } : request.extract ? { task: 'extract', ...(request.mode === 'box' ? { extractMode: 'box' } : {}) }
-        : control ? { task: node.data.task, outputCount: calls * request.count, ...(request.pose ? { poseHands: !!node.data.poseHands } : { controlMode: node.data.controlMode ?? 'pose', controlStrength: request.strength, controlCount: request.count }) } : {};
+        : control ? { task: node.data.task, outputCount: calls * request.count, ...(request.pose ? { poseHands: !!node.data.poseHands } : { controlMode: request.mode, controlMap: request.map, controlStrength: request.strength, controlCount: request.count }) } : {};
       const run = { id: crypto.randomUUID(), nodeId, ...runSummary(graph, request.target), inputs, provider: gpt ? generators.gptImage : generators.nanoBanana, model: video ? request.generation.endpoint : model3d ? resolved.endpoint : request.extract ? extractModel : control ? request.model : request.upscale ? upscaleModels[request.upscaler] : describe ? gpt ? gptDescribeModel : describeModel : gpt ? gptImageModel : nanoModel, ...(startView(view) ? { view: startView(view) } : {}), status: 'queued', by: boardAuthor(requester) || { name: 'Teammate' }, startedAt: timestamp(), ...(calls > 1 && variants ? { variants: calls } : {}), variantsStarted: 0,
         ...runSettings(generation), ...task };
       run.createdAt = run.startedAt;
@@ -750,6 +750,16 @@ export class BoardRoom extends YServer {
     try { request.inspected = await this.inspectReferences(images); }
     catch (cause) { console.error('Could not read reference images before a run:', cause); return null; }
     const infos = request.inspected, options = { binding: !!this.env.IMAGES, name, upscale: purpose === 'upscale', model3d: purpose === 'model3d' };
+    if (request.imageControl && !request.pose) {
+      // Older images can lack stored pixels, and their dimensions may be beyond the initial range read.
+      for (const [index, info] of infos.entries()) {
+        if (request.sources[index].pixels || !info || info.size || info.bytes <= headerBytes || info.bytes > limits.totalBytes) continue;
+        try {
+          const object = await this.env.FILES.get(`assets/${images[index].asset}`);
+          if (object) info.size = imageSize(new Uint8Array(await object.arrayBuffer()));
+        } catch (cause) { console.error('Could not read ControlNet reference dimensions:', cause); }
+      }
+    }
     // A missing image still fails as a run, the way it always has.
     if (infos.some(info => !info)) return null;
     if (purpose !== 'model3d' || request.resolved.views) return referenceProblem(infos, images, limits, options);

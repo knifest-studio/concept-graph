@@ -15,7 +15,7 @@ import { CloudGeneration } from '../src/cloud-generation.mjs';
 import { imageControlState, nanoState, usesSiteGenerator } from '../src/generator.mjs';
 import { placeRunOutput } from '../src/run-outputs.mjs';
 import { pngPixels } from '../cloud/png-frame.mjs';
-import { imageControlInput, imageControlRequest } from '../cloud/image-control.mjs';
+import { falImageControl, imageControlEstimate, imageControlInput, imageControlRequest } from '../cloud/image-control.mjs';
 import { canvasView } from '../src/canvas.mjs';
 import { expectedOutputs } from '../src/output-placement.mjs';
 import { findThings } from '../scripts/fake-sam3.mjs';
@@ -1159,7 +1159,10 @@ test('Pose and ControlNet validate their own fields, require images and use only
   for (const [task, settings, error] of [
     ['pose', { poseHands: 'true' }, /pose hands/],
     ['controlnet', { controlMode: 'edges' }, /ControlNet mode/],
-    ['controlnet', { controlStrength: .71 }, /ControlNet strength/],
+    ['controlnet', { controlMap: 'true' }, /ControlNet ready map/],
+    ['pose', { controlMap: false }, /ControlNet ready map/],
+    ['controlnet', { controlStrength: 1.01 }, /ControlNet strength/],
+    ['controlnet', { controlStrength: '0.75' }, /ControlNet strength/],
     ['controlnet', { controlStrength: -1 }, /ControlNet strength/],
     ['controlnet', { controlCount: 5 }, /ControlNet image count/],
     ['controlnet', { controlCount: 1.5 }, /ControlNet image count/],
@@ -1173,6 +1176,106 @@ test('Pose and ControlNet validate their own fields, require images and use only
   assert.equal(usesSiteGenerator({ task: 'controlnet' }), true);
 });
 
+test('ControlNet builds a FLUX Union input and rounds or clamps the stored or decoded aspect', () => {
+  const graph = feedControl(structuredClone(seed), controlNode('x', 'controlnet', { controlMode: 'depth', controlMap: true, controlStrength: .71, controlCount: 4 }));
+  const image = graph.nodes.find(node => node.id === 'i');
+  image.data.pixels = { width: 1600, height: 900 };
+  const referenceData = { mimeType: 'image/png', data: 'cG5n', size: { width: 100, height: 900 } };
+  const request = imageControlRequest(graph, 'x');
+  assert.equal(request.model, 'fal-ai/flux-general');
+  assert.deepEqual(imageControlInput(request, 0, referenceData), {
+    prompt: 'A courier robot mid-stride', image_size: { width: 1360, height: 768 }, num_images: 4,
+    num_inference_steps: 28, guidance_scale: 3.5, output_format: 'png',
+    controlnet_unions: [{ path: 'Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro', controls: [
+      { control_image_url: 'data:image/png;base64,cG5n', control_mode: 'depth', conditioning_scale: .71 },
+    ] }],
+  });
+  delete image.data.pixels;
+  const decoded = imageControlRequest(graph, 'x');
+  assert.deepEqual(imageControlInput(decoded, 0, referenceData).image_size, { width: 512, height: 2048 });
+  assert.deepEqual(imageControlInput(decoded, 0, { ...referenceData, size: { width: 900, height: 100 } }).image_size, { width: 2048, height: 512 });
+});
+
+test('ControlNet queues the selected preprocessor once, passes its URL directly and accepts legacy ready maps', async () => {
+  const cdn = 'https://v3.fal.media', queue = 'https://queue.fal.run', map = `${cdn}/map.png`, output = `${cdn}/output.png`;
+  const referenceData = { mimeType: 'image/png', data: 'cG5n', size: { width: 640, height: 480 } };
+  const dataUrl = 'data:image/png;base64,cG5n';
+  for (const [settings, fromPose, preprocessor, expectedInput, mode] of [
+    [{}, false, 'fal-ai/dwpose', { image_url: dataUrl, draw_mode: 'body-pose' }, 'pose'],
+    [{}, true, null, null, 'pose'],
+    [{ controlMap: true }, false, null, null, 'pose'],
+    [{ controlMode: 'none' }, false, null, null, 'pose'],
+    [{ controlMode: 'depth' }, true, 'fal-ai/image-preprocessors/depth-anything/v2', { image_url: dataUrl }, 'depth'],
+    [{ controlMode: 'canny' }, false, 'fal-ai/image-preprocessors/lineart', { image_url: dataUrl, coarse: false }, 'canny'],
+    [{ controlMode: 'canny', controlMap: true }, false, null, null, 'canny'],
+  ]) {
+    const graph = feedControl(structuredClone(seed), controlNode('x', 'controlnet', settings));
+    if (fromPose) {
+      graph.nodes.find(node => node.id === 'i').data.runId = 'pose-run';
+      graph.runs.push({ id: 'pose-run', task: 'pose' });
+    }
+    const posts = [], downloads = [], costs = [];
+    await falImageControl(imageControlRequest(graph, 'x'), 0, referenceData, {
+      key: 'fake', onCost: usd => costs.push(usd), place: () => {},
+      fetcher: async (url, init) => {
+        if (init?.method === 'POST') {
+          posts.push([url.slice(queue.length + 1), JSON.parse(init.body)]);
+          const job = url.endsWith('/flux-general') ? 'generate' : 'preprocess';
+          return Response.json({ status_url: `${queue}/${job}/status`, response_url: `${queue}/${job}` });
+        }
+        if (url.endsWith('/status/stream')) return new Response('data: {"status":"COMPLETED"}\n\n');
+        if (url === `${queue}/preprocess`) return Response.json({ image: { url: map } });
+        if (url === `${queue}/generate`) return Response.json({ images: [{ url: output, width: 800, height: 1000 }] });
+        downloads.push(url);
+        return new Response(png(800, 1000));
+      },
+    });
+    assert.deepEqual(posts.map(([model]) => model), [...(preprocessor ? [preprocessor] : []), 'fal-ai/flux-general']);
+    if (preprocessor) assert.deepEqual(posts[0][1], expectedInput);
+    assert.deepEqual(posts.at(-1)[1].controlnet_unions[0].controls[0], {
+      control_image_url: preprocessor ? map : dataUrl, control_mode: mode, conditioning_scale: .75,
+    });
+    assert.deepEqual(downloads, [output]);
+    assert.equal(costs.at(-1), preprocessor === 'fal-ai/dwpose' ? .062 : .06);
+  }
+});
+
+test('ControlNet keeps the DWPose cost if FLUX refuses to queue', async () => {
+  const graph = feedControl(seed, controlNode('x', 'controlnet'));
+  const queue = 'https://queue.fal.run', costs = [];
+  await assert.rejects(falImageControl(imageControlRequest(graph, 'x'), 0, { mimeType: 'image/png', data: 'cG5n' }, {
+    key: 'fake', onCost: usd => costs.push(usd), place: () => assert.fail('No output was generated'),
+    fetcher: async url => {
+      if (url.endsWith('/dwpose')) return Response.json({ status_url: `${queue}/pose/status`, response_url: `${queue}/pose` });
+      if (url.endsWith('/status/stream')) return new Response('data: {"status":"COMPLETED"}\n\n');
+      if (url === `${queue}/pose`) return Response.json({ image: { url: 'https://v3.fal.media/map.png' } });
+      assert.equal(url, `${queue}/fal-ai/flux-general`);
+      return Response.json({ detail: 'Refused' }, { status: 422 });
+    },
+  }), /Refused/);
+  assert.deepEqual(costs, [.002]);
+});
+
+runtimeTest('ControlNet reserves the decoded aspect when an old reference has no pixels and its first range has no size', async t => {
+  const { boardRoom, env } = cloudSetup(t);
+  const webp = Buffer.alloc(300 * 1024);
+  webp.write('RIFF', 0); webp.writeUInt32LE(webp.length - 8, 4);
+  webp.write('WEBPVP8L', 8); webp.writeUInt32LE(webp.length - 20, 16);
+  webp[20] = 0x2f; webp.writeUInt32LE((900 - 1) << 14 | (1600 - 1), 21);
+  const reads = [];
+  t.mock.method(env.FILES, 'get', async (key, options) => {
+    assert.equal(key, `assets/${reference}`);
+    const length = options?.range?.length;
+    reads.push(length);
+    return { size: webp.length, arrayBuffer: async () => Uint8Array.from(webp.subarray(0, length)).buffer };
+  });
+  const request = imageControlRequest(feedControl(seed, controlNode('x', 'controlnet', { controlMap: true })), 'x');
+  assert.equal(await boardRoom.referencesProblem(request, false, 'ControlNet'), null);
+  assert.deepEqual(reads, [256 * 1024, undefined]);
+  assert.deepEqual(request.inspected[0].size, { width: 1600, height: 900 });
+  assert.equal(imageControlEstimate(request, 0), 1360 * 768 / 1e6 * .075);
+});
+
 test('agents can create and edit both image control nodes, with validated options', async () => {
   const { toolByName, runBoardTool, checkArgs } = await import('../cloud/mcp-tools.mjs');
   const run = (name, args, graph = seed) => {
@@ -1184,12 +1287,19 @@ test('agents can create and edit both image control nodes, with validated option
   assert.deepEqual(pose.result.imageIds, ['i']);
   assert.deepEqual(pose.graph.nodes.find(node => node.id === nodeId).data.text, '');
   assert.equal(run('update_node', { nodeId, poseHands: true }, pose.graph).result.poseHands, true);
-  const net = run('add_controlnet_node', { text: '  Robot  ', imageIds: ['i'], controlMode: 'depth', controlStrength: 0, controlCount: 4 });
-  assert.deepEqual([net.result.text, net.result.imageIds, net.result.controlMode, net.result.controlStrength, net.result.controlCount], ['Robot', ['i'], 'depth', 0, 4]);
-  const changed = run('update_node', { nodeId: net.result.nodeId, controlMode: 'none', controlStrength: .95, controlCount: 2 }, net.graph);
-  assert.deepEqual([changed.result.controlMode, changed.result.controlStrength, changed.result.controlCount], ['none', .95, 2]);
+  const net = run('add_controlnet_node', { text: '  Robot  ', imageIds: ['i'], controlMode: 'depth', controlMap: true, controlStrength: 0, controlCount: 4 });
+  assert.deepEqual(net.result, { nodeId: net.result.nodeId, pageId: 'page-1', text: 'Robot', imageIds: ['i'], controlMode: 'depth', controlMap: true, controlStrength: 0, controlCount: 4 });
+  const changed = run('update_node', { nodeId: net.result.nodeId, controlMode: 'canny', controlMap: false, controlStrength: .63, controlCount: 2 }, net.graph);
+  assert.deepEqual([changed.result.controlMode, changed.result.controlMap, changed.result.controlStrength, changed.result.controlCount], ['canny', false, .63, 2]);
+  const legacy = feedControl(seed, controlNode('x', 'controlnet', { controlMode: 'none' }));
+  assert.equal(run('update_node', { nodeId: 'x', controlMode: 'depth' }, legacy).result.controlMap, true);
+  const editedLegacy = run('update_node', { nodeId: 'x', controlMap: false }, legacy);
+  assert.deepEqual([editedLegacy.result.controlMode, editedLegacy.result.controlMap], ['pose', false]);
+  assert.throws(() => run('update_node', { nodeId, controlMap: true }, pose.graph), /ControlNet nodes only/);
   assert.throws(() => run('update_node', { nodeId, controlCount: 2 }, pose.graph), /ControlNet nodes only/);
-  assert.throws(() => run('update_node', { nodeId: net.result.nodeId, controlStrength: .63 }, net.graph), /valid number/);
+  assert.throws(() => run('update_node', { nodeId: net.result.nodeId, controlStrength: 1.01 }, net.graph), /valid number/);
+  assert.throws(() => run('add_controlnet_node', { text: 'Robot', controlMode: 'none' }), /controlMode is invalid/);
+  assert.throws(() => run('add_controlnet_node', { text: 'Robot', controlMap: 'true' }), /controlMap/);
   assert.throws(() => run('add_controlnet_node', { text: '  ' }), /Write an image prompt/);
   assert.throws(() => run('add_pose_node', { imageIds: ['p'] }), /images only/);
 });
@@ -1205,7 +1315,7 @@ runtimeTest('agents run Pose then ControlNet with mixed inputs, real megapixel s
   const start = nodeId => add('start_run', { nodeId });
   const submissions = [], release = gate(), sizes = [[1000, 1000], [2000, 1000]];
   t.after(() => release.open());
-  const queue = 'https://queue.fal.run';
+  const queue = 'https://queue.fal.run', skeletonUrl = 'https://v3.fal.media/pose.png', mapUrl = 'https://v3.fal.media/control-map.png';
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (init?.method === 'POST' && url.startsWith(queue)) {
       const body = JSON.parse(init.body), job = submissions.length;
@@ -1213,12 +1323,13 @@ runtimeTest('agents run Pose then ControlNet with mixed inputs, real megapixel s
       return Response.json({ status_url: `${queue}/job/${job}/status`, response_url: `${queue}/job/${job}` });
     }
     if (url.endsWith('/status/stream')) return new Response('data: {"status":"COMPLETED"}\n\n');
-    if (url === `${queue}/job/0`) return Response.json({ image: { url: 'https://v3.fal.media/pose.png' } });
+    if (url === `${queue}/job/0`) return Response.json({ image: { url: skeletonUrl } });
+    if (url === `${queue}/job/2`) return Response.json({ image: { url: mapUrl } });
     if (url.startsWith(`${queue}/job/`)) {
       await release.promise;
       return Response.json({ images: sizes.map(([width, height], index) => ({ url: `https://v3.fal.media/control-${index}.png`, width, height })) });
     }
-    if (url === 'https://v3.fal.media/pose.png') return new Response(png(640, 480));
+    if (url === skeletonUrl) return new Response(png(512, 512));
     const match = /\/control-([01])\.png$/.exec(url);
     if (match) return new Response(png(...sizes[Number(match[1])]));
     throw new Error(`Unexpected request ${url}`);
@@ -1238,7 +1349,8 @@ runtimeTest('agents run Pose then ControlNet with mixed inputs, real megapixel s
   const controlStart = await start(control.nodeId);
   assert.equal(controlStart.value.generator, 'fal');
   assert.equal(directory.nanoUsage(email).usedToday, 5);
-  assert.ok(Math.abs(directory.nanoUsage(email).teamSpentUsd - .054) < 1e-10);
+  const squareCost = 2 * .075 * 1024 * 1024 / 1e6, wideCost = 2 * .075 * 1184 * 880 / 1e6;
+  assert.ok(Math.abs(directory.nanoUsage(email).teamSpentUsd - (.002 + squareCost + wideCost + .002)) < 1e-10);
   const activeGraph = readCloudGraph(boardRoom.document);
   const pending = activeGraph.runs.find(run => run.id === controlStart.value.runId);
   assert.equal(expectedOutputs(activeGraph, pending).length, 4);
@@ -1247,16 +1359,21 @@ runtimeTest('agents run Pose then ControlNet with mixed inputs, real megapixel s
   release.open();
   await settle();
   const graph = readCloudGraph(boardRoom.document), run = graph.runs.find(item => item.id === controlStart.value.runId);
-  assert.deepEqual([run.task, run.status, run.model, run.count], ['controlnet', 'completed', 'fal-ai/z-image/turbo/controlnet', 4]);
-  assert.deepEqual(submissions.slice(1).map(({ url, body, auth }) => [url, auth, { ...body, image_url: body.image_url.split(',')[0] }]),
-    ['none', 'pose'].map(preprocess => [`${queue}/fal-ai/z-image/turbo/controlnet`, 'Key fal-test-key', { prompt: 'Robot', image_url: 'data:image/png;base64', preprocess, control_scale: .4, num_images: 2, image_size: 'auto', output_format: 'png' }]));
+  assert.deepEqual([run.task, run.status, run.model, run.count, run.controlMode, run.controlMap], ['controlnet', 'completed', 'fal-ai/flux-general', 4, 'pose', false]);
+  assert.deepEqual(submissions.slice(1).map(({ url, auth }) => [url, auth]), ['fal-ai/flux-general', 'fal-ai/dwpose', 'fal-ai/flux-general']
+    .map(model => [`${queue}/${model}`, 'Key fal-test-key']));
+  assert.deepEqual(submissions[2].body, { image_url: `data:image/png;base64,${b64(png(640, 480))}`, draw_mode: 'body-pose' });
+  assert.deepEqual([submissions[1], submissions[3]].map(({ body }) => [body.image_size, body.controlnet_unions[0].controls[0]]), [
+    [{ width: 1024, height: 1024 }, { control_image_url: `data:image/png;base64,${b64(png(512, 512))}`, control_mode: 'pose', conditioning_scale: .4 }],
+    [{ width: 1184, height: 880 }, { control_image_url: mapUrl, control_mode: 'pose', conditioning_scale: .4 }],
+  ]);
   const outputs = run.outputIds.map(id => graph.nodes.find(node => node.id === id));
   assert.deepEqual(outputs.map(node => node.data.caption), ['Robot 1', 'Robot 2', 'Robot 3', 'Robot 4']);
   assert.ok(outputs.every(node => files.get(`assets/${node.data.asset}`).httpMetadata.contentType === 'image/png'));
   assert.deepEqual(graph.groups.find(group => group.id === run.autoGroupId).nodeIds, run.outputIds);
   const { usedToday, teamSpentUsd } = directory.nanoUsage(email);
   assert.equal(usedToday, 5);
-  assert.ok(Math.abs(teamSpentUsd - .041) < 1e-10);
+  assert.ok(Math.abs(teamSpentUsd - .454) < 1e-10);
   assert.deepEqual(directory.ctx.storage.sql.exec('SELECT kind, provider, images FROM nano_usage ORDER BY rowid').toArray(),
     [{ kind: 'pose', provider: 'fal', images: 1 }, { kind: 'controlnet', provider: 'fal', images: 2 }, { kind: 'controlnet', provider: 'fal', images: 2 }]);
   const reload = new Y.Doc();
@@ -1280,13 +1397,14 @@ runtimeTest('agents run Pose then ControlNet with mixed inputs, real megapixel s
     assert.ok(importedView.nodes.find(node => node.id === id).handles.some(handle => handle.type === 'target'));
   }
   const changed = { ...saved, nodes: saved.nodes.map(node => node.id === control.nodeId ? { ...node, data: { ...node.data, controlMode: 'depth' } } : node) };
-  assert.deepEqual(imageControlRequest(changed, control.nodeId).preprocess, ['depth', 'depth']);
-  assert.deepEqual(imageControlRequest({ ...saved, runs: [] }, control.nodeId).preprocess, ['pose', 'pose']);
+  assert.deepEqual(imageControlRequest(changed, control.nodeId).sources.map(input => input.preprocessor), Array(2).fill('fal-ai/image-preprocessors/depth-anything/v2'));
+  assert.deepEqual(imageControlRequest({ ...saved, runs: [] }, control.nodeId).sources.map(input => input.preprocessor), Array(2).fill('fal-ai/dwpose'));
 });
 
-test('fake fal serves skeleton pixels and distinct ControlNet PNGs without opening a socket', async t => {
+test('fake fal serves control maps and distinct sized FLUX PNGs and logs preprocessing without opening a socket', async t => {
   const { fakeFalHandler } = await import('../scripts/fake-fal.mjs'), handler = fakeFalHandler({ delay: 0 });
-  t.mock.method(console, 'log', () => {});
+  const logs = [];
+  t.mock.method(console, 'log', line => logs.push(line));
   const request = async (url, input) => {
     const method = input ? 'POST' : 'GET', chunks = input ? [Buffer.from(JSON.stringify(input))] : [];
     const req = Object.assign(Readable.from(chunks), { method, url: new URL(url, 'http://localhost').pathname, headers: { host: 'localhost', authorization: 'Key fake' } });
@@ -1301,11 +1419,22 @@ test('fake fal serves skeleton pixels and distinct ControlNet PNGs without openi
   const skeleton = await pngPixels(await request(image.url));
   assert.deepEqual([skeleton.width, skeleton.height, ...skeleton.data.subarray(0, 4)], [128, 128, 0, 0, 0, 255]);
   assert.ok(skeleton.data.some((value, index) => index % 4 !== 3 && value > 0));
-  const control = JSON.parse(await request('/fal-ai/z-image/turbo/controlnet', { image_url, prompt: 'Robot', num_images: 4 }));
+  const depth = JSON.parse(await request('/fal-ai/image-preprocessors/depth-anything/v2', { image_url }));
+  const edges = JSON.parse(await request('/fal-ai/image-preprocessors/lineart', { image_url, coarse: false }));
+  const depthMap = JSON.parse(await request(depth.response_url)).image, edgeMap = JSON.parse(await request(edges.response_url)).image;
+  const [grey, lines] = await Promise.all([depthMap, edgeMap].map(async file => pngPixels(await request(file.url))));
+  assert.deepEqual([...grey.data.subarray(128 * 64 * 4, 128 * 64 * 4 + 4)], [129, 129, 129, 255]);
+  assert.deepEqual([...lines.data.subarray(0, 8)], [255, 255, 255, 255, 0, 0, 0, 255]);
+  const control = JSON.parse(await request('/fal-ai/flux-general', {
+    prompt: 'Robot', num_images: 4, image_size: { width: 1184, height: 880 },
+    controlnet_unions: [{ path: 'Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro', controls: [{ control_image_url: edgeMap.url, control_mode: 'canny' }] }],
+  }));
   const { images } = JSON.parse(await request(control.response_url));
   const files = await Promise.all(images.map(output => request(output.url)));
   assert.equal(new Set(files.map(b64)).size, 4);
+  assert.ok(images.every(({ width, height }) => width === 1184 && height === 880));
   assert.deepEqual(files.map(imageSize), images.map(({ width, height }) => ({ width, height })));
+  assert.match(logs.at(-1), /queued fal-ai\/flux-general .*"control_mode":"canny","preprocessor":"fal-ai\/image-preprocessors\/lineart","image_size":\{"width":1184,"height":880\}/);
 });
 
 
