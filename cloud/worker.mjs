@@ -293,9 +293,11 @@ async function route(request, env) {
     if (method !== 'GET') return error('Method not allowed.', 405);
     // A board's tab polls this every minute while visible, which tells the admin panel who is on which board.
     const store = directory(env), here = noteSeen(store, user.email, url.searchParams.get('board')), role = await store.siteRole(user.email), own = value => personalStatus(value, role);
-    const status = { ...own(await nanoStatus(user, env, store)), gptImage: own(await gptImageStatus(user, env, store)), fal: upscaleSettings(env).fal, model3d: own(await model3dStatus(user, env, store)), video: own(await videoStatus(user, env, store)) };
+    const fal = upscaleSettings(env).fal;
+    const status = { ...own(await nanoStatus(user, env, store)), gptImage: own(await gptImageStatus(user, env, store)), fal, model3d: own(await model3dStatus(user, env, store)), video: own(await videoStatus(user, env, store)) };
+    if (fal) status.falImages = own(await nanoStatus(user, env, store, { ...nanoSettings(env), configured: true, provider: 'fal' }));
     // Someone without access learns whom to ask, and whether they already asked.
-    if ((status.configured && !status.allowed) || (status.model3d.configured && !status.model3d.allowed) || (status.video.configured && !status.video.allowed)) Object.assign(status, await store.accessHelp(user.email));
+    if (((status.configured || fal) && !status.allowed) || (status.model3d.configured && !status.model3d.allowed) || (status.video.configured && !status.video.allowed)) Object.assign(status, await store.accessHelp(user.email));
     await here;
     return json(status);
   }

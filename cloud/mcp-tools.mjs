@@ -2,6 +2,7 @@ import { isVideo, videoTask, videoModels, videoRoles, clipRoles, videoAspects, v
 import { meshInputModes, meshPoses, meshResolutions, meshTextures, meshViews, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, modelerOf, modelSpecs, newModeler, resolveModel3d, rodinTiers, model3dVersionSpecs } from '../src/model3d-generation.mjs';
 import { isRetopo, retopoTask, retopoDefaults, retopoProviders, retopoVersions, retopoTopologies, retopoResolutions, maxRetopoModels, resolveRetopo } from '../src/retopo-generation.mjs';
 import { connectedSources, imageWidths, modelSource, nameImageConnections, videoConnectionInputs, videoSource, isSplit, maxSplitImages, splitGrid, splitTask, extractModes, extractTask, extractUsd, isExtract, maxExtractImages, extractModeOf } from '../graph.mjs';
+import { controlModes, controlSettings, controlStrengths, controlnetTask, isControlNet, isImageControl, isPose, maxControlCount, poseTask, poseUsd } from '../graph.mjs';
 // What an agent connected over MCP may do. It acts as the person who connected it, with that person's role on each
 // board. Board tools run inside the board's room (BoardRoom.mcp), so every edit reaches the people on the board at once.
 import { alignNodes, captureSections, detachArrows, estimatedSize, moveCaptured, moveGroup, pruneGroups, sectionContents, wrapBounds } from '../src/canvas.mjs';
@@ -387,6 +388,36 @@ define('add_extract_node', `Add an Extract node: SAM 3 on fal.ai finds every ins
     for (const nodeId of imageIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
     return { ...added, mode: args.mode || 'cutout', imageIds };
   } });
+const poseHands = boolean('Include hands and face in the skeleton (default false)');
+const controlArgs = {
+  controlMode: choice('Preprocess as pose (default), depth or canny edges, or none for an existing map. Pose outputs skip preprocessing in pose mode.', controlModes),
+  controlStrength: number('Control strength from 0 to 1 in steps of 0.05 (default 0.75)', { enum: controlStrengths }),
+  controlCount: integer('Outputs per connected image (default 1)', { minimum: 1, maximum: maxControlCount }),
+};
+const controlImageArgs = { imageIds: array('Connected images on one page, in order', itemId, { maxItems: maxExtractImages, uniqueItems: true }), position: at, pageId };
+function imageControlSummary(graph, node) {
+  const imageIds = connectedSources(graph.edges, node.id).filter(source => graph.nodes.some(image => image.id === source && image.type === 'image'));
+  if (isPose(node)) return { nodeId: node.id, poseHands: !!node.data.poseHands, imageIds };
+  const { mode, strength, count } = controlSettings(node.data);
+  return { nodeId: node.id, text: node.data.text, controlMode: mode, controlStrength: strength, controlCount: count, imageIds };
+}
+function addImageControl(ctx, task) {
+  const { args, graph } = ctx, imageIds = args.imageIds || [], found = ensure(graph.nodes, imageIds, 'Node');
+  if (imageIds.some(nodeId => found.get(nodeId).type !== 'image')) fail('Connect images only.');
+  const page = targetPage(graph, args.pageId, imageIds), source = found.get(imageIds[0]);
+  const where = args.position || (source && { x: Math.round(source.position.x + sizeOf(source).width + 90), y: Math.round(source.position.y) });
+  const fields = task === poseTask ? ['poseHands'] : Object.keys(controlArgs);
+  const data = { task, text: task === poseTask ? '' : args.text.trim() };
+  if (task === controlnetTask && !data.text) fail('Write an image prompt first.');
+  for (const key of fields) if (args[key] !== undefined) data[key] = args[key];
+  const added = addNode(ctx, 'text', data, page, where, { author: false });
+  for (const nodeId of imageIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
+  return { ...added, ...imageControlSummary(graph, node(ctx, added.nodeId)) };
+}
+define('add_pose_node', `Add a Pose node that draws an OpenPose skeleton from each connected image using fal.ai DWPose. Connect up to ${maxExtractImages} images now with imageIds or later with connect_nodes. Use update_node to toggle poseHands, start_run to generate and get_run for results. Each image costs an estimated USD ${poseUsd} on the team's fal.ai key and each placed skeleton counts as one daily image.`,
+  { ...controlImageArgs, poseHands }, [], { run: ctx => addImageControl(ctx, poseTask) });
+define('add_controlnet_node', `Add a ControlNet node that generates images from a prompt and each of up to ${maxExtractImages} connected images using fal.ai Z-Image Turbo. Set controlMode, controlStrength and controlCount here or with update_node. Connect maps or photos with imageIds or connect_nodes. Use start_run and poll get_run. Each output costs USD 0.0065 per megapixel and each placed image counts as one daily image.`,
+  { ...controlImageArgs, text: text('Image prompt', { minLength: 1, maxLength: 100000 }), ...controlArgs }, ['text'], { run: ctx => addImageControl(ctx, controlnetTask) });
 define('add_template_node', 'Add a prompt made from one of the board’s custom nodes, optionally with extra text.', { templateId, text: text('Extra prompt text', { maxLength: 100000 }), position: at, pageId, generator, ...generationArgs }, ['templateId'], { run: ctx => {
   const { args } = ctx, data = { text: args.text || '', template: templateSnapshot(templateOf(ctx, args.templateId)) };
   setGenerator(data, args.generator); setGeneration(data, args);
@@ -427,7 +458,7 @@ define('add_drawing', 'Draw a freehand line through points on the canvas.', { po
 
 define('update_node', 'Edit, move, restack or fold a node. For 3D, Retopology and Video nodes, generation shows the resolved run, including prices and issues.',
   { nodeId: itemId, pageId, position, z: layer, collapsed: boolean('Folded'), text: text('Prompt, sticky, shape or text box text', { maxLength: 100000 }), generator, variants, ...generationArgs, describe: boolean('Prompt describes its images instead of making new ones'),
-    ...model3dArgs, ...splitArgs, extractMode, provider: retopoProvider, retopoSettings, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
+    ...model3dArgs, ...splitArgs, extractMode, poseHands, ...controlArgs, provider: retopoProvider, retopoSettings, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
     playbackRate: number('On-board video speed; 1 clears the override', { enum: videoSpeeds }),
     caption: text('Image caption; empty clears it', { maxLength: 120 }), label: text('Image label', { maxLength: 100000 }), color: hex('Sticky, shape, arrow, drawing or text box colour'), size: number(`Text box font size: ${textboxSizes.join(', ')}`, { enum: [...textboxSizes] }), shape: choice('Shape', shapeKinds),
     width: number(`Shape width; text box width (${textboxWidths.min}–${textboxWidths.max}, then it wraps); image card width (${imageWidths.min}–${imageWidths.max}, default ${imageWidths.standard}, height follows)`, { minimum: 20, maximum: 4000 }), fitWidth: boolean('Text box grows with its text again; image card back to its default width'), height: number('Shape height', { minimum: 20, maximum: 4000 }), dashed: boolean('Dashed arrow'), startArrow: boolean('Arrowhead at the start'), endArrow: boolean('Arrowhead at the end'), kind: choice('Stamp', Object.keys(stamps)) }, ['nodeId'], { prepare: model3dSetup, run: ctx => {
@@ -442,6 +473,14 @@ define('update_node', 'Edit, move, restack or fold a node. For 3D, Retopology an
     if (args.extractMode !== undefined) {
       if (!isExtract(item)) fail('extractMode applies to Extract nodes only.');
       if (args.extractMode === 'box') data.extractMode = 'box'; else delete data.extractMode;
+    }
+    if (args.poseHands !== undefined) {
+      if (!isPose(item)) fail('poseHands applies to Pose nodes only.');
+      data.poseHands = args.poseHands;
+    }
+    for (const key of Object.keys(controlArgs)) if (args[key] !== undefined) {
+      if (!isControlNet(item)) fail(`${key} applies to ControlNet nodes only.`);
+      data[key] = args[key];
     }
     if (!video && ['videoModel', 'videoSettings', 'videoRoles'].some(key => args[key] !== undefined)) fail('videoModel, videoSettings and videoRoles apply to video generator nodes only.');
     if (args.position) {
@@ -503,6 +542,7 @@ define('update_node', 'Edit, move, restack or fold a node. For 3D, Retopology an
       return { nodeId: item.id, generation: resolveVideo(item, roleVideoInputs(item, inputs)) };
     }
     if (isExtract(item)) return { nodeId: item.id, text: item.data.text, mode: extractModeOf(item), imageIds: connectedSources(graph.edges, item.id).filter(source => graph.nodes.some(node => node.id === source && node.type === 'image')) };
+    if (isImageControl(item)) return imageControlSummary(graph, item);
     return { nodeId: item.id };
   } });
 define('delete_nodes', 'Delete nodes with their connections and attached stamps. Images stay in storage and generation history.', { nodeIds: ids('Node IDs'), pageId }, ['nodeIds'], { destructive: true, run: ctx => {
@@ -671,7 +711,7 @@ define('clear_node_template', 'Turn a prompt made from a custom node back into a
   ctx.graph.nodes = ctx.graph.nodes.map(value => value.id === item.id ? switchNodeTemplate(value, null) : value);
   return { nodeId: item.id };
 } });
-define('start_run', 'Generate as the person’s Generate button would. Video nodes use fal.ai with separate Video access. 3D and Retopology nodes use fal.ai or the Tripo API with shared per-person 3D access. Each video or model uses one daily image and counts toward the team budget. Nano Banana and GPT Image use the team’s API keys and the same daily and monthly limits. Codex runs through the person’s open board with their helper and Codex, or a teammate’s Codex they can use. Results appear beside the node. Poll get_run for status. An Extract node runs SAM 3 on fal.ai like an upscale, one request per connected image (USD 0.005 each). A Split grid node instead cuts its connected images at once, free, and returns the panels it placed (per image: its slideshow group and each panel’s node, file and size) with no runId.', { nodeId: itemId }, ['nodeId'], {
+define('start_run', 'Generate as the person’s Generate button would. Video nodes use fal.ai with separate Video access. 3D and Retopology nodes use fal.ai or the Tripo API with shared per-person 3D access. Each video or model uses one daily image and counts toward the team budget. Nano Banana and GPT Image use the team’s API keys and the same daily and monthly limits. Codex runs through the person’s open board with their helper and Codex, or a teammate’s Codex they can use. Results appear beside the node. Poll get_run for status. Extract, Pose and ControlNet use the team’s fal.ai key, one request per connected image. ControlNet makes up to four images per request. A Split grid node instead cuts its connected images at once, free, and returns the panels it placed (per image: its slideshow group and each panel’s node, file and size) with no runId.', { nodeId: itemId }, ['nodeId'], {
   // Only a split node has work here: its images are cut in the Worker before the room places them. Other nodes start a run.
   work: async (env, args, target, room) => {
     if (!isSplit(target)) return undefined;

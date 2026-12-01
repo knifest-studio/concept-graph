@@ -27,6 +27,14 @@ const fill = (text, values) => values ? text.replace(/\{(\w+)\}/g, (match, key) 
 // t('Go to {name}', { name }): the current language's text with the values filled in.
 export function t(text, values) {
   if (!values && typeof text === 'string') {
+    let control = /^(Pose|ControlNet) (returned an unexpected number of images\. Try again\.|returned an unreadable image URL\. Try again\.|returned an image format the board cannot show\.|failed\. Try again\.)$/.exec(text);
+    if (control) return t(`{name} ${control[2]}`, { name: t(control[1]) });
+    control = /^(Could not download an image from|Could not reach) (Pose|ControlNet)\. Try again\.$/.exec(text);
+    if (control) return t(`${control[1]} {name}. Try again.`, { name: t(control[2]) });
+    control = /^(\d+) of (\d+) input images had errors: (.*)$/s.exec(text);
+    if (control) return t('{count} of {total} input images had errors: {error}', { count: control[1], total: control[2], error: t(control[3]) });
+    control = /^(.*) Only (\d+) of (\d+) input images fit\. Connect fewer or lower the image count\.$/s.exec(text);
+    if (control) return t('{reason} Only {count} of {total} input images fit. Connect fewer or lower the image count.', { reason: t(control[1]), count: control[2], total: control[3] });
     let match = /^The video generator could not use this image: (.*)$/s.exec(text);
     if (match) return t('The video generator could not use this image: {error}', { error: match[1] });
     match = /^The video generator failed \((\d+)\)\. Try again\.$/.exec(text);
@@ -61,7 +69,7 @@ export function t(text, values) {
       if ((match = /^(.*) Only (\d+) of (\d+) images fit; connect fewer\.$/s.exec(text))) return t('{reason} Only {count} of {total} images fit; connect fewer.', { reason: t(match[1]), count: match[2], total: match[3] });
     }
     if (text.startsWith('Daily limit reached (') && (match = /^Daily limit reached \((\d+)\/(\d+)\)\.$/.exec(text))) return t('Daily limit reached ({used}/{limit}).', { used: match[1], limit: match[2] });
-    if (text.includes(' took longer than ') && (match = /^(Nano Banana|GPT Image|Gemini|GPT) took longer than (\d+) minutes\. Try again\.$/.exec(text))) return t('{name} took longer than {minutes} minutes. Try again.', { name: match[1], minutes: match[2] });
+    if (text.includes(' took longer than ') && (match = /^(Nano Banana|GPT Image|Gemini|GPT|Pose|ControlNet) took longer than (\d+) minutes\. Try again\.$/.exec(text))) return t('{name} took longer than {minutes} minutes. Try again.', { name: t(match[1]), minutes: match[2] });
     if ((match = /^GPT failed \((\d+)\)\. Try again\.$/.exec(text))) return t('GPT failed ({status}). Try again.', { status: match[1] });
     // Reference size errors from the board room (cloud/reference-prep.mjs) name the image and the provider.
     match = /^Reference images are (still )?too large for (.+?) (after reducing them )?\(([\d.]+) MB in total\)\. (Use fewer or smaller images|Use fewer images)\.$/.exec(text);
