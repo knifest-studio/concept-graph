@@ -15,13 +15,13 @@ const shown = ({ owner, invited, covers, requestCount, ...board }, role) => ({ .
 const email = value => { try { return normalizeEmail(value); } catch { return null; } };
 const callSource = value => ['agent', 'browser'].includes(value) ? value : null;
 // What a paid call made, as the Spending window groups it; anything else is stored as unknown.
-export const spendKinds = ['nano', 'gpt', 'describe', 'upscale', 'model3d', 'video', 'extract'];
+export const spendKinds = ['nano', 'gpt', 'describe', 'upscale', 'model3d', 'video', 'extract', 'pose', 'controlnet'];
 const spendKind = kind => spendKinds.includes(kind) ? kind : null;
 // Whose key a paid call ran on, for the Spending chart's split by bill; rows from before Nov 23 2026 have none.
 export const spendProviders = ['google', 'openai', 'fal', 'tripo'];
 const spendProvider = provider => spendProviders.includes(provider) ? provider : null;
 // The provider of a row, or of an older row whose kind ran on one key only; older upscales and descriptions stay unknown.
-const providerOf = `COALESCE(provider, CASE kind WHEN 'nano' THEN 'google' WHEN 'gpt' THEN 'openai' WHEN 'model3d' THEN 'fal' WHEN 'video' THEN 'fal' WHEN 'extract' THEN 'fal' END)`;
+const providerOf = `COALESCE(provider, CASE kind WHEN 'nano' THEN 'google' WHEN 'gpt' THEN 'openai' WHEN 'model3d' THEN 'fal' WHEN 'video' THEN 'fal' WHEN 'extract' THEN 'fal' WHEN 'pose' THEN 'fal' WHEN 'controlnet' THEN 'fal' END)`;
 // An allowed entry: one email, or a whole domain written @example.com (a bare domain is read as one).
 const accessEntry = value => {
   if (typeof value !== 'string') return null;
@@ -325,14 +325,14 @@ export class Directory extends DurableObject {
     let fit = 0, spent = teamSpentUsd;
     for (const estimateUsd of estimates) {
       // The same words reserveNano would answer with after reserving the calls that fit.
-      if (images && usedToday + fit + images > dailyImages) return { error: `Daily limit reached (${Math.min(usedToday + fit, dailyImages)}/${dailyImages}).`, status: 429, fit };
+      if (images && usedToday + (fit + 1) * images > dailyImages) return { error: `Daily limit reached (${Math.min(usedToday + fit * images, dailyImages)}/${dailyImages}).`, status: 429, fit };
       // Decimal per-model prices can accumulate just above an exact budget in binary arithmetic.
       if (spent + estimateUsd - monthlyUsd > Number.EPSILON * Math.max(1, monthlyUsd, spent) * estimates.length) return { error: 'Team budget for this month is used up.', status: 429, fit };
       spent += estimateUsd; fit++;
     }
     const day = new Date(now).toISOString().slice(0, 10), rows = estimates.map(usd => ({ id: crypto.randomUUID(), usd }));
     this.ctx.storage.sql.exec(`INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt, kind, via, provider)
-      SELECT json_extract(value, '$.id'), ?, ?, ?, ?, json_extract(value, '$.usd'), 1, ?, ?, ?, ? FROM json_each(?)`, email, day, day.slice(0, 7), images ? 1 : 0, now, spendKind(kind), callSource(via), spendProvider(provider), JSON.stringify(rows));
+      SELECT json_extract(value, '$.id'), ?, ?, ?, ?, json_extract(value, '$.usd'), 1, ?, ?, ?, ? FROM json_each(?)`, email, day, day.slice(0, 7), images, now, spendKind(kind), callSource(via), spendProvider(provider), JSON.stringify(rows));
     this.usageTotals = null;
     return { reservations: rows.map(row => row.id) };
   }

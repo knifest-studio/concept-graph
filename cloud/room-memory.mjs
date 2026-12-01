@@ -1,3 +1,5 @@
+import { MAX_IMAGE_BYTES } from './assets.mjs';
+
 const mb = 1024 * 1024;
 export const roomMemoryBudget = 64 * mb;
 // One 32 MiB multipart buffer plus stream chunks and the small URL request.
@@ -27,6 +29,8 @@ export const upscaleOutputBytes = ({ nano = false, scale, source } = {}) => nano
   : source ? source.width * source.height * Math.min(scale, 8192 / Math.max(source.width, source.height)) ** 2 * 3 : 8192 ** 2 * 3;
 // An extract cut holds the original as a PNG, a mask and one cut-out being written: rows stream, files do not.
 export const extractCallBytes = 48 * mb;
+// The download holds its chunks and one assembled image; each image is stored before the next download.
+export const imageControlDownloadBytes = 2 * MAX_IMAGE_BYTES;
 export const model3dMemoryBytes = imageBytes => 4 * Math.min(imageBytes, 8 * mb) + 12 * mb;
 export const queueWaitTimeout = runLimit => Math.max(60 * 1000, 14 * 60 * 1000 - runLimit);
 export const roomBusy = 'The board is busy with other generations. Run the prompt again in a minute.';
