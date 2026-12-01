@@ -16,8 +16,10 @@ export function imageControlRequest(graph, nodeId) {
   };
 }
 
-export function imageControlInput(request, index, reference) {
-  const image_url = `data:${reference.mimeType};base64,${reference.data}`;
+// ControlNet gets the control image as a signed https link when one can be made: on 2026-12-01 every live run with a
+// data URI came back the right shape but unguided (pose, depth and fal’s own canny example alike). DWPose reads data URIs.
+export function imageControlInput(request, index, reference, imageUrl) {
+  const image_url = imageUrl || `data:${reference.mimeType};base64,${reference.data}`;
   if (request.pose) return { image_url, draw_mode: request.target.data.poseHands ? 'full-pose' : 'body-pose' };
   return { prompt: request.prompt, image_url, preprocess: request.preprocess[index], control_scale: request.strength, num_images: request.count, image_size: 'auto', output_format: 'png' };
 }
@@ -25,8 +27,8 @@ export function imageControlInput(request, index, reference) {
 const hasSize = image => Number.isSafeInteger(image?.width) && Number.isSafeInteger(image?.height) && image.width > 0 && image.height > 0;
 const costOf = image => hasSize(image) ? image.width * image.height / 1e6 * controlnetUsdPerMegapixel : controlnetEstimate(1);
 
-export async function falImageControl(request, index, reference, { endpoint, signal, fetcher = fetch, key, onCost, place }) {
-  const name = request.pose ? 'Pose' : 'ControlNet', input = imageControlInput(request, index, reference);
+export async function falImageControl(request, index, reference, { endpoint, signal, fetcher = fetch, key, onCost, place, imageUrl }) {
+  const name = request.pose ? 'Pose' : 'ControlNet', input = imageControlInput(request, index, reference, imageUrl);
   const result = await falQueue({ model: request.model, input, name, key, endpoint, signal, fetcher, onQueued: () => onCost(request.estimateUsd) });
   const images = request.pose ? result?.image && [result.image] : result?.images;
   if (!Array.isArray(images) || !images.length || images.length > request.count) throw new NanoError('upstream', `${name} returned an unexpected number of images. Try again.`);
