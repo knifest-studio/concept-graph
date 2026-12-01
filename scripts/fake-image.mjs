@@ -20,6 +20,10 @@ export function picture(seed, width = 512, height = 512) {
       for (let c = 0; c < 3; c++) rows[offset + 1 + x * 3 + c] = Math.round((a[c] * (1 - t) + b[c] * t) * band);
     }
   }
+  return rgbPng(width, height, rows);
+}
+
+export function rgbPng(width, height, rows) {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 2;
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);

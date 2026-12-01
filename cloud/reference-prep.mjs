@@ -29,6 +29,7 @@ export const referenceLimits = Object.freeze({
   upscale: Object.freeze({ totalBytes: referenceTotalBytes, untouched: true }),
   // SAM 3 finds things on an image up to 4096 px and 8 MB as it is, else on a 4096 px copy; the cut is made on the original.
   extract: Object.freeze({ over: 4096, side: 4096, prepBytes: 8 * 1024 * 1024, totalBytes: referenceTotalBytes }),
+  imageControl: Object.freeze({ over: 4096, side: 4096, prepBytes: 8 * 1024 * 1024, totalBytes: referenceTotalBytes }),
 });
 // A set still too large after the first reduction is tried again at these longest sides before it fails.
 export const fallbackSides = Object.freeze([2048, 1536]);

@@ -1,4 +1,4 @@
-import { nodeSize, captionHeight, textNodeSize, promptRowHeight, isSplit } from '../graph.mjs';
+import { nodeSize, captionHeight, textNodeSize, promptRowHeight, isSplit, isImageControl } from '../graph.mjs';
 import { isAnnotation, canAttachStamp, canAttachArrow, arrowPad, arrowPosition, reconcileStampAttachments } from './annotations.mjs';
 import { layerIndex, sameShape } from './layers.mjs';
 import { sectionMinimum, sectionPadding } from './sections.mjs';
@@ -325,7 +325,7 @@ export function canvasView(nodes, edges, groups, cache = createViewCache(), sect
   // Images fed by a 3D model (saved angles) or by a Split grid node (its panels) take a connection on their left, like
   // generated images; main.jsx's modelViewIds draws that handle, and these listed handles must agree or the link vanishes
   // as soon as the card is redrawn (selected, say).
-  const models = new Set(nodes.filter(node => node.type === 'model' || isSplit(node)).map(node => node.id)), modelViews = new Set(edges.filter(edge => models.has(edge.source)).map(edge => edge.target));
+  const models = new Set(nodes.filter(node => node.type === 'model' || isSplit(node) || isImageControl(node)).map(node => node.id)), modelViews = new Set(edges.filter(edge => models.has(edge.source)).map(edge => edge.target));
   const arrows = [];
   const viewNodes = nodes.map((node, index) => {
     byId.set(node.id, node);

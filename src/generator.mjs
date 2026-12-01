@@ -1,8 +1,8 @@
-import { codexGenerator, describeTask, generators, isSiteGenerator, referenceCapOf, upscaleTask, model3dTask, retopoTask } from '../graph.mjs';
+import { codexGenerator, describeTask, generators, isSiteGenerator, referenceCapOf, upscaleTask, model3dTask, retopoTask, poseTask, controlnetTask } from '../graph.mjs';
 import { t } from './i18n.mjs';
 
 // Upscaling always runs on the site, whatever the node's generator says.
-export const usesSiteGenerator = data => isSiteGenerator(data?.generator) || [upscaleTask, model3dTask, retopoTask, 'video', 'extract'].includes(data?.task);
+export const usesSiteGenerator = data => isSiteGenerator(data?.generator) || [upscaleTask, model3dTask, retopoTask, 'video', 'extract', poseTask, controlnetTask].includes(data?.task);
 export const dollars = value => `$${value.toFixed(2).replace(/\.00$/, '')}`;
 
 // Exhausted site models stay visible, so limits never masquerade as a missing model. Codex is also the setup fallback.
@@ -77,6 +77,14 @@ export function extractState(status, access = status) {
   if (!status) return { ...nanoState(status), note: t('Extract runs on the site, not in Codex.') };
   if (status.fal === false) return { selectable: false, ready: false, note: t('Extract isn’t set up on this site. Ask the site owner to add a fal.ai key.'), budget: '', fal: false };
   return nanoState({ ...status, configured: true }, generators.nanoBanana, access);
+}
+
+export function imageControlState(status, task) {
+  if (status?.fal === false) return {
+    selectable: false, ready: false, budget: '', fal: false,
+    note: t(task === poseTask ? 'Pose isn’t set up on this site. Ask the site owner to add a fal.ai key.' : 'ControlNet isn’t set up on this site. Ask the site owner to add a fal.ai key.'),
+  };
+  return nanoState(status?.falImages || (status && { ...status, configured: true }), generators.nanoBanana, status);
 }
 
 export function videoState(status, access) {

@@ -49,3 +49,12 @@
 .extract-what::placeholder{color:var(--muted)}
 .extract-input{display:grid;grid-template-columns:38px auto minmax(0,1fr) 22px;align-items:center;gap:7px;padding:4px;border:1px solid var(--border);border-radius:8px;background:var(--card)}
 .extract-input img,.extract-thumb-empty{width:38px;height:28px;object-fit:cover;border-radius:5px;background:var(--bg);display:block}
+.controlnet-prompt{display:grid;flex:1;min-width:0}
+.controlnet-prompt::after,.controlnet-prompt textarea,.extract-what.controlnet-prompt-light{grid-area:1/1;min-height:30px;height:auto;padding:6px 9px;border:1px solid transparent;box-sizing:border-box;font:inherit;font-size:12px;line-height:16px;white-space:pre-wrap;overflow-wrap:anywhere}
+.controlnet-prompt::after{content:attr(data-text) ' ';visibility:hidden}
+.controlnet-prompt textarea,.extract-what.controlnet-prompt-light{display:block;width:100%;border-color:var(--border);resize:none;overflow:hidden}
+.extract-what.controlnet-prompt-light::after{content:' '}
+.controlnet-strength,.controlnet-count{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:11px}
+.controlnet-strength output{color:var(--text);font-variant-numeric:tabular-nums}
+.controlnet-strength input,.controlnet-strength i{flex:1;min-width:0;margin:0;height:18px;accent-color:var(--upscale)}
+.controlnet-strength i{height:4px;margin-block:7px;border-radius:2px;background:var(--border)}

@@ -110,7 +110,9 @@ export function NodeContextMenu({ children, id, type, actions, slideshow, masked
           actions.model3d && <button key="model3d" type="button" role="menuitem" onClick={() => choose(actions.model3dImage)}>{t('3D model')}</button>,
           actions.video && <button key="video" type="button" role="menuitem" onClick={() => choose(actions.videoImage)}>{t('Make a video')}</button>,
           <button key="split-grid" type="button" role="menuitem" onClick={() => choose(actions.splitGridImage)}>{t('Split grid')}</button>,
-          actions.extract && <button key="extract" type="button" role="menuitem" onClick={() => choose(actions.extractImage)}>{t('Extract')}</button>]
+          actions.extract && <button key="extract" type="button" role="menuitem" onClick={() => choose(actions.extractImage)}>{t('Extract')}</button>,
+          actions.extract && <button key="pose" type="button" role="menuitem" onClick={() => choose(actions.poseImage)}>{t('Pose')}</button>,
+          actions.extract && <button key="controlnet" type="button" role="menuitem" onClick={() => choose(actions.controlnetImage)}>{t('ControlNet')}</button>]
           : type === 'model' && actions.model3d ? [<button key="retopo" type="button" role="menuitem" onClick={() => choose(actions.retopoModel)}>{t('Retopology')}</button>] : []),
         // This item itself and where it sits on the board.
         !readOnly && [type === 'image' && <Submenu key="edit" label={t('Edit')}>

@@ -1,4 +1,4 @@
-import { isDescribe, isGptImage, isModel3d, isUpscale, isSplit, isExtract, maxModel3dImages, maxUpscaleImages, maxSplitImages, maxExtractImages, referenceCap } from '../graph.mjs';
+import { isDescribe, isGptImage, isModel3d, isUpscale, isSplit, isExtract, isImageControl, maxModel3dImages, maxUpscaleImages, maxSplitImages, maxExtractImages, referenceCap } from '../graph.mjs';
 import { isRetopo, maxRetopoModels } from './retopo-generation.mjs';
 import { isVideo } from './video-generation.mjs';
 
@@ -33,7 +33,7 @@ export function inputLimits(target) {
   if (isRetopo(target)) return [{ max: maxRetopoModels, kind: 'model', cost: one('model') }];
   if (isModel3d(target)) return [{ max: maxModel3dImages, kind: 'image', cost: one('image') }];
   if (isUpscale(target)) return [{ max: maxUpscaleImages, kind: 'image', cost: one('image') }];
-  if (isExtract(target)) return [{ max: maxExtractImages, kind: 'image', cost: one('image') }];
+  if (isExtract(target) || isImageControl(target)) return [{ max: maxExtractImages, kind: 'image', cost: one('image') }];
   if (isSplit(target)) return [{ max: maxSplitImages, kind: 'image', cost: one('image') }];
   if (isVideo(target)) return [{ max: 30, kind: 'image', cost: one('image') }, { max: 50, kind: 'input', cost: node => ['image', 'video'].includes(node?.type) ? 1 : 0 }];
   const doubled = !isDescribe(target) && !isGptImage(target);
