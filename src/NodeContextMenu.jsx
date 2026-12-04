@@ -38,7 +38,7 @@ function Submenu({ label, children }) {
   </div>;
 }
 
-export function NodeContextMenu({ children, id, type, actions, slideshow, masked, resized, widened }) {
+export function NodeContextMenu({ children, id, type, actions, slideshow, skeleton, masked, resized, widened }) {
   const [position, setPosition] = useState(null);
   const menu = useRef(null);
 
@@ -111,13 +111,14 @@ export function NodeContextMenu({ children, id, type, actions, slideshow, masked
           actions.video && <button key="video" type="button" role="menuitem" onClick={() => choose(actions.videoImage)}>{t('Make a video')}</button>,
           <button key="split-grid" type="button" role="menuitem" onClick={() => choose(actions.splitGridImage)}>{t('Split grid')}</button>,
           actions.extract && <button key="extract" type="button" role="menuitem" onClick={() => choose(actions.extractImage)}>{t('Extract')}</button>,
-          actions.extract && <button key="pose" type="button" role="menuitem" onClick={() => choose(actions.poseImage)}>{t('Pose')}</button>,
+          actions.extract && <button key="pose" type="button" role="menuitem" onClick={() => choose(actions.poseImage)}>{t('Preprocessor')}</button>,
           actions.extract && <button key="controlnet" type="button" role="menuitem" onClick={() => choose(actions.controlnetImage)}>{t('ControlNet')}</button>]
           : type === 'model' && actions.model3d ? [<button key="retopo" type="button" role="menuitem" onClick={() => choose(actions.retopoModel)}>{t('Retopology')}</button>]
           : type === 'video' && actions.model3d ? [<button key="mocap" type="button" role="menuitem" onClick={() => choose(actions.mocapVideo)}>{t('Mocap')}</button>] : []),
         // This item itself and where it sits on the board.
         !readOnly && [type === 'image' && <Submenu key="edit" label={t('Edit')}>
-            {actions.imageEditing && <><button type="button" role="menuitem" onClick={() => choose(actions.cropImage)}>{t('Crop')}</button><button type="button" role="menuitem" onClick={() => choose(actions.resizeImage)}>{t('Resize…')}</button>{resized && <button type="button" role="menuitem" onClick={() => choose(actions.restoreImageSize)}>{t('Restore original size')}</button>}<button type="button" role="menuitem" onClick={() => choose(actions.maskImage)}>{masked ? t('Edit mask') : t('Mask')}</button>{masked && <button type="button" role="menuitem" onClick={() => choose(actions.removeMask)}>{t('Remove mask')}</button>}</>}
+            {skeleton && actions.imageEditing && <button type="button" role="menuitem" onClick={() => choose(actions.openSkeleton)}>{t('Edit skeleton')}</button>}
+            {actions.imageEditing && !skeleton && <><button type="button" role="menuitem" onClick={() => choose(actions.cropImage)}>{t('Crop')}</button><button type="button" role="menuitem" onClick={() => choose(actions.resizeImage)}>{t('Resize…')}</button>{resized && <button type="button" role="menuitem" onClick={() => choose(actions.restoreImageSize)}>{t('Restore original size')}</button>}<button type="button" role="menuitem" onClick={() => choose(actions.maskImage)}>{masked ? t('Edit mask') : t('Mask')}</button>{masked && <button type="button" role="menuitem" onClick={() => choose(actions.removeMask)}>{t('Remove mask')}</button>}</>}
             <button type="button" role="menuitem" onClick={() => choose(actions.splitImage)}>{t('Split into panels…')}</button>
             {widened && <button type="button" role="menuitem" onClick={() => choose(actions.resetImageWidth)}>{t('Default card size')}</button>}
           </Submenu>,

@@ -37,6 +37,26 @@ test('a batch skips images already connected and keeps the given order', () => {
   assert.equal(plan.full, 0);
 });
 
+test('image processors accept image nodes and reject text, including prompts with embedded references', () => {
+  const reference = image('picture'), text = prompt('p', { text: 'a knight', template: { assets: ['ref.png'] } });
+  for (const task of ['pose', 'controlnet', 'extract', 'split', 'upscale', 'model3d']) {
+    const target = prompt('target', { task }), plan = connectionPlan({ nodes: [target, text, reference], edges: [] }, ['p', 'picture'], target);
+    assert.deepEqual(plan.sources, ['picture'], task);
+    assert.match(plan.problem, /images only/, task);
+  }
+});
+
+test('generated results can be connected independently of their processing nodes', () => {
+  for (const target of [prompt('p'), prompt('v', { task: 'video' }), prompt('d', { task: 'describe' })]) {
+    assert.equal(accepts(prompt('result', { text: 'a knight', runId: 'describe-run' }), target), true);
+    assert.equal(accepts(prompt('focus', { text: 'describe the pose', task: 'describe' }), target), false);
+    for (const task of ['pose', 'split', 'upscale', 'retopo', 'model3d']) {
+      assert.equal(accepts(prompt('processor', { task }), target), false, task);
+    }
+    assert.equal(accepts(prompt('empty'), target), true);
+  }
+});
+
 test('a 3D node takes at most four images, counting the ones it has', () => {
   const target = prompt('m', { task: 'model3d' }), nodes = [...images(6), target];
   const plan = connectionPlan({ nodes, edges: [edge('i1', 'm')] }, ['i2', 'i3', 'i4', 'i5', 'i6'], target);

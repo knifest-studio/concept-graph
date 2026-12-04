@@ -1,4 +1,4 @@
-import { isDescribe, isGptImage, isModel3d, isUpscale, isSplit, isExtract, isImageControl, maxModel3dImages, maxUpscaleImages, maxSplitImages, maxExtractImages, referenceCap } from '../graph.mjs';
+import { connectionProblem, isDescribe, isGptImage, isModel3d, isUpscale, isSplit, isExtract, isImageControl, maxModel3dImages, maxUpscaleImages, maxSplitImages, maxExtractImages, referenceCap } from '../graph.mjs';
 import { isRetopo, maxRetopoModels } from './retopo-generation.mjs';
 import { isMocap } from './mocap-generation.mjs';
 import { isVideo } from './video-generation.mjs';
@@ -18,14 +18,7 @@ export function readingOrder(boxes) {
   return rows.flatMap(row => row.boxes.sort((a, b) => a.x - b.x || a.y - b.y)).map(box => box.id);
 }
 
-// What a port takes, as one dragged connection always did: prompts and images into prompts, videos into a Video node,
-// 3D models into Retopology only, and one video into a Mocap node.
-export function accepts(source, target) {
-  if (!source || target?.type !== 'text' || source.id === target.id) return false;
-  if (isRetopo(target)) return source.type === 'model';
-  if (isMocap(target)) return source.type === 'video';
-  return ['text', 'image'].includes(source.type) || (source.type === 'video' && isVideo(target));
-}
+export const accepts = (source, target) => !connectionProblem(source, target);
 
 const one = kind => node => node?.type === kind ? 1 : 0;
 // The most inputs each kind of node takes, and what each input costs. A prompt or Describe counts its reference images as
@@ -63,7 +56,8 @@ export function connectionPlan(graph, sourceIds, target) {
   const plan = { sources: [], refused: 0, connected: 0, loop: 0, full: 0 };
   for (const sourceId of new Set(sourceIds)) {
     const source = byId.get(sourceId);
-    if (!accepts(source, target)) { plan.refused++; continue; }
+    const problem = connectionProblem(source, target);
+    if (problem) { plan.problem ??= problem; plan.refused++; continue; }
     if (inputs.has(sourceId)) { plan.connected++; continue; }
     if (downstream.has(sourceId)) { plan.loop++; continue; }
     const costs = limits.map(limit => limit.cost(source)), over = limits.find((limit, index) => costs[index] && used[index] + costs[index] > limit.max);

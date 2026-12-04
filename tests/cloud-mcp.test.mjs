@@ -13,6 +13,13 @@ import { checkArgs, listedTools, revisionOf, runBoardTool, toolByName } from '..
 import { editCubeGlb } from './fixtures/cube-glb.mjs';
 import { png as embeddedPng } from '../scripts/fbx-sample.mjs';
 
+test('connect_nodes refuses prompt inputs ignored by ControlNet', () => {
+  const node = (id, data) => ({ id, type: 'text', position: { x: 0, y: 0 }, data });
+  const graph = { nodes: [node('p', { text: 'A knight' }), node('c', { task: 'controlnet', text: '' })], edges: [], groups: [], runs: [] };
+  assert.throws(() => runBoardTool(toolByName.get('connect_nodes'), { graph, args: { source: 'p', target: 'c' } }), /ControlNet takes images only/);
+  assert.deepEqual(graph.edges, []);
+});
+
 test('connect_nodes accepts and ignores main from agents connected before the Main image port was removed', () => {
   const image = id => ({ id, type: 'image', position: { x: 0, y: 0 }, data: { asset: '12345678-1234-1234-1234-123456789abc.png' } });
   const prompt = { id: 'p', type: 'text', position: { x: 0, y: 0 }, data: { text: 'Edit', generator: 'gpt-image' } };

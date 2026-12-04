@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as Y from 'yjs';
 import { boardStats } from '../cloud/board-stats.mjs';
 import { applyLocalGraph } from '../src/cloud-sync.mjs';
-import { boardFromPath, boardPath, coverHue, nodeFromHash, nodePath, relativeTime, signInReturn } from '../src/cloud-boards.mjs';
+import { boardFromPath, boardPath, coverHue, nodeFromHash, nodePath, pageFromHash, relativeTime, signInReturn } from '../src/cloud-boards.mjs';
 
 test('board covers use the latest four distinct valid image assets from a Yjs snapshot', () => {
   const doc = new Y.Doc(), restored = new Y.Doc();
@@ -62,6 +62,23 @@ test('node links encode IDs as one fragment value without changing the board rou
 
 test('node fragments reject empty, ambiguous, malformed and oversized values', () => {
   for (const hash of [undefined, null, 42, '', '#', '#other=x', '#node=', '#node=a&node=b', '#node=a#node=b', '#node=a?x=y', '#node=%', '#node=%GG', '#node=%E0%A4%A', '#node=%FF', '#node=x\n', '#node=' + 'x'.repeat(121), '#node=' + '%41'.repeat(1500)]) assert.equal(nodeFromHash(hash), null, String(hash));
+});
+
+test('a shared page survives sign-in and stays distinct from a link to a node', () => {
+  const board = '0f8fad5b-d9cb-469f-a165-70867728950e', path = boardPath(board);
+  for (const id of ['page-1', 'references', 'сторінка & #1', 'a/b?c']) {
+    const link = boardPath(board, id), url = new URL(link, 'https://cloud.example');
+    assert.equal(url.pathname, path);
+    assert.equal(pageFromHash(url.hash), id);
+    assert.equal(nodeFromHash(url.hash), null);
+    assert.equal(signInReturn(link), link);
+  }
+  for (const hash of ['#page=', '#page=%', '#page=a&page=b', '#page=a#node=b', '#page=' + 'x'.repeat(121)]) {
+    assert.equal(pageFromHash(hash), null);
+    assert.equal(signInReturn(path + hash), '/');
+  }
+  assert.equal(pageFromHash('#node=page-1'), null);
+  assert.equal(signInReturn('//elsewhere.example' + boardPath(board, 'page-1')), '/');
 });
 
 test('sign-in accepts only a valid node fragment on a same-site board path', () => {

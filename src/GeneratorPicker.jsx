@@ -30,6 +30,14 @@ export function GeneratorButtons({ id, models, settings = {}, runs = {}, canRun,
   </div>;
 }
 
+export function VariantChoices({ label, counts, value, onChange, disabled, compact, children, ...groupProps }) {
+  return <div className={`variant-group${compact ? ' compact' : ''}`} role="group" aria-label={label} {...groupProps}>
+    <span>{label}</span>{counts.map(count => <button type="button" key={count} data-analytics-name={`Variants: ${count}`}
+      aria-pressed={value === count} disabled={disabled} onClick={() => onChange(count)}>{count}</button>)}
+    {children}
+  </div>;
+}
+
 // With a site API key one Generate starts several images at once; they arrive as one slideshow. The counts sit under the
 // prompt, in the row that ends with the generation settings chip: one-click counts plus a small field for any other count
 // up to maxVariants. With the chip beside them there is no room for the field, so it waits as a narrow … button (or the
@@ -44,12 +52,12 @@ export function VariantRow({ id, variants = 1, choose, disabled, compact = false
     if (count !== null && count !== variants) choose(id, count);
   };
   const label = t('Custom number of variants, 1–{max}', { max: maxVariants });
-  return <div className={`variant-group${compact ? ' compact' : ''}`} role="group" aria-label={t('Number of variants')} data-tooltip={t('Variants: separate images from one Generate. Type any number up to {max}.', { max: maxVariants })}>
-    <span>{t('Variants')}</span>{variantPresets.map(count => <button type="button" key={count} data-analytics-name={`Variants: ${count}`} aria-pressed={variants === count} disabled={disabled} onClick={() => choose(id, count)}>{count}</button>)}
+  return <VariantChoices label={t('Variants')} counts={variantPresets} value={variants} onChange={count => choose(id, count)} disabled={disabled} compact={compact}
+    aria-label={t('Number of variants')} data-tooltip={t('Variants: separate images from one Generate. Type any number up to {max}.', { max: maxVariants })}>
     {/* Enter or Escape in the field hands focus back to the button that replaces it, so the keyboard does not lose its place. */}
     {compact && !editing ? <button ref={element => { if (element && refocus.current) { refocus.current = false; element.focus({ preventScroll: true }); } }} type="button" className={`variant-custom${custom ? ' chosen' : ''}`} aria-label={label} aria-pressed={!!custom} disabled={disabled} onClick={() => setEditing(true)}>{custom || '…'}</button>
       : <input className={`variant-custom${custom ? ' chosen' : ''}`} type="text" inputMode="numeric" maxLength={2} placeholder="…" aria-label={label} disabled={disabled} autoFocus={compact}
         value={draft ?? custom} onFocus={event => { setDraft(custom); event.currentTarget.select(); }} onChange={event => setDraft(event.target.value.replace(/\D/g, ''))} onBlur={commit}
         onKeyDown={event => { event.stopPropagation(); if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); refocus.current = compact; event.currentTarget.blur(); } else if (event.key === 'Escape') { cancelled.current = true; refocus.current = compact; event.currentTarget.blur(); } }}/>}
-  </div>;
+  </VariantChoices>;
 }

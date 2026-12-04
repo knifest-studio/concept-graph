@@ -49,12 +49,49 @@
 .extract-what::placeholder{color:var(--muted)}
 .extract-input{display:grid;grid-template-columns:38px auto minmax(0,1fr) 22px;align-items:center;gap:7px;padding:4px;border:1px solid var(--border);border-radius:8px;background:var(--card)}
 .extract-input img,.extract-thumb-empty{width:38px;height:28px;object-fit:cover;border-radius:5px;background:var(--bg);display:block}
-.controlnet-prompt{display:grid;flex:1;min-width:0}
+.controlnet-prompt{position:relative;display:grid;grid-template-rows:minmax(0,1fr);flex:1;min-width:0;min-height:0;overflow:hidden}
 .controlnet-prompt::after,.controlnet-prompt textarea,.extract-what.controlnet-prompt-light{grid-area:1/1;min-height:30px;height:auto;padding:6px 9px;border:1px solid transparent;box-sizing:border-box;font:inherit;font-size:12px;line-height:16px;white-space:pre-wrap;overflow-wrap:anywhere}
 .controlnet-prompt::after{content:attr(data-text) ' ';visibility:hidden}
 .controlnet-prompt textarea,.extract-what.controlnet-prompt-light{display:block;width:100%;border-color:var(--border);resize:none;overflow:hidden}
+.controlnet-prompt textarea{overflow-y:auto;scrollbar-width:thin}
+.controlnet-prompt.has-more textarea{mask-image:linear-gradient(#000 calc(100% - 34px),transparent)}
 .extract-what.controlnet-prompt-light::after{content:' '}
-.controlnet-strength,.controlnet-count{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:11px}
+.controlnet-settings{display:grid;gap:10px;font-size:12px;color:var(--text);accent-color:var(--upscale)}
+.upscale-settings.control-model-picker{padding:8px 16px 0;gap:4px}
+.controlnet-mode{margin:0;padding:0;border:0;min-width:0}
+.controlnet-mode legend{padding:0;margin-bottom:5px;font-weight:600}
+.controlnet-modes{display:flex;border:1px solid var(--border);border-radius:7px;overflow:hidden}
+.controlnet-modes label{flex:1;display:flex;align-items:center;justify-content:center;gap:5px;min-height:28px;cursor:pointer}
+.controlnet-modes label+label{border-inline-start:1px solid var(--border)}
+.controlnet-modes label[data-selected]{color:var(--upscale);background:color-mix(in srgb,var(--upscale) 9%,var(--card));font-weight:600}
+.controlnet-modes input,.controlnet-map input,.controlnet-radio{width:13px;height:13px;margin:0;flex:none}
+.controlnet-radio{box-sizing:border-box;border:1px solid var(--muted);border-radius:50%}
+.controlnet-modes [data-selected] .controlnet-radio{border:4px solid var(--upscale)}
+.controlnet-map label{display:flex;align-items:center;gap:7px;width:fit-content;min-height:20px;cursor:pointer}
+.controlnet-settings label:has(input:disabled),.controlnet-settings fieldset:disabled label{cursor:default}
+.controlnet-map small{display:block;margin-inline-start:20px;font-size:11px;line-height:1.4;color:var(--muted)}
+.controlnet-strength{display:flex;align-items:center;gap:8px}
+.controlnet-strength{padding-top:8px;border-top:1px solid var(--border)}
 .controlnet-strength output{color:var(--text);font-variant-numeric:tabular-nums}
 .controlnet-strength input,.controlnet-strength i{flex:1;min-width:0;margin:0;height:18px;accent-color:var(--upscale)}
 .controlnet-strength i{height:4px;margin-block:7px;border-radius:2px;background:var(--border)}
+.controlnet-settings .variant-group{font-size:10px;color:var(--muted)}
+.controlnet-estimate{display:flex;justify-content:space-between;align-items:baseline;gap:6px;color:var(--muted);font-size:11px}
+.controlnet-estimate strong{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+
+.preprocess-options { display:grid; grid-template-columns:1fr 1fr; gap:7px; padding:0; border:0; margin:0; min-width:0; }
+.preprocess-options legend { margin-bottom:6px; font-size:12px; color:var(--muted); }
+.preprocess-options label,.preprocess-details { display:flex; align-items:center; gap:7px; font-size:13px; cursor:pointer; }
+.preprocess-options label { padding:5px 7px; border:1px solid var(--border); border-radius:6px; }
+.preprocess-options label:has(:checked) { border-color:var(--upscale); color:var(--upscale); }
+.preprocess-options input,.preprocess-details input { width:auto; margin:0; accent-color:var(--upscale); }
+.preprocess-details { font-size:12px; }
+.skeleton-edit { position:absolute; top:9px; left:50%; transform:translateX(-50%); white-space:nowrap; z-index:2; display:flex; align-items:center; gap:5px; background:#262032e8; color:white; padding:5px 8px; border:1px solid #ffffff50; border-radius:6px; font-size:11px; }
+
+.control-map-row { border:1px solid var(--border); border-radius:8px; overflow:hidden; }
+.control-map-row .extract-input { border:0; border-radius:0; }
+.control-map-row .controlnet-strength { padding:3px 8px 6px; border:0; font-size:12px; }
+.control-defaults summary { cursor:pointer; color:var(--muted); font-size:11px; }
+.control-defaults[open] .controlnet-mode { margin:8px 0; }
+.control-map-role { display:flex; align-items:center; gap:8px; padding:3px 8px 6px; font-size:12px; }
+.control-map-role select { flex:1; min-width:0; height:26px; padding-inline:6px; font:inherit; border:1px solid var(--border); border-radius:6px; color:var(--text); background-color:var(--card); cursor:pointer; }

@@ -250,6 +250,7 @@ export async function importBoardArchive(bytes, assetsDir) {
     const remapNode = node => {
       if (node?.type === 'image') {
         node.data.asset = remap.get(node.data.asset);
+        if (node.data.poseMap && remap.has(node.data.poseMap.sourceAsset)) node.data.poseMap.sourceAsset = remap.get(node.data.poseMap.sourceAsset);
         if (node.data.uncropped) node.data.uncropped.asset = remap.get(node.data.uncropped.asset);
         if (node.data.mask) for (const key of ['asset', 'marked', 'base', 'source']) node.data.mask[key] = remap.get(node.data.mask[key]);
         if (node.data.unresized) { node.data.unresized.asset = remap.get(node.data.unresized.asset); if (node.data.unresized.uncropped) node.data.unresized.uncropped.asset = remap.get(node.data.unresized.uncropped.asset); }

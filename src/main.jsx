@@ -1,3 +1,4 @@
+import { PromptHeightHandle, ShowFullPrompt, hiddenBelow, textHeights } from './PromptHeight.jsx';
 import { videoFile, videoMetadata, videoPoster } from './video-upload.mjs';
 import { VideoPrompt, VideoNode as VideoCard } from './VideoNode.jsx';
 import { Model3dPrompt } from './Model3dPrompt.jsx';
@@ -8,7 +9,7 @@ import { mocapTask, isMocap, mocapDefaults } from './mocap-generation.mjs';
 import { meshViews, rememberModel3d, rememberedModel3d } from './model3d-generation.mjs';
 import { videoTask, isVideo, videoModels, videoRoles, clipRoles, videoSpeeds, videoSpeedOf } from './video-generation.mjs';
 import { mocapState, videoState } from './generator.mjs';
-import { connectedSources, imageReference, imageWidths, videoConnectionInputs, videoSource } from '../graph.mjs';
+import { connectionProblem, connectedSources, imageReference, imageWidths, videoConnectionInputs, videoSource } from '../graph.mjs';
 import { track, analyticsView, analyticsReady, analyticsViewport, analyticsVia } from './analytics.mjs';
 import { promptAnalytics } from './generation-analytics.mjs';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useContext, useId } from 'react';
@@ -20,7 +21,7 @@ import { XYDrag } from '@xyflow/system';
 import '@xyflow/react/dist/style.css';
 import './style.css';
 import { formatDuration, runElapsed } from '../timing.mjs';
-import { codexGenerator, withGenerator, onePromptImages, sameGeneration, withModelGeneration, inheritedGeneration, generatorOf, takesGenerationSettings, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, describeTask, isDescribe, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, uniqueModelName, splitTask, maxSplitImages, splitGrid, extractTask, maxExtractImages, poseTask, controlnetTask, isImageControl } from '../graph.mjs';
+import { codexGenerator, withGenerator, onePromptImages, sameGeneration, withModelGeneration, inheritedGeneration, generatorOf, takesGenerationSettings, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, describeTask, isDescribe, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, uniqueModelName, splitTask, maxSplitImages, splitGrid, extractTask, maxExtractImages, poseTask, controlnetTask, isImageControl, poseDetectorOf, selectedMaps, mapLabels, preparedMapKind, controlRoles } from '../graph.mjs';
 import { ButtonHelp } from './ButtonHelp.jsx';
 import { nodeClipboardType, selectedGraph, readNodeClipboard, cloneSelection, copyImageToClipboard } from './clipboard.mjs';
 import { historyPeople as peopleInHistory, runsBy } from './history-filter.mjs';
@@ -34,7 +35,7 @@ import { detectPlatform, loopbackBlocked } from './platform-detection.mjs';
 import { useCanvasImage, useImageButtonZoom } from './canvas-image-hooks.jsx';
 import { archiveEntries, downloadAsset, downloadTargets, fileBase, zipImages } from './image-download.mjs';
 import { NodeContextMenu } from './NodeContextMenu.jsx';
-import { agoForms, boardFromPath, nodeFromHash, nodePath, relativeTime } from './cloud-boards.mjs';
+import { agoForms, boardFromPath, nodeFromHash, nodePath, pageFromHash, pageHash, relativeTime } from './cloud-boards.mjs';
 import { agentShownMs } from './BoardPresence.jsx';
 import { AnnotationTools, ArrowNode, AuthorBadge, ColorPicker, DrawingNode, TextboxNode, LaserLayer, LightAnnotation, SectionPreview, ShapeNode, StickyNode, StampNode, StrokePreview } from './BoardAnnotations.jsx';
 import { laserColor, laserCursor, laserGoneMs, laserIdleMs, trimLaser } from './laser.mjs';
@@ -50,6 +51,7 @@ import { GeneratorButtons, VariantRow } from './GeneratorPicker.jsx';
 import { DeckAnimation } from './DeckAnimation.jsx';
 import { GenerationSettings } from './GenerationSettings.jsx';
 import { appliedSummary, settingsSummary } from './generation-settings.mjs';
+import { CompareImages } from './CompareImages.jsx';
 import { ZoomableImage } from './ImageZoom.jsx';
 import { RunInputs } from './RunInputs.jsx';
 import { ModelNode as ModelCard, ModelDialog } from './ModelNode.jsx';
@@ -106,6 +108,7 @@ import { createCanvasStore, detailLevel, inputCounts, latestCommands, outsideVie
 
 const cloud = import.meta.env.VITE_CONCEPT_GRAPH_CLOUD === '1';
 const hosted = !cloud && import.meta.env.VITE_CONCEPT_GRAPH_HOSTED === '1';
+const PoseEditor = cloud ? React.lazy(() => import('./PoseEditor.jsx')) : null;
 const UpdateNotice = cloud ? React.lazy(() => import('./UpdateNotice.jsx').then(module => ({ default: module.UpdateNotice }))) : null;
 const CloudWorkspace = cloud ? React.lazy(() => import('./CloudWorkspace.jsx')) : null;
 const helperOrigin = 'http://127.0.0.1:43170';
@@ -144,6 +147,7 @@ function Icon({ name, size = 18 }) {
     film: <><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m10 9.2 4.8 2.8-4.8 2.8Z"/></>,
     cube: <><path d="m12 3 9 5v8l-9 5-9-5V8Z"/><path d="m3 8 9 5 9-5m-9 5v8m-5-16 9 5"/></>,
     mesh: <><path d="m12 3 9 5v8l-9 5-9-5V8Z"/><path d="M12 12V3m0 9 9-4m-9 4 9 4m-9-4v9m0-9-9 4m9-4L3 8"/></>,
+    compare: <><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M12 2v20m-5-12-2 2 2 2m10-4 2 2-2 2"/></>,
     split: <><rect x="3" y="3" width="18" height="18" rx="2.5"/><path d="M9 3v18m6-18v18M3 9h18M3 15h18"/></>,
     pose: <><circle cx="12" cy="4" r="2"/><path d="M5 10l7-2 7 2m-7-2v7m0 0-5 6m5-6 5 6"/></>,
     mocap: <><circle cx="14" cy="4" r="2"/><path d="m9 21 2.5-6 3 2.5V22m-3.5-7 1-6 4 2.5 3-1M12.5 9 8 11l-1.5 3M2 9h3M2 13h2.5M2 17h4"/></>,
@@ -182,9 +186,7 @@ const runView = (state, id, generator) => {
 
 const toolType = 'application/x-concept-graph-tool';
 // A prompt grows with its text up to a square, then scrolls; dragging its bottom edge stores its own height instead.
-const textHeights = Object.freeze({ min: 80, max: 4000 });
 const textHeight = data => data.height ? { height: data.height, maxHeight: 'none' } : undefined;
-const hiddenBelow = input => input.scrollHeight - input.scrollTop - input.clientHeight > 2;
 
 // With the Stamp tool the pointer carries the chosen stamp over the board, as in FigJam; over the toolbar and panels the
 // usual pointer comes back.
@@ -249,8 +251,6 @@ function ExpandedTextNode({ id, data, selected }) {
     input.classList.toggle('nowheel', input.scrollHeight > input.clientHeight + 1);
     setMore(hiddenBelow(input));
   }, [draft, data.height]);
-  // Text cut off by the square (or a dragged height) fades out with a Show all button, until it is scrolled to the end.
-  const showAll = () => { const input = editor.current, card = input?.closest('.text-node'); if (card) canvas.setPromptHeight(id, card.offsetHeight + input.scrollHeight - input.clientHeight + 4); };
   useEffect(() => {
     if (!view.focus) return;
     // Wait until the release event finishes focusing the source node.
@@ -261,14 +261,14 @@ function ExpandedTextNode({ id, data, selected }) {
     return () => clearTimeout(timer);
   }, [view.focus, id]);
   return <NodeContextMenu id={id} type="text" actions={canvas}><article className={`node-card text-node ${pending ? 'working' : ''} ${data.template ? 'custom-node' : ''}${describe ? ' describe-node' : ''}${data.height ? ' sized' : ''}`} style={{ ...(data.template ? { '--template-color': templateColor(data.template) } : {}), ...textHeight(data) }}>
-    {!view.readOnly && <NodeResizeControl position="bottom" variant="line" resizeDirection="vertical" minHeight={textHeights.min} maxHeight={textHeights.max} className="text-height-handle" title={t('Drag to change the height')}/>}
+    {!view.readOnly && <PromptHeightHandle/>}
     <PromptInputs/>
     <header className="node-drag">{describe ? <span className="describe-label"><Icon name="describe" size={14}/>{t('Describe image')}</span> : <NodeTemplatePicker id={id} template={data.template} templates={view.templates} switchTemplate={canvas.switchTemplate} viewTemplate={canvas.viewTemplate} disabled={view.readOnly}/>}<button className="text-node-collapse nodrag" type="button" aria-label={t('Collapse text node')} data-tooltip={t('Collapse node')} onClick={() => canvas.toggleNodeCollapsed(id)}><Icon name="collapse" size={15}/></button></header>
     <div className={`prompt-editor${more ? ' has-more' : ''}`}>
       <textarea ref={editor} className="nodrag" rows={1} onScroll={event => setMore(hiddenBelow(event.currentTarget))} aria-label={describe ? t('Description focus') : t('Image prompt')} readOnly={view.readOnly} value={draft} placeholder={describe ? t('Optional: what should the description focus on?') : t('Describe the image you want, then click Generate')} onFocus={() => { edited.current = false; }} onChange={event => { if (dictation.active) dictation.cancel(); changeText(event.target.value); }} onKeyDown={event => { if (matchShortcut(event, { scopes: ['prompt'], editing: true }) === 'prompt.generate') { event.preventDefault(); dictation.cancel(); if (canRun) canvas.run(id); } }}/>
       {dictation.supported && <button type="button" className={`dictation-button nodrag ${dictation.active ? 'active' : ''} ${dictation.listening ? 'recording' : ''}`} aria-label={dictation.active ? t('Stop dictation') : t('Dictate prompt')} aria-pressed={dictation.active} disabled={dictation.stopping} data-tooltip={dictation.active ? dictation.stopping ? t('Finishing dictation…') : t('Stop dictation · Esc') : t('Dictate (speech is recognised by your browser’s service)')} onPointerDown={event => event.preventDefault()} onClick={dictation.toggle} onDoubleClick={event => event.stopPropagation()}><Icon name="mic" size={13}/>{dictation.active && <i aria-hidden="true"/>}</button>}
       {dictation.active && <button type="button" className="dictation-lang nodrag" aria-label={t('Dictation language {language}, click to switch', { language: dictation.language || '…' })} data-tooltip={t('Switch language · UK / EN / RU')} disabled={!dictation.language || dictation.stopping} onPointerDown={event => event.preventDefault()} onClick={dictation.switchLanguage}>{dictation.language || '…'}</button>}
-      {more && !view.readOnly && <button type="button" className="prompt-more nodrag" onClick={showAll}>{t('Show all')}</button>}
+      {more && !view.readOnly && <ShowFullPrompt editor={editor} id={id} canvas={canvas}/>}
       {dictation.interim && <div className="dictation-interim" role="status">{dictation.interim}</div>}
       {dictation.active && <span className="sr-only" role="status">{dictation.stopping ? t('Finishing dictation') : dictation.listening ? t('Recording {language}', { language: dictation.language }) : t('Starting dictation')}</span>}
     </div>
@@ -297,7 +297,7 @@ function FullImageNode(props) {
 function ExpandedImageNode({ id, data, selected }) {
   const canvas = useCanvas(), fromModel = useCanvasValue(state => state.modelViewIds.has(id)), updateNodeInternals = useUpdateNodeInternals();
   // React Flow keeps the handles it measured; one that appears later (a model connection arriving) needs a re-measure.
-  useEffect(() => { updateNodeInternals(id); }, [fromModel]);
+  useEffect(() => { updateNodeInternals(id); }, [fromModel, data.poseMap, data.mapKind]);
   const [hovered, setHovered] = useState(false), [focused, setFocused] = useState(false);
   const [captionFocused, setCaptionFocused] = useState(false), [caption, setCaption] = useState(data.caption || '');
   const captionInput = useRef(null), captionBeforeEdit = useRef(), captionCheckpoint = useRef(null), captionEdited = useRef(false);
@@ -323,15 +323,16 @@ function ExpandedImageNode({ id, data, selected }) {
     return () => clearTimeout(timer);
   }, [view.variation, id]);
   const aspectRatio = image.aspectRatio || (data.aspect ? `1 / ${data.aspect}` : undefined);
-  return <NodeContextMenu id={id} type="image" actions={canvas} masked={!!data.mask} resized={!!data.unresized} widened={data.width !== undefined}><div className="image-node-wrapper" style={data.width ? { width: data.width } : undefined}>
+  return <NodeContextMenu id={id} type="image" actions={canvas} skeleton={!!data.poseMap} masked={!!data.mask} resized={!!data.unresized} widened={data.width !== undefined}><div className="image-node-wrapper" style={data.width ? { width: data.width } : undefined}>
     {selected && !view.readOnly && <ImageResize/>}
     <input ref={captionInput} className={`image-node-caption nodrag${data.caption?.trim() ? '' : ' unnamed'}`} aria-label={t('Image name')} title={view.readOnly ? undefined : t('Edit image name')} readOnly={view.readOnly} maxLength={120} value={captionFocused ? caption : imageName({ data })} onFocus={() => { setCaption(imageName({ data })); captionEdited.current = false; captionBeforeEdit.current = data.caption; setCaptionFocused(true); captionCheckpoint.current = canvas.checkpoint(); }} onBlur={() => { if (!view.readOnly && !captionEdited.current && !data.caption?.trim()) canvas.editCaption(id, imageName({ data })); setCaptionFocused(false); }} onChange={event => { captionEdited.current = true; setCaption(event.target.value); canvas.editCaption(id, event.target.value); }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); } else if (event.key === 'Escape') { event.stopPropagation(); captionEdited.current = true; setCaption(canvas.cancelCaption(id, captionBeforeEdit.current, captionCheckpoint.current) || ''); event.currentTarget.blur(); } }}/><article className="node-card image-node" onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)} onFocusCapture={() => setFocused(true)} onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }} onDoubleClick={() => canvas.view(id)}>
-    {(data.runId || fromModel) && <Handle type="target" position={Position.Left} isConnectable={false}/>}
+    {(data.runId || preparedMapKind(data) || fromModel) && <Handle type="target" position={Position.Left} isConnectable={false}/>}
     {image.src ? <img ref={imageElement} className="image-content" src={image.src} style={{ aspectRatio }} referrerPolicy="no-referrer" crossOrigin={hosted ? 'anonymous' : undefined} alt={imageName({ data })} draggable="false"/> : <span className="image-content image-placeholder" style={{ aspectRatio: aspectRatio || '1' }}/>}
     {data.mask && <ImageMask data={data} preview={hovered || focused || selected}/>}<div className="image-shade"/><ResolutionBadge pixels={data.pixels}/>
     <button className="image-collapse nodrag" type="button" aria-label={t('Collapse image node')} data-tooltip={t('Collapse node')} onClick={event => { event.stopPropagation(); canvas.toggleNodeCollapsed(id); }} onDoubleClick={event => event.stopPropagation()}><Icon name="collapse" size={15}/></button>
     {image.src && <button className="image-download nodrag" type="button" aria-label={t('Download image')} data-tooltip={t('Download image')} onClick={event => { event.stopPropagation(); canvas.downloadNodeImage(id); }} onDoubleClick={event => event.stopPropagation()}><Icon name="download" size={15}/></button>}
-    <button className="image-expand nodrag" style={{ '--inverse-zoom': expandScale }} data-tooltip={t('View fullscreen')} aria-label={t('Open image fullscreen')} onClick={() => canvas.view(id)}><Icon name="expand" size={24}/></button>
+    {cloud && data.poseMap && !view.readOnly ? <button className="skeleton-edit nodrag" type="button" onClick={() => canvas.openSkeleton(id)} onDoubleClick={e => e.stopPropagation()}><Icon name="pose" size={14}/>{t('Edit skeleton')}</button> :
+    <button className="image-expand nodrag" style={{ '--inverse-zoom': expandScale }} data-tooltip={t('View fullscreen')} aria-label={t('Open image fullscreen')} onClick={() => canvas.view(id)}><Icon name="expand" size={24}/></button>}
     <button ref={variationButton} type="button" className={`image-prompt-from nodrag ${view.highlight ? 'onboarding-highlight' : ''}`} data-tooltip={t('New prompt that uses this image as a reference')} onClick={event => { event.stopPropagation(); canvas.promptFrom(id); }} onDoubleClick={event => event.stopPropagation()}>{t('+ Prompt from this')}</button>
     <Handle type="source" position={Position.Right} aria-label={t('Connect image as reference')}/>
   </article></div></NodeContextMenu>;
@@ -369,11 +370,11 @@ function CollapsedImage({ asset, id }) {
 
 function CollapsedNode({ id, data, kind }) {
   const canvas = useCanvas(), isImage = kind === 'image', fromModel = useCanvasValue(state => state.modelViewIds.has(id)), updateNodeInternals = useUpdateNodeInternals();
-  useEffect(() => { updateNodeInternals(id); }, [fromModel]);
+  useEffect(() => { updateNodeInternals(id); }, [fromModel, data.poseMap, data.mapKind]);
   const run = useCanvasValue(state => { const run = !isImage && state.latestRun.get(id); return !isImage ? { status: state.activeNodes.has(id) || nodeStarting(state.starting, id) ? 'running' : run?.status, error: run?.error } : null; }, shallowEqual);
-  return <NodeContextMenu id={id} type={kind} actions={canvas} masked={!!data.mask} resized={!!data.unresized}>
+  return <NodeContextMenu id={id} type={kind} actions={canvas} skeleton={!!data.poseMap} masked={!!data.mask} resized={!!data.unresized}>
     <article className={`collapsed-node ${isImage ? 'collapsed-node-image-card' : 'collapsed-node-text-card'} ${!isImage && data.template ? 'custom-node' : ''}`} style={!isImage && data.template ? { '--template-color': templateColor(data.template) } : undefined}>
-      {isImage ? (data.runId || fromModel) && <Handle type="target" position={Position.Left} isConnectable={false} aria-label={t('Image input')}/> : <PromptInputs/>}
+      {isImage ? (data.runId || preparedMapKind(data) || fromModel) && <Handle type="target" position={Position.Left} isConnectable={false} aria-label={t('Image input')}/> : <PromptInputs/>}
       {isImage ? <><CollapsedImage asset={data.asset} id={id}/>{data.mask && <ImageMask data={data}/>}</> : <Icon name="text" size={26}/>}
       {busy(run) && <span className="collapsed-run-dot" aria-label={t('Generating')} title={t('Generating…')}/>}
       {['failed', 'error'].includes(run?.status) && <span className="collapsed-run-dot failed" aria-label={t(run.error)} title={t(run.error)}/>}
@@ -450,11 +451,11 @@ function LightNode({ id, type, data, selected }) {
   if (data.task === extractTask) return <ExtractNode id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
   if (!isImage && isImageControl({ type, data })) return <ImageControlNode id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
   if (data.collapsed) return <article data-feel-node={id} className={`collapsed-node lod-node ${isImage ? 'collapsed-node-image-card' : 'collapsed-node-text-card'}${template ? ' custom-node' : ''}`} style={template}>
-    {isImage ? (data.runId || fromModel) && <Port type="target" connectable={false}/> : <PromptInputs light/>}{isImage ? <LightImage id={id} asset={data.asset} create={view.create} collapsed/> : <Icon name="text" size={26}/>}
+    {isImage ? (data.runId || preparedMapKind(data) || fromModel) && <Port type="target" connectable={false}/> : <PromptInputs light/>}{isImage ? <LightImage id={id} asset={data.asset} create={view.create} collapsed/> : <Icon name="text" size={26}/>}
     {isImage && data.mask && <ImageMask data={data} preview={false}/>} {view.working && <span className="collapsed-run-dot"/>}{view.error && <span className="collapsed-run-dot failed"/>}<Port type="source" label={isImage ? t('Connect image as reference') : t('Connect prompt to another node')}/>
   </article>;
   // Captions are left out zoomed out: at this size they would only be specks of text over the board.
-  if (isImage) return <div data-feel-node={id} className="image-node-wrapper lod-node" style={data.width ? { width: data.width } : undefined}><article className="node-card image-node">{(data.runId || fromModel) && <Port type="target" connectable={false}/>}<LightImage id={id} asset={data.asset} aspect={data.aspect} create={view.create}/>{data.mask && <ImageMask data={data} preview={false}/>}<ResolutionBadge pixels={data.pixels}/><Port type="source" label={t('Connect image as reference')}/></article></div>;
+  if (isImage) return <div data-feel-node={id} onDoubleClick={data.poseMap ? () => canvas.view(id) : undefined} className="image-node-wrapper lod-node" style={data.width ? { width: data.width } : undefined}><article className="node-card image-node">{(data.runId || preparedMapKind(data) || fromModel) && <Port type="target" connectable={false}/>}<LightImage id={id} asset={data.asset} aspect={data.aspect} create={view.create}/>{data.mask && <ImageMask data={data} preview={false}/>}<ResolutionBadge pixels={data.pixels}/><Port type="source" label={t('Connect image as reference')}/></article></div>;
   // Same rows as the full card, so the card keeps its height (and its links stay put) when zooming in or out.
   if (data.task === videoTask) return <VideoPrompt id={id} data={data} assetUrl={assetUrl} Icon={Icon}/>;
   if (data.task === upscaleTask) {
@@ -625,12 +626,15 @@ const outputPoint = node => {
   return port ? { x: at.x + port.x + port.width / 2, y: at.y + port.y + port.height / 2 } : { x: at.x + (node.measured?.width ?? node.width ?? 0), y: at.y + (node.measured?.height ?? node.height ?? 0) / 2 };
 };
 // The line being dragged, plus one from every other selected input that the drop will connect (multi-connect.mjs).
-function ConnectionLine({ fromNode, toNode, fromX, fromY, fromPosition, toX, toY, toPosition, connectionLineStyle }) {
+function ConnectionLine({ fromNode, toNode, fromHandle, connectionStatus, fromX, fromY, fromPosition, toX, toY, toPosition, connectionLineStyle }) {
   const canvas = useCanvas(), lookup = useStoreApi().getState().nodeLookup;
+  const [source, target] = fromHandle.type === 'source' ? [fromNode, toNode] : [toNode, fromNode];
+  // The only group with a draggable output is a folded image slideshow.
+  const invalid = toNode && (connectionStatus === 'invalid' || connectionProblem(source.type === 'group' ? { id: source.id, type: 'image' } : source, target));
   const curve = (x, y, position) => getBezierPath({ sourceX: x, sourceY: y, sourcePosition: position, targetX: toX, targetY: toY, targetPosition: toPosition })[0];
   return <g>
     {canvas.connectionLines(fromNode.id, toNode?.id).map(flowId => { const start = outputPoint(lookup.get(flowId)); return start && <path key={flowId} d={curve(start.x, start.y, Position.Right)} fill="none" className="react-flow__connection-path" style={connectionLineStyle}/>; })}
-    <path d={curve(fromX, fromY, fromPosition)} fill="none" className="react-flow__connection-path" style={connectionLineStyle}/>
+    <path d={curve(fromX, fromY, fromPosition)} fill="none" className="react-flow__connection-path" style={invalid ? { ...connectionLineStyle, stroke: 'var(--error)', strokeDasharray: '5 4' } : connectionLineStyle}/>
   </g>;
 }
 // Ports snap a dragged connection from this far, in canvas units (React Flow's default is 20).
@@ -938,12 +942,13 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const pagePreferenceKey = `concept-graph-pages:${viewer}:${boardId}`;
   const pagePreference = useRef(null);
   pagePreference.current ||= readPagePreference(localStorage, pagePreferenceKey);
-  const [pageChoice, setPageChoice] = useState(() => pagePreference.current.page);
+  const [pageChoice, setPageChoice] = useState(() => (cloudSession && pageFromHash(location.hash)) || pagePreference.current.page);
   const activePage = resolvePage(pages, pageChoice), activePageRef = useRef(activePage); activePageRef.current = activePage;
   const [pageDelete, setPageDelete] = useState(null), [bulkDelete, setBulkDelete] = useState(null);
   const [status, setStatus] = useState({}), [saved, setSaved] = useState('Loading…'), [loaded, setLoaded] = useState(false);
   const [limitsVersion, setLimitsVersion] = useState(0);
   const [toast, setToast] = useState(''), [viewId, setViewId] = useState(null), [viewSize, setViewSize] = useState(null), [starting, setStarting] = useState(null);
+  const [comparing, setComparing] = useState(false);
   const [imageEdit, setImageEdit] = useState(null), [modelView, setModelView] = useState(null);
   // Split grid nodes cutting in this browser: progress while they work, or why the last one failed.
   const [splitting, setSplitting] = useState(() => new Map()), splittingRef = useRef(new Set());
@@ -1009,7 +1014,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const readOnly = cloud && cloudSession.role === 'view', readOnlyRef = useRef(readOnly), canRename = !cloud || cloudSession.role === 'owner'; readOnlyRef.current = readOnly;
   useEffect(() => { if (readOnly) setImageEdit(null); }, [readOnly]);
   const [askingEdit, setAskingEdit] = useState(false);
-  modalOpen.current = !!modelView || !!help || !!imageEdit || !!viewId || !!boardForm || !!pageDelete || !!templateForm || !!templateDetails || copyTemplates || !!diagnosticsId || agentConnect || preferencesOpen || switching || !!transfer || !!login || installCodex || showSignIn || pairing;
+  modalOpen.current = comparing || !!modelView || !!help || !!imageEdit || !!viewId || !!boardForm || !!pageDelete || !!templateForm || !!templateDetails || copyTemplates || !!diagnosticsId || agentConnect || preferencesOpen || switching || !!transfer || !!login || installCodex || showSignIn || pairing;
   useEffect(() => {
     const receive = event => { if (event.key === discoveryKey) { const value = readDiscovery(); discoveryRef.current = value; setDiscovery(value); if (value.used || value.invitationSeen) setTemplateInvitation(false); if (value.used) setTemplateTip(null); } };
     window.addEventListener('storage', receive);
@@ -1028,7 +1033,13 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     const jump = () => {
       if (boardFromPath(location.pathname) !== boardId) return;
       const nodeId = nodeFromHash(location.hash);
-      if (nodeId === null) return;
+      if (nodeId === null) {
+        const requested = pageFromHash(location.hash);
+        const target = requested === null ? activePageRef.current : resolvePage(pagesRef.current, requested);
+        if (requested !== null && target !== requested) inform(t('This page no longer exists. Opened the first page.'));
+        latest.current.showPage(target);
+        return;
+      }
       if (nodeRef.current.some(node => node.id === nodeId)) {
         // The opening fit and its delayed retries must not take the view back from this link.
         openingViewDone.current = true; viewerMoved.current = true;
@@ -1037,24 +1048,24 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
         // with the node centred, once its page has rendered; no transition, so nothing on the page can cut it short.
         requestAnimationFrame(() => requestAnimationFrame(() => {
           const node = nodeRef.current.find(node => node.id === nodeId);
-          if (!node || !alive.current) return;
+          if (!node || !alive.current || nodePage(node, pagesRef.current) !== activePageRef.current) return;
           const size = measureView(viewCache.current)(node), { width, height } = flowStore.getState();
           const zoom = Math.max(.15, Math.min(1, .8 * width / size.width, .8 * height / size.height));
           flow.setCenter(node.position.x + size.width / 2, node.position.y + size.height / 2, { zoom });
         }));
       } else notify(t('That node is no longer on this board.'));
-      window.history.replaceState(window.history.state, '', location.pathname + location.search);
+      writePageAddress(activePageRef.current);
     };
     jump(); window.addEventListener('hashchange', jump); window.addEventListener('popstate', jump);
     return () => { window.removeEventListener('hashchange', jump); window.removeEventListener('popstate', jump); };
-  }, [loaded, flow.viewportInitialized, boardId]);
+  }, [loaded, flow.viewportInitialized, boardId, pages]);
   const scoped = useMemo(() => pageContent({ nodes, edges, groups, sections }, activePage, pages), [nodes, edges, groups, sections, activePage, pages]);
   // Board-sized derivations are memoized, so the 1 s generation timer and other small updates do no per-node work.
   const canAlign = useMemo(() => { const alignable = alignIds(scoped); return scoped.nodes.filter(node => alignable.has(node.id) && !isAnnotation(node)).length >= 2; }, [scoped]);
   // Fitting may zoom out past the 0.15 gesture limit only on pages small enough to draw every card at once.
   const fitFloor = () => pageGraph().nodes.length > 1500 ? .15 : .01;
   useEffect(() => {
-    if (!loaded || openingViewDone.current) return;
+    if (!loaded || openingViewDone.current || activePageRef.current !== activePage) return;
     if (!scoped.nodes.length && !scoped.sections.length) { openingViewDone.current = true; return; }
     if (!nodesInitialized || !flow.viewportInitialized) return;
     openingViewDone.current = true;
@@ -1085,7 +1096,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const mocap = mocapState(cloudSession?.nano?.mocap, cloudSession?.nano), mocapRef = useRef(mocap); mocapRef.current = mocap;
   const model3d = nanoState(cloudSession?.nano?.model3d, model3dTask, cloudSession?.nano), model3dRef = useRef(model3d); model3dRef.current = model3d;
   const extract = extractState(cloudSession?.nano), extractRef = useRef(extract); extractRef.current = extract;
-  const imageControl = { [poseTask]: imageControlState(cloudSession?.nano, poseTask), [controlnetTask]: imageControlState(cloudSession?.nano, controlnetTask) };
+  const imageControl = { [controlnetTask]: imageControlState(cloudSession?.nano) };
   const imageControlRef = useRef(imageControl); imageControlRef.current = imageControl;
   const gpt = nanoState(cloudSession?.nano?.gptImage, generators.gptImage, cloudSession?.nano), gptRef = useRef(gpt); gptRef.current = gpt;
   const nodeRef = useRef([]), edgeRef = useRef([]), base = useRef({ revision: 0, nodes: [], edges: [] }), nodeCommit = useRef(null);
@@ -1148,9 +1159,22 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const pageGraph = () => pageContent(currentGraph(), activePageRef.current, pagesRef.current);
   const placeOnPage = node => assignPage(node, activePageRef.current);
   const rememberPage = () => writePagePreference(localStorage, pagePreferenceKey, { page: activePageRef.current, viewports: pagePreference.current.viewports }, pagesRef.current);
-  const showPage = (pageId, restoreView = true) => {
+  const writePageAddress = (pageId, push = false) => {
+    if (!cloudSession || !loaded || boardFromPath(location.pathname) !== boardId) return;
+    const hash = pageHash(pageId);
+    if (location.hash === hash) return;
+    const url = location.pathname + location.search + hash;
+    if (push) window.history.pushState(window.history.state, '', url);
+    else window.history.replaceState(window.history.state, '', url);
+  };
+  const showPage = (pageId, { restoreView = true, push = false } = {}) => {
     const target = resolvePage(pagesRef.current, pageId), previous = activePageRef.current;
-    if (target === previous) return false;
+    writePageAddress(target, push);
+    if (target === previous) {
+      if (pageChoice !== target) setPageChoice(target);
+      if (pagePreference.current.page !== target) { pagePreference.current.page = target; rememberPage(); }
+      return false;
+    }
     if (restoreView) finishBoardEdit();
     if (openingViewDone.current) pagePreference.current.viewports[previous] = flow.getViewport();
     activePageRef.current = target; pagePreference.current.page = target; setPageChoice(target);
@@ -1206,7 +1230,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const focusNode = (nodeId, control = 'text', preserveSelection = false, preserveZoom = false) => {
     const node = nodeRef.current.find(node => node.id === nodeId);
     if (!node || !alive.current) return;
-    if (showPage(nodePage(node, pagesRef.current), false)) preserveSelection = false;
+    if (showPage(nodePage(node, pagesRef.current), { restoreView: false })) preserveSelection = false;
     const expand = node.data.collapsed || groupRef.current.some(group => group.collapsed && group.nodeIds.includes(nodeId));
     if (expand && !preserveSelection) checkpoint();
     putNodes(current => current.map(node => {
@@ -1638,7 +1662,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const addText = (position, text = '', template = null, extra = {}, via = analyticsVia('toolbar')) => {
     if (template) { templateUsed(); if (cloud) track('template_applied', { source: via === 'drop' ? 'sidebar_drag' : 'sidebar_click' }); }
     checkpoint();
-    const node = placeOnPage({ id: id(), type: 'text', z: nextLayer(nodeRef.current), position: position || flow.screenToFlowPosition({ x: innerWidth * .52, y: innerHeight * .36 }), data: { text, createdAt: new Date().toISOString(), ...startOn(extra), ...(template ? { labelOutputs: !!template.labelOutputs, template: templateSnapshot(template) } : {}), ...extra } });
+    const node = placeOnPage({ id: id(), type: 'text', z: nextLayer(nodeRef.current), position: position || flow.screenToFlowPosition({ x: innerWidth * .52, y: innerHeight * .36 }), data: { text, createdAt: new Date().toISOString(), ...startOn(extra), ...(extra.task === poseTask ? { outputMaps:['pose'], poseHands:true } : {}), ...(extra.task === controlnetTask ? { controlCombine:true, controlMap:true } : {}), ...(template ? { labelOutputs: !!template.labelOutputs, template: templateSnapshot(template) } : {}), ...extra } });
     node.position = freeSpot(creationGraph(), node.position, visiblePlacementBounds(), { width: 310, height: Math.max(150, cardBox(node).height) });
     if (cloud) track('node_created', { nodeType: node.type, via });
     effects.createNodes([node.id]);
@@ -1701,7 +1725,8 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const addImageTask = (task, sourceIds = pageGraph().nodes.filter(node => node.selected && node.type === 'image').map(node => node.id)) => {
     if (!cloud || mcpLocked.current || readOnlyRef.current || !loaded || switchingRef.current) return;
     try {
-      const sources = sourceIds.slice(0, maxExtractImages), node = addText(sources.length ? promptSpot(sources[0]) : undefined, '', null, { task });
+      const sources = sourceIds.slice(0, maxExtractImages);
+      const node = addText(sources.length ? promptSpot(sources[0]) : undefined, '', null, { task });
       if (!sources.length) return;
       const added = sources.map(source => ({ id: id(), source, target: node.id })); effects.createEdges(added.map(edge => edge.id), added.map(edge => edge.target));
       putNodes(current => nameImageConnections(current, edgeRef.current, added)); putEdges(current => [...current, ...added]); track('connections_made', { count: added.length }); markDirty();
@@ -1874,8 +1899,46 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (!cloud || readOnlyRef.current || mcpLocked.current || !loaded || switchingRef.current) return;
     const node = nodeRef.current.find(node => node.id === nodeId && node.type === 'image');
     // A mask is painted on the image at its current size; resizing it would leave the mask behind.
+    if (node?.data.poseMap) { openSkeleton(nodeId); return; }
     if (node && mode === 'resize' && node.data.mask) { notify(t('Remove the mask before resizing this image.')); return; }
     if (node) setImageEdit({ node: { id: node.id, data: structuredClone(node.data) }, mode, returnFocus: document.activeElement });
+  };
+  const openSkeleton = async nodeId => {
+    const node = nodeRef.current.find(n => n.id === nodeId);
+    if (!cloud || !node?.data.poseMap || readOnlyRef.current || mcpLocked.current) { setViewId(nodeId); return; }
+    const data = structuredClone(node.data), returnFocus = document.activeElement;
+    if (!data.pixels) {
+      try {
+        const { loadEditImage } = await import('./image-edit-canvas.mjs');
+        const image = await loadEditImage(assetUrl(data.asset));
+        if (!alive.current || switchingRef.current || readOnlyRef.current || mcpLocked.current ||
+          !nodeRef.current.some(n => n.id === nodeId && n.data.asset === data.asset && nodePage(n,pagesRef.current) === activePageRef.current)) return;
+        data.pixels = { width:image.naturalWidth, height:image.naturalHeight };
+      } catch (error) { notify(t(error.message)); return; }
+    }
+    const source = nodeRef.current.find(n => n.id === data.poseMap.sourceId && n.data.asset === data.poseMap.sourceAsset && !preparedMapKind(n.data));
+    setImageEdit({ mode:'pose', node:{id:node.id,data}, photo:source?.data.asset, returnFocus });
+  };
+  const applyPose = async ({ parts, png, connect }) => {
+    const original = imageEdit.node;
+    const check = () => {
+      if (!alive.current || readOnlyRef.current || mcpLocked.current || switchingRef.current) throw new Error(t('You can only view this board. Ask its owner for edit access.'));
+      syncCloud();
+      const node = nodeRef.current.find(n => n.id === original.id);
+      if (!node?.data.poseMap || node.data.asset !== original.data.asset || nodePage(node,pagesRef.current) !== activePageRef.current
+        || JSON.stringify(node.data.poseMap) !== JSON.stringify(original.data.poseMap)) throw new Error(t('This image changed while you were editing. Reopen the editor and try again.'));
+      return node;
+    };
+    check();
+    const asset = await uploadEdit(png), node = check();
+    checkpoint();
+    putNodes(current => current.map(n => n.id === node.id ? { ...n, data:{ ...n.data,asset,pixels:original.data.pixels,poseMap:{...n.data.poseMap,parts} } } : n));
+    markDirty();
+    if (connect) {
+      const targets = new Set(edgeRef.current.filter(e => e.source === node.id).map(e => e.target));
+      const control = nodeRef.current.find(n => targets.has(n.id) && n.data.task === controlnetTask);
+      if (control) focusNode(control.id,'text'); else addImageTask(controlnetTask,[node.id]);
+    }
   };
   const restoreImageSize = nodeId => {
     if (!cloud || readOnlyRef.current || mcpLocked.current || !loaded || switchingRef.current) return;
@@ -1955,6 +2018,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     const signature = data => JSON.stringify([data.asset, data.pixels, data.uncropped, data.mask, data.unresized]);
     if (!node || signature(node.data) !== signature(imageEdit.node.data)) throw new Error(t('This image changed while you were editing. Reopen the editor and try again.'));
     const fields = { ...node.data };
+    if (data.mask) delete fields.mapKind;
     for (const key of ['asset', 'pixels', 'aspect', 'uncropped', 'mask', 'unresized']) { if (data[key] === undefined) delete fields[key]; else fields[key] = data[key]; }
     const graph = { nodes: nodeRef.current, edges: edgeRef.current }, create = makePrompt && !hasGenerationPrompt(graph, node.id);
     const prompt = create ? assignPage({ id: id(), type: 'text', z: nextLayer(graph.nodes), position: promptSpot(node.id), data: { text: '', createdAt: new Date().toISOString(), ...startOn({}), ...inheritedGeneration(node, runRef.current) } }, nodePage(node, pagesRef.current)) : null;
@@ -2373,6 +2437,16 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (mcpLocked.current || readOnlyRef.current || !isImageControl(node) || Object.entries(change).every(([key, value]) => node.data[key] === value)) return;
     checkpoint(); putNodes(current => current.map(item => item.id === nodeId ? { ...item, data: { ...item.data, ...change } } : item)); markDirty();
   };
+  const setControlInput = (nodeId, sourceId, field, value) => {
+    const node = nodeRef.current.find(n => n.id === nodeId);
+    if (node?.data.task !== controlnetTask) return;
+    if (field === 'controlWeights' && (!Number.isFinite(value) || value < 0 || value > 1)) return;
+    if (field === 'controlRoles' && value !== '' && !controlRoles.includes(value)) return;
+    const sources = connectedSources(edgeRef.current, nodeId);
+    if (!sources.includes(sourceId) || sources.length > maxExtractImages) return;
+    const others = Object.fromEntries(Object.entries(node.data[field] || {}).filter(([id]) => id !== sourceId && sources.includes(id)));
+    setImageControl(nodeId, { [field]: value === '' ? others : { ...others, [sourceId]:value } });
+  };
   const setVideo = (nodeId, change) => {
     const node = nodeRef.current.find(item => item.id === nodeId);
     if (!cloud || mcpLocked.current || readOnlyRef.current || !isVideo(node) || Object.entries(change).every(([key, value]) => node.data[key] === value)) return;
@@ -2548,7 +2622,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     return group?.slideshow && group.collapsed ? slideshowState(group, new Map(nodeRef.current.map(node => [node.id, node]))).node?.id : nodeId;
   };
   const autoAlign = () => {
-    const scoped = pageGraph(), ids = alignIds(scoped), next = alignSelection(scoped.nodes, scoped.edges, scoped.groups, ids);
+    const scoped = pageGraph(), ids = alignIds(scoped), next = alignSelection(scoped.nodes, scoped.edges, scoped.groups, ids, measureView(viewCache.current));
     if (next === scoped.nodes) return;
     const aligned = new Map(next.map(node => [node.id, node]));
     checkpoint(); putNodes(current => current.map(node => aligned.get(node.id) || node)); markDirty();
@@ -2559,7 +2633,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (pagesRef.current.length >= maxPages) { notify(t('A board can have at most {count} pages.', { count: maxPages })); return null; }
     checkpoint();
     const page = { id: id(), name: nextPageName(pagesRef.current) };
-    putPages(current => [...current, page]); markDirty(); showPage(page.id);
+    putPages(current => [...current, page]); markDirty(); showPage(page.id, { push: true });
     return page;
   };
   const renamePage = (pageId, value) => {
@@ -2595,7 +2669,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   };
   const showRun = run => {
     const page = [run.nodeId, ...(run.outputIds || [])].map(id => nodeRef.current.find(node => node.id === id)).find(Boolean);
-    const switched = showPage(page ? nodePage(page, pagesRef.current) : resolvePage(pagesRef.current, run.page), false);
+    const switched = showPage(page ? nodePage(page, pagesRef.current) : resolvePage(pagesRef.current, run.page), { restoreView: false });
     afterPageShown(switched, () => {
       const targets = generationFocusNodes(run, flow.getNodes(), groupRef.current);
       if (targets.length) flow.fitView({ nodes: targets, duration: 350, padding: .25, minZoom: fitFloor(), maxZoom: 1 });
@@ -2990,12 +3064,77 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
       if (alive.current) splitState(nodeId, { error: splitError(error) });
     } finally { splittingRef.current.delete(nodeId); }
   };
+  const runPreprocessor = async node => {
+    const key = generationKey(node.id,poseTask);
+    if (generationStarting.current.has(key) || switchingRef.current) return;
+    const inputs = () => connectedSources(edgeRef.current,node.id).map(id => nodeRef.current.find(n => n.id === id)).filter(n => n?.type === 'image');
+    const sources = inputs(), types = selectedMaps(node.data), page = nodePage(node,pagesRef.current);
+    if (!sources.length || sources.length > maxExtractImages || !types.length) return;
+    if (nodeRef.current.length + types.length*sources.length > maxNodes) { notify(t('Canvas is too large.')); return; }
+    const initial = sources.map(n => n.data.asset), hands = !!node.data.poseHands, detector = poseDetectorOf(node.data);
+    const guard = () => {
+      if (!alive.current || readOnlyRef.current || mcpLocked.current || switchingRef.current) throw new Error(t('You can only view this board. Ask its owner for edit access.'));
+      syncCloud();
+      const latest = nodeRef.current.find(n => n.id === node.id);
+      if (!latest || page !== nodePage(latest,pagesRef.current) || String(selectedMaps(latest.data)) !== String(types) || !!latest.data.poseHands !== hands
+        || (types.includes('pose') && poseDetectorOf(latest.data) !== detector)
+        || JSON.stringify(inputs().map(n => [n.id,n.data.asset])) !== JSON.stringify(sources.map((n,i) => [n.id,initial[i]]))) throw new Error(t('Preprocessor inputs changed. Run it again.'));
+    };
+    generationStarting.current.add(key); setStarting(current => new Set([...(current || []),key]));
+    const abort = new AbortController(), results = [], issues = [];
+    let worker, poseWorker;
+    try {
+      const { processImage, depthWorker, dwposeWorker } = await import('./preprocess-image.mjs');
+      for (const source of sources) {
+        guard();
+        for await (const result of processImage(source,types,hands,assetUrl,() => worker ??= depthWorker(),abort.signal, detector === 'dwpose' ? () => poseWorker ??= dwposeWorker() : undefined)) {
+          guard();
+          if (result.error) { issues.push(imageName(source)+' · '+t(mapLabels[result.type])+': '+result.error); continue; }
+          const asset = await uploadEdit(result.png);
+          results.push({source,type:result.type,parts:result.parts,pixels:result.pixels,asset});
+        }
+      }
+      guard();
+      if (results.length) {
+        const area = creationGraph(page), added = [], edges = [], base = nodeRef.current.find(n => n.id === node.id);
+        const box = cardBox(base), left = box.x+box.width+90;
+        let column = 0, top = box.y, bottom = top, previousSource;
+        for (const {source,type,parts,pixels,asset} of results) {
+          const caption = uniqueImageName([...nodeRef.current,...added],t(mapLabels[type])+' · '+imageName(source));
+          const data = {asset,pixels,aspect:pixelAspect(pixels),caption,createdAt:new Date().toISOString(),
+            ...(cloudSession?.user ? {author:boardAuthor(cloudSession.user)} : {}),
+            ...(type === 'pose' ? {poseMap:{parts,sourceId:source.id,sourceAsset:source.data.asset}} : {mapKind:type})};
+          if (column === 2 || (previousSource && previousSource !== source.id)) { column=0; top=bottom+50; }
+          const wanted = {x:left+column*360,y:top};
+          const output = assignPage({id:id(),type:'image',data,position:wanted,z:nextLayer(nodeRef.current)},page);
+          const size = nodeSize(output), captionSize = captionHeight(output);
+          const spot = freeSpot({...area,nodes:[...area.nodes,...added]},wanted,undefined,{width:size.width,height:size.height+captionSize});
+          output.position = {x:spot.x,y:spot.y+captionSize};
+          bottom=Math.max(bottom,output.position.y+size.height); column++; previousSource=source.id;
+          added.push(output); edges.push({id:id(),source:node.id,target:output.id});
+        }
+        checkpoint(); putNodes(current => [...current,...added]); putEdges(current => [...current,...edges]); markDirty();
+        effects.createNodes(added.map(n => n.id)); effects.createEdges(edges.map(e => e.id),added.map(n => n.id));
+        if (activePageRef.current === page) requestAnimationFrame(() => revealCreated(added[0],base));
+      }
+      if (issues.length) notify(issues.join(' · '));
+    } catch (error) { if (alive.current) notify(t(error.message)); }
+    finally {
+      abort.abort(); worker?.close(); poseWorker?.close(); generationStarting.current.delete(key);
+      if (alive.current) setStarting(current => { const next = new Set(current); next.delete(key); return next.size ? next : null; });
+    }
+  };
   const run = async (nodeId, resumeIntent = null, event, generator) => {
     if (!alive.current || pairing || mcpLocked.current || readOnlyRef.current) return;
     const original = nodeRef.current.find(node => node.id === nodeId), video = original?.data.task === 'video';
+    if (original?.data.task === 'pose') {
+      if (cloud) await runPreprocessor(original);
+      else notify(t('Open the Preprocessor on a team board to create maps in your browser.'));
+      return;
+    }
     if (original?.data.task === 'split') { runSplit(nodeId, event); return; }
     generator = cloud ? generator === undefined ? resumeIntent?.generator ?? generatorOf(original) : generator || codexGenerator : codexGenerator;
-    if (cloud && [upscaleTask, model3dTask, retopoTask, mocapTask, 'video', 'extract', 'pose', 'controlnet'].includes(original?.data.task)) generator = generators.nanoBanana;
+    if (cloud && [upscaleTask, model3dTask, retopoTask, mocapTask, 'video', 'extract', 'controlnet'].includes(original?.data.task)) generator = generators.nanoBanana;
     const key = generationKey(nodeId, generator);
     if (generationStarting.current.has(key) || resizingReferences.current) return;
     if (cloud && generatorKind(original?.data) && generatorOf(original) !== generator) setGenerator(nodeId, generator === codexGenerator ? null : generator, false);
@@ -3003,9 +3142,9 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     let requested;
     try { requested = { ...generationIntent(graph, boardId, nodeId), generator }; }
     catch (error) { notify(error.message); return; }
-    if (graph.runs?.some(run => run.nodeId === nodeId && busy(run) && (!cloud || [upscaleTask, model3dTask, retopoTask, mocapTask, 'video', 'extract', 'pose', 'controlnet'].includes(runNode?.data.task) || (run.provider || codexGenerator) === generator))) return;
+    if (graph.runs?.some(run => run.nodeId === nodeId && busy(run) && (!cloud || [upscaleTask, model3dTask, retopoTask, mocapTask, 'video', 'extract', 'controlnet'].includes(runNode?.data.task) || (run.provider || codexGenerator) === generator))) return;
     const nanoRun = cloud && usesSiteGenerator(runNode?.data);
-    const site = video ? videoRef.current : runNode?.data.task === mocapTask ? mocapRef.current : [model3dTask, retopoTask].includes(runNode?.data.task) ? model3dRef.current : runNode?.data.task === 'extract' ? extractRef.current : ['pose', 'controlnet'].includes(runNode?.data.task) ? imageControlRef.current[runNode.data.task] : generator === generators.gptImage ? gptRef.current : nanoRef.current;
+    const site = video ? videoRef.current : runNode?.data.task === mocapTask ? mocapRef.current : [model3dTask, retopoTask].includes(runNode?.data.task) ? model3dRef.current : runNode?.data.task === 'extract' ? extractRef.current : runNode?.data.task === 'controlnet' ? imageControlRef.current.controlnet : generator === generators.gptImage ? gptRef.current : nanoRef.current;
     // A Generate that does not start is logged once, as what it would have run and why: site access or limits (the note
     // says which), or the Codex step pairing opens next.
     if (nanoRun && !(isDescribe(runNode) ? site.selectable : site.ready)) {
@@ -3140,10 +3279,22 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     return { items: readingOrder([...items.values()]).map(nodeId => items.get(nodeId)), plans: new Map() };
   };
   const batchFor = (sourceId, batch = connectBatch.current) => batch?.items.some(item => item.id === sourceId) ? batch.items.map(item => item.id) : [sourceId];
-  const leftOut = plan => inform(plan.kind === 'video' ? plural(plan.full, '{count} video left out: this node takes at most {max}.', '{count} videos left out: this node takes at most {max}.', { max: plan.max })
+  const leftOut = plan => plan.kind === 'video' ? plural(plan.full, '{count} video left out: this node takes at most {max}.', '{count} videos left out: this node takes at most {max}.', { max: plan.max })
     : plan.kind === 'model' ? plural(plan.full, '{count} model left out: this node takes at most {max}.', '{count} models left out: this node takes at most {max}.', { max: plan.max })
     : plan.kind === 'input' ? plural(plan.full, '{count} input left out: this node takes at most {max}.', '{count} inputs left out: this node takes at most {max}.', { max: plan.max })
-    : plural(plan.full, '{count} image left out: this node takes at most {max}.', '{count} images left out: this node takes at most {max}.', { max: plan.max }), 'connections_left_out');
+    : plural(plan.full, '{count} image left out: this node takes at most {max}.', '{count} images left out: this node takes at most {max}.', { max: plan.max });
+  const reportConnections = plan => {
+    const messages = [];
+    if (plan.refused) {
+      const total = plan.sources.length + plan.refused + plan.full + plan.loop + plan.connected;
+      if (total > 1) messages.push(t('Connected {count} of {total} inputs.', { count: plan.sources.length, total }));
+      messages.push(t(plan.problem));
+    }
+    if (plan.loop) messages.push(t('That connection would create a loop. Branch into a new prompt instead.'));
+    if (plan.full) messages.push(leftOut(plan));
+    if (!messages.length && !plan.sources.length && plan.connected) messages.push(t('That connection already exists.'));
+    if (messages.length) inform(messages.join(' '), 'connections_left_out');
+  };
   // The cards the extra lines of a batch drag start from: over a port, the inputs it will take; over empty canvas, all.
   const connectionLines = (fromFlowId, toNodeId) => {
     const batch = connectBatch.current;
@@ -3159,17 +3310,11 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (mcpLocked.current) return;
     const source = slideSource(connection.source);
     if (source !== connection.source) connection = { ...connection, source, sourceHandle: null };
-    const target = nodeRef.current.find(node => node.id === connection.target), from = nodeRef.current.find(node => node.id === source);
-    if (!['text', 'image'].includes(from?.type) && !(from?.type === 'video' && (isVideo(target) || isMocap(target))) && !(from?.type === 'model' && isRetopo(target))) return;
-    if (isRetopo(target) && from?.type !== 'model') { notify(t('Connect 3D models to a Retopology node.')); return; }
-    if (isMocap(target) && from?.type !== 'video') { notify(t('Connect a video to a Mocap node.')); return; }
-    if (target?.type !== 'text') { notify(t('Connect inputs to a text prompt. Run creates image connections automatically.')); return; }
+    const target = nodeRef.current.find(node => node.id === connection.target);
+    if (!source || !target) return;
     const plan = connectionPlan({ nodes: nodeRef.current, edges: edgeRef.current }, batchFor(source), target);
-    if (!plan.sources.length) {
-      if (plan.loop) notify(t('That connection would create a loop. Branch into a new prompt instead.'));
-      else if (plan.full) leftOut(plan);
-      return;
-    }
+    reportConnections(plan);
+    if (!plan.sources.length) return;
     // One checkpoint, so one Undo removes the whole batch.
     checkpoint();
     const added = plan.sources.map(sourceId => ({ id: id(), source: sourceId, target: target.id }));
@@ -3177,25 +3322,36 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     effects.createEdges(added.map(edge => edge.id), added.map(edge => edge.target));
     putNodes(current => nameImageConnections(current, edgeRef.current, added));
     putEdges(current => [...current, ...added]); markDirty();
-    if (plan.full) leftOut(plan);
   };
   const connectEnd = (event, state) => {
     connecting.current = false;
     const batch = connectBatch.current; connectBatch.current = null;
     if (mcpLocked.current) return;
     const pointer = 'changedTouches' in event ? event.changedTouches[0] : event;
-    const onPane = pointer && document.elementFromPoint(pointer.clientX, pointer.clientY)?.classList.contains('react-flow__pane');
+    const element = pointer && document.elementFromPoint(pointer.clientX, pointer.clientY);
+    const onPane = element?.classList.contains('react-flow__pane');
     const from = state.fromNode && slideSource(state.fromNode.id), fromNode = from === state.fromNode?.id ? state.fromNode : nodeRef.current.find(node => node.id === from);
+    // Dropping on a card without an input handle never reaches React Flow's onConnect.
+    const dropId = state.toNode?.id || element?.closest('.react-flow__node')?.dataset.id;
+    if (!state.isValid && fromNode && dropId && dropId !== fromNode.id) {
+      const toNode = nodeRef.current.find(node => node.id === dropId);
+      if (toNode) {
+        const problem = state.fromHandle.type === 'source' ? connectionProblem(fromNode, toNode) : connectionProblem(toNode, fromNode);
+        if (problem) inform(t(problem), 'connections_left_out');
+      }
+    }
     if (!edgeDropCreatesPrompt({ ...state, fromNode }, onPane)) return;
     const position = flow.screenToFlowPosition({ x: pointer.clientX, y: pointer.clientY });
     // A video dragged into empty space starts a Video node that takes it as a reference; other outputs start a prompt.
     // Selected inputs dragged together all go into it, within its limits.
+    const problem = fromNode.type === 'text' && connectionProblem(fromNode, { type: 'text', data: {} });
+    if (problem) { inform(t(problem), 'connections_left_out'); return; }
     const node = addText({ x: position.x, y: position.y - 40 }, '', null, fromNode.type === 'video' ? { task: videoTask, videoModel: 'minimax' } : fromNode.type === 'model' ? { task: retopoTask, ...rememberedRetopo() } : inheritedGeneration(fromNode, runRef.current), 'drag-from-output');
     const plan = connectionPlan({ nodes: [...nodeRef.current.filter(item => item.id !== node.id), node], edges: edgeRef.current }, batchFor(fromNode.id, batch), node);
     const added = plan.sources.map(sourceId => ({ id: id(), source: sourceId, target: node.id })); effects.createEdges(added.map(edge => edge.id), added.map(edge => edge.target));
     putNodes(current => nameImageConnections(current, edgeRef.current, added));
     putEdges(current => [...current, ...added]); if (cloud) track('connections_made', { count: added.length }); setFocusId(node.id); markDirty();
-    if (plan.full) leftOut(plan);
+    reportConnections(plan);
     if (fromNode.type === 'image') guide.report({ type: 'variation' });
   };
   const saveFile = (blob, fileName) => {
@@ -3412,6 +3568,9 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   // An Alt-drag copy looks picked up, as the card under the pointer does in a plain drag (duplicate-drag.css).
   const flowNodes = useMemo(() => dragCopy ? view.nodes.map(node => node.id === dragCopy ? { ...node, className: node.className ? `${node.className} dragging drag-copy` : 'dragging drag-copy' } : node) : view.nodes, [view.nodes, dragCopy]);
   const fitNodes = useMemo(() => view.nodes.filter(node => node.selected && !node.hidden), [view.nodes]);
+  const compareImages = useMemo(() => fitNodes.filter(node => node.type === 'image' && node.data.asset), [fitNodes]);
+  const canCompare = compareImages.length >= 2;
+  useEffect(() => { if (!canCompare) setComparing(false); }, [canCompare]);
   useEffect(() => { if (loaded && modelView && !nodes.some(node => node.id === modelView.id && node.type === 'model')) setModelView(null); }, [loaded, nodes, modelView]);
   const viewNode = viewId ? nodes.find(node => node.id === viewId && node.type === 'image') : undefined;
   const viewRun = runs.find(run => run.id === viewNode?.data.runId);
@@ -3491,11 +3650,11 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     const known = Number.isFinite(live?.x) && Number.isFinite(live?.y), spot = known ? live : called?.spot, page = known ? peer.page : called?.page;
     if (!Number.isFinite(spot?.x) || !Number.isFinite(spot?.y)) { inform(t('{name} isn’t looking at the board right now.', { name: peer?.user.name || called.name }), 'peer_not_looking'); return null; }
     const previous = { page: activePageRef.current, viewport: flow.getViewport() };
-    showPage(page, false);
+    showPage(page, { restoreView: false });
     flow.setCenter(spot.x, spot.y, { zoom: flow.getZoom(), duration: 900 });
     return { previous, spot: { x: spot.x, y: spot.y }, page: resolvePage(pagesRef.current, page) };
   };
-  const returnTo = ({ page, viewport }) => { showPage(page, false); flow.setViewport(viewport, { duration: 700 }); };
+  const returnTo = ({ page, viewport }) => { showPage(page, { restoreView: false }); flow.setViewport(viewport, { duration: 700 }); };
   const chatNode = nodeId => {
     if (!nodeRef.current.some(item => item.id === nodeId)) return;
     focusNode(nodeId, 'chat');
@@ -3519,14 +3678,14 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   // re-renders no card by itself; changing values reach cards through the canvas store below.
   const latest = useRef(null);
   const rename = value => { if (value === null || !readOnlyRef.current) setRenaming(value); };
-  latest.current = { cropImage: nodeId => editImage(nodeId, 'crop'), maskImage: nodeId => editImage(nodeId, 'mask'), resizeImage: nodeId => editImage(nodeId, 'resize'), splitImage, restoreImageSize, removeMask, renameGroup: rename, renameSection: rename, editGroup, editSection, unwrapSection, wrapInSection, sectionResizeStart, sectionResizeEnd, editAnnotation, discardText, removeNode: nodeId => removeNodes([nodeId]), resetImageWidth: nodeId => { if (mcpLocked.current || readOnlyRef.current || nodeRef.current.find(node => node.id === nodeId)?.data.width === undefined) return; checkpoint(); putNodes(current => current.map(node => { if (node.id !== nodeId) return node; const { width, ...data } = node.data; return { ...node, data }; })); markDirty(); }, fixReadiness, promptFrom, describeImage: imageId => addDescribe([imageId]), upscaleImage: imageId => addUpscale([imageId]), model3dImage: imageId => addModel3d([imageId]), videoImage: imageId => addVideo([imageId]), setVideo, setVideoSpeed, setVideoRole, disconnectVideo, learnVideoMetadata, setModeler, setModel3d, setMeshView, disconnectModel3d: disconnectVideo, splitGridImage: imageId => addSplit([imageId]), extractImage: imageId => addImageTask(extractTask, [imageId]), poseImage: imageId => addImageTask(poseTask, [imageId]), controlnetImage: imageId => addImageTask(controlnetTask, [imageId]), setExtract, setImageControl, setSplit, disconnectSplit: disconnectVideo, setRetopo, retopoModel: modelId => addRetopo([modelId]), setMocap, mocapVideo: videoId => addMocap([videoId]), saveModelView, turnModel, focusModelSource: id => { const source = nodeRef.current.find(node => node.id === id && ['image', 'video'].includes(node.type)); if (source) { setModelView(null); focusNode(id, source.type); } }, openModel: (id, orbit) => setModelView({ id, orbit }), setUpscale, openRunDetails, checkpoint, cancelCaption, copyImage, copyNodeId,
+  latest.current = { cropImage: nodeId => editImage(nodeId, 'crop'), maskImage: nodeId => editImage(nodeId, 'mask'), resizeImage: nodeId => editImage(nodeId, 'resize'), splitImage, restoreImageSize, removeMask, renameGroup: rename, renameSection: rename, editGroup, editSection, unwrapSection, wrapInSection, sectionResizeStart, sectionResizeEnd, editAnnotation, discardText, removeNode: nodeId => removeNodes([nodeId]), resetImageWidth: nodeId => { if (mcpLocked.current || readOnlyRef.current || nodeRef.current.find(node => node.id === nodeId)?.data.width === undefined) return; checkpoint(); putNodes(current => current.map(node => { if (node.id !== nodeId) return node; const { width, ...data } = node.data; return { ...node, data }; })); markDirty(); }, fixReadiness, promptFrom, describeImage: imageId => addDescribe([imageId]), upscaleImage: imageId => addUpscale([imageId]), model3dImage: imageId => addModel3d([imageId]), videoImage: imageId => addVideo([imageId]), setVideo, setVideoSpeed, setVideoRole, disconnectVideo, learnVideoMetadata, setModeler, setModel3d, setMeshView, disconnectModel3d: disconnectVideo, splitGridImage: imageId => addSplit([imageId]), extractImage: imageId => addImageTask(extractTask, [imageId]), poseImage: imageId => addImageTask(poseTask, [imageId]), controlnetImage: imageId => addImageTask(controlnetTask, [imageId]), setExtract, setImageControl, setControlWeight:(id, source, weight) => setControlInput(id, source, 'controlWeights', weight), setControlRole:(id, source, role) => setControlInput(id, source, 'controlRoles', role), openSkeleton, setSplit, disconnectSplit: disconnectVideo, setRetopo, retopoModel: modelId => addRetopo([modelId]), setMocap, mocapVideo: videoId => addMocap([videoId]), saveModelView, turnModel, focusModelSource: id => { const source = nodeRef.current.find(node => node.id === id && ['image', 'video'].includes(node.type)); if (source) { setModelView(null); focusNode(id, source.type); } }, openModel: (id, orbit) => setModelView({ id, orbit }), setUpscale, openRunDetails, checkpoint, cancelCaption, copyImage, copyNodeId,
     // The card's Download saves the image as shown, at full size: a resized copy's original, never the smaller copy.
     downloadNodeImage: nodeId => { const node = nodeRef.current.find(item => item.id === nodeId && item.type === 'image'); if (node?.data.asset) downloadImage(downloadAsset(node), imageName(node)); },
     downloadImages, downloadCount: id => imagesToDownload(id).length, arrange, duplicateNode, saveTemplateFromNode, switchTemplate, setGenerator, requestAccess, setGenerationSettings, clearFocus: () => setFocusId(null), followPeer, returnTo, setVariants, setPromptHeight, setArrowEnd, learnAspect: (asset, aspect) => setLearnedAspects(current => Math.abs((current.get(asset) || 0) - aspect) < .005 ? current : new Map(current).set(asset, aspect)), toggleNodeCollapsed, toggleGroup, ungroup, toggleSlideshow, showSlide,
-    chatNode, focusNode, copyNodeLink,
+    chatNode, focusNode, copyNodeLink, showPage,
     editText: (nodeId, text) => { if (mcpLocked.current) return; putNodesSoon(current => current.map(node => node.id === nodeId ? { ...node, data: { ...node.data, text } } : node)); markDirty(); },
     editCaption: (nodeId, caption) => { if (mcpLocked.current) return; putNodesSoon(current => current.map(node => node.id === nodeId ? { ...node, data: { ...node.data, caption } } : node)); markDirty(); },
-    run, cancel, showRun, view: setViewId, viewTemplate: setTemplateDetails, fire: (...args) => effects.fire(...args), outputReady: nodeId => effects.outputReady(nodeId), outputFailed: nodeId => effects.outputFailed(nodeId),
+    run, cancel, showRun, view: openSkeleton, viewTemplate: setTemplateDetails, fire: (...args) => effects.fire(...args), outputReady: nodeId => effects.outputReady(nodeId), outputFailed: nodeId => effects.outputFailed(nodeId),
     nodesChanged, edgesChanged, connect, connectStart, connectEnd, connectionLines, nodeDragStart, nodeDrag, nodeDragStopped, moveStart, moveEnd, paneClick: () => setViewId(null),
     marqueeDown, shiftTextClick, nodeClick, marqueeEnd: () => { marquee.current = null; } };
   const historyPeople = useMemo(() => peopleInHistory(runs), [runs]), { person: historyPerson, runs: historyRuns } = runsBy(runs, historyPeople, historyBy);
@@ -3559,8 +3718,8 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const extractInputs = useMemo(() => {
     const byId = new Map(nodes.map(node => [node.id, node]));
     return new Map(nodes.filter(node => node.type === 'text' && (node.data?.task === extractTask || isImageControl(node))).map(node => [node.id, connectedSources(edges, node.id).map(source => byId.get(source)).filter(source => source?.type === 'image')
-      .map((source, index) => { const { mask, ...image } = imageReference(source); return { ...image, pixels: source.data.pixels, runId: source.data.runId, number: index + 1 }; })]));
-  }, [nodes, edges]);
+      .map((source, index) => { const { mask, ...image } = imageReference(source); return { ...image, pixels: source.data.pixels, mapKind: preparedMapKind(source.data), fromPose: lookups.runById.get(source.data.runId)?.task === poseTask, number: index + 1 }; })]));
+  }, [nodes, edges, lookups.runById]);
   const canvasState = { videoInputs, model3dInputs, retopoInputs, mocapInputs, mocapReady: mocap.ready, mocapNote: mocap.note, videoIds, splitInputs, extractInputs, imageControl, splitting, videoReady: video.ready, videoNote: video.note, imageIds, modelViewIds, latestRun: lookups.latestRun, modelRuns: lookups.modelRuns, activeNodes: lookups.activeNodes, nanoKnown: !!cloudSession?.nano, codexReady: codexReadiness.key === 'ready', runById: lookups.runById, now, starting, focusId, focusControl, highlight, renaming, readinessKey: readiness.key, readinessAction: readiness.action,
     nanoSelectable: nano.selectable, nanoReady: nano.ready, nanoNote: nano.note, nanoShort: nano.short, nanoRequestable: nano.requestable, nanoBudget: nano.budget, falReady: nano.fal, model3dReady: model3d.ready, model3dNote: model3d.note, extractReady: extract.ready, extractNote: extract.note, model3dTripo: cloudSession?.nano?.model3d?.tripo === true, gptSelectable: gpt.selectable, gptReady: gpt.ready, gptNote: gpt.note, gptShort: gpt.short, gptBudget: gpt.budget, userName: cloudSession?.user?.name, inputs: inputs.counts, templates, readOnly, effectNodes: effects.nodes, pending: effects.pending, pendingIds: [...effects.pending.keys()].join(' '), crowded, waitingVideos: waiting.enabled, reducedMotion: waiting.reducedMotion };
   const [canvasStore] = useState(() => createCanvasStore({ detail: 'full', ...canvasState }));
@@ -3631,15 +3790,15 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     {cloudSession?.panels}
     <aside className="sidebar" data-analytics-area="sidebar" inert={!!transfer || switching ? true : undefined}>
 
-      <BoardPages pages={pages} active={activePage} peers={cloudSession?.peers || []} readOnly={readOnly} disabled={!loaded || switching || !!transfer || mcpBusy} onSelect={pageId => showPage(pageId)} onAdd={addPage} onRename={renamePage} onDelete={requestPageDelete}/>
+      <BoardPages pages={pages} active={activePage} peers={cloudSession?.peers || []} readOnly={readOnly} disabled={!loaded || switching || !!transfer || mcpBusy} onSelect={pageId => showPage(pageId, { push: true })} onAdd={addPage} onRename={renamePage} onDelete={requestPageDelete}/>
       <div className="sidebar-tabs"><button data-tooltip={t('Show creation tools')} className={tab === 'canvas' ? 'active' : ''} onClick={() => setTab('canvas')}>{t('Create')}</button><button data-tooltip={t('View generation history')} className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')}>{t('History')} <small>{runs.length}</small></button></div>
-      {tab === 'canvas' ? <>{!readOnly && <div className="tool-list"><button disabled={!loaded || switching || !!transfer} data-tooltip={withShortcut(t('Add text prompt'), 'prompt.add', shortcuts, mac)} aria-label={t('Add text prompt')} className="add-prompt-tool" {...toolDrag({ kind: 'text' })} onClick={() => addText()}><span className="tool-icon text"><Icon name="text"/></span><span className="tool-name">{t('+ Add text prompt')}</span><span className="tool-short">{t('+ Text prompt')}</span>{shortcutHint('prompt.add', shortcuts, mac) && <kbd>{shortcutHint('prompt.add', shortcuts, mac)}</kbd>}</button><button disabled={!loaded || switching || !!transfer} data-tooltip={cloud ? t('Upload reference images or MP4 videos') : t('Upload reference images')} aria-label={t('Add reference image')} {...toolDrag({ kind: 'image' })} onClick={() => { imageDrop.current = null; fileInput.current.click(); }}><span className="tool-icon image"><Icon name="upload"/></span><span className="tool-name">{cloud ? t('Images or videos') : t('Images')}</span><span className="tool-short">{t('Media')}</span></button>{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Add 3D model files from your computer')} aria-label={t('Upload 3D model')} {...toolDrag({ kind: 'upload-model' })} onClick={() => { imageDrop.current = null; modelInput.current.click(); }}><span className="tool-icon describe mesh"><Icon name="upload"/></span><span className="tool-name">{t('3D models')}</span><span className="tool-short">{t('3D models')}</span></button>}<i className="tool-group-break" aria-hidden="true"/><button disabled={!loaded || switching || !!transfer} data-tooltip={t('Describe connected or selected images as text')} aria-label={t('Add describe image node')} {...toolDrag({ kind: 'describe' })} onClick={() => addDescribe()}><span className="tool-icon describe"><Icon name="describe"/></span><span className="tool-name">{t('Describe image')}</span><span className="tool-short">{t('Describe')}</span></button>{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Make larger copies of connected or selected images')} aria-label={t('Add upscale image node')} {...toolDrag({ kind: 'upscale' })} onClick={() => addUpscale()}><span className="tool-icon describe upscale"><Icon name="upscale"/></span><span className="tool-name">{t('Upscale image')}</span><span className="tool-short">{t('Upscale')}</span></button>}<button disabled={!loaded || switching || !!transfer} data-tooltip={t('Cut connected or selected images into a grid of panels')} aria-label={t('Add split grid node')} {...toolDrag({ kind: 'split' })} onClick={() => addSplit()}><span className="tool-icon describe upscale"><Icon name="split"/></span><span className="tool-name">{t('Split grid')}</span><span className="tool-short">{t('Split')}</span></button>{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Cut what you name out of connected or selected images, each into its own image')} aria-label={t('Add extract node')} {...toolDrag({ kind: 'extract' })} onClick={() => addImageTask(extractTask)}><span className="tool-icon describe upscale"><Icon name="extract"/></span><span className="tool-name">{t('Extract')}</span><span className="tool-short">{t('Extract')}</span></button>}{cloud && [[poseTask, 'Pose', 'Add Pose node'], [controlnetTask, 'ControlNet', 'Add ControlNet node']].map(([task, title, label]) => <button key={task} disabled={!loaded || switching || !!transfer} data-tooltip={t(label)} aria-label={t(label)} {...toolDrag({ kind: task })} onClick={() => addImageTask(task)}><span className="tool-icon describe upscale"><Icon name={task}/></span><span className="tool-name">{t(title)}</span><span className="tool-short">{t(title)}</span></button>)}{cloud && <i className="tool-group-break" aria-hidden="true"/>}{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Turn connected or selected images into 3D models')} aria-label={t('Add 3D model node')} {...toolDrag({ kind: 'model3d' })} onClick={() => addModel3d()}><span className="tool-icon describe mesh"><Icon name="cube"/></span><span className="tool-name">{t('3D model')}</span><span className="tool-short">{t('3D')}</span></button>}{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Turn connected or selected dense 3D models into clean low-poly ones')} aria-label={t('Add Retopology node')} {...toolDrag({ kind: 'retopo' })} onClick={() => addRetopo()}><span className="tool-icon describe mesh"><Icon name="mesh"/></span><span className="tool-name">{t('Retopology')}</span><span className="tool-short">{t('Retopo')}</span></button>}{cloud && <i className="tool-group-break" aria-hidden="true"/>}{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Make a video from text, images or videos: MiniMax, Omni, Kling or Seedance')} aria-label={t('Add video node')} {...toolDrag({ kind: 'video' })} onClick={() => addVideo()}><span className="tool-icon describe video"><Icon name="film"/></span><span className="tool-name">{t('Video')}</span><span className="tool-short">{t('Video')}</span></button>}{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Turn a connected or selected video into a 3D animation (FBX)')} aria-label={t('Add Mocap node')} {...toolDrag({ kind: 'mocap' })} onClick={() => addMocap()}><span className="tool-icon describe mesh"><Icon name="mocap"/></span><span className="tool-name">{t('Mocap')}</span><span className="tool-short">{t('Mocap')}</span></button>}</div>}<CustomNodesCard cloud={cloud} hosted={hosted} readOnly={readOnly} disabled={!loaded || switching || !!transfer || mcpBusy} templates={templates} error={templatesError} retry={refreshTemplates} toolDrag={toolDrag} add={template => addText(undefined, '', template)} edit={template => setTemplateForm({ template })} view={setTemplateDetails} create={(source = 'sidebar') => { setTemplateInvitation(false); setTemplateForm({ template: null, source }); }} copy={() => setCopyTemplates(true)} invitation={templateInvitation && !readOnly && !modalOpen.current} dismiss={() => { if (cloud) track('tip_event', { tip: 'custom_nodes_invite', action: 'dismissed' }); recordDiscovery({ invitationSeen: true }); setTemplateInvitation(false); }} Icon={Icon}/></> : <div className="history-list">{!runs.length && <p className="empty-history">{t('Generations on this board will appear here.')}</p>}
+      {tab === 'canvas' ? <>{!readOnly && <div className="tool-list"><button disabled={!loaded || switching || !!transfer} data-tooltip={withShortcut(t('Add text prompt'), 'prompt.add', shortcuts, mac)} aria-label={t('Add text prompt')} className="add-prompt-tool" {...toolDrag({ kind: 'text' })} onClick={() => addText()}><span className="tool-icon text"><Icon name="text"/></span><span className="tool-name">{t('+ Add text prompt')}</span><span className="tool-short">{t('+ Text prompt')}</span>{shortcutHint('prompt.add', shortcuts, mac) && <kbd>{shortcutHint('prompt.add', shortcuts, mac)}</kbd>}</button><button disabled={!loaded || switching || !!transfer} data-tooltip={cloud ? t('Upload reference images or MP4 videos') : t('Upload reference images')} aria-label={t('Add reference image')} {...toolDrag({ kind: 'image' })} onClick={() => { imageDrop.current = null; fileInput.current.click(); }}><span className="tool-icon image"><Icon name="upload"/></span><span className="tool-name">{cloud ? t('Images or videos') : t('Images')}</span><span className="tool-short">{t('Media')}</span></button>{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Add 3D model files from your computer')} aria-label={t('Upload 3D model')} {...toolDrag({ kind: 'upload-model' })} onClick={() => { imageDrop.current = null; modelInput.current.click(); }}><span className="tool-icon describe mesh"><Icon name="upload"/></span><span className="tool-name">{t('3D models')}</span><span className="tool-short">{t('3D models')}</span></button>}<i className="tool-group-break" aria-hidden="true"/><button disabled={!loaded || switching || !!transfer} data-tooltip={t('Describe connected or selected images as text')} aria-label={t('Add describe image node')} {...toolDrag({ kind: 'describe' })} onClick={() => addDescribe()}><span className="tool-icon describe"><Icon name="describe"/></span><span className="tool-name">{t('Describe image')}</span><span className="tool-short">{t('Describe')}</span></button>{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Make larger copies of connected or selected images')} aria-label={t('Add upscale image node')} {...toolDrag({ kind: 'upscale' })} onClick={() => addUpscale()}><span className="tool-icon describe upscale"><Icon name="upscale"/></span><span className="tool-name">{t('Upscale image')}</span><span className="tool-short">{t('Upscale')}</span></button>}<button disabled={!loaded || switching || !!transfer} data-tooltip={t('Cut connected or selected images into a grid of panels')} aria-label={t('Add split grid node')} {...toolDrag({ kind: 'split' })} onClick={() => addSplit()}><span className="tool-icon describe upscale"><Icon name="split"/></span><span className="tool-name">{t('Split grid')}</span><span className="tool-short">{t('Split')}</span></button>{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Cut what you name out of connected or selected images, each into its own image')} aria-label={t('Add extract node')} {...toolDrag({ kind: 'extract' })} onClick={() => addImageTask(extractTask)}><span className="tool-icon describe upscale"><Icon name="extract"/></span><span className="tool-name">{t('Extract')}</span><span className="tool-short">{t('Extract')}</span></button>}{cloud && [[poseTask, 'Preprocessor', 'Add preprocessor'], [controlnetTask, 'ControlNet', 'Add ControlNet node']].map(([task, title, label]) => <button key={task} disabled={!loaded || switching || !!transfer} data-tooltip={t(label)} aria-label={t(label)} {...toolDrag({ kind: task })} onClick={() => addImageTask(task)}><span className="tool-icon describe upscale"><Icon name={task}/></span><span className="tool-name">{t(title)}</span><span className="tool-short">{t(title)}</span></button>)}{cloud && <i className="tool-group-break" aria-hidden="true"/>}{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Turn connected or selected images into 3D models')} aria-label={t('Add 3D model node')} {...toolDrag({ kind: 'model3d' })} onClick={() => addModel3d()}><span className="tool-icon describe mesh"><Icon name="cube"/></span><span className="tool-name">{t('3D model')}</span><span className="tool-short">{t('3D')}</span></button>}{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Turn connected or selected dense 3D models into clean low-poly ones')} aria-label={t('Add Retopology node')} {...toolDrag({ kind: 'retopo' })} onClick={() => addRetopo()}><span className="tool-icon describe mesh"><Icon name="mesh"/></span><span className="tool-name">{t('Retopology')}</span><span className="tool-short">{t('Retopo')}</span></button>}{cloud && <i className="tool-group-break" aria-hidden="true"/>}{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Make a video from text, images or videos: MiniMax, Omni, Kling or Seedance')} aria-label={t('Add video node')} {...toolDrag({ kind: 'video' })} onClick={() => addVideo()}><span className="tool-icon describe video"><Icon name="film"/></span><span className="tool-name">{t('Video')}</span><span className="tool-short">{t('Video')}</span></button>}{cloud && <button disabled={!loaded || switching || !!transfer} data-tooltip={t('Turn a connected or selected video into a 3D animation (FBX)')} aria-label={t('Add Mocap node')} {...toolDrag({ kind: 'mocap' })} onClick={() => addMocap()}><span className="tool-icon describe mesh"><Icon name="mocap"/></span><span className="tool-name">{t('Mocap')}</span><span className="tool-short">{t('Mocap')}</span></button>}</div>}<CustomNodesCard cloud={cloud} hosted={hosted} readOnly={readOnly} disabled={!loaded || switching || !!transfer || mcpBusy} templates={templates} error={templatesError} retry={refreshTemplates} toolDrag={toolDrag} add={template => addText(undefined, '', template)} edit={template => setTemplateForm({ template })} view={setTemplateDetails} create={(source = 'sidebar') => { setTemplateInvitation(false); setTemplateForm({ template: null, source }); }} copy={() => setCopyTemplates(true)} invitation={templateInvitation && !readOnly && !modalOpen.current} dismiss={() => { if (cloud) track('tip_event', { tip: 'custom_nodes_invite', action: 'dismissed' }); recordDiscovery({ invitationSeen: true }); setTemplateInvitation(false); }} Icon={Icon}/></> : <div className="history-list">{!runs.length && <p className="empty-history">{t('Generations on this board will appear here.')}</p>}
         {historyPeople.length > 1 && <div className="history-people" role="group" aria-label={t('Show generations by')}><button type="button" aria-pressed={!historyPerson} onClick={() => setHistoryBy(null)}>{t('Everyone')}<small>{runs.length}</small></button>
           {historyPeople.map(person => <button type="button" key={person.name} aria-pressed={historyPerson === person.name} onClick={() => setHistoryBy(person.name)}><i style={person.color ? { background: person.color } : undefined}/>{person.name}<small>{person.count}</small></button>)}</div>}
         {[...historyRuns].reverse().map(run => { const remains = !busy(run) && boardNodeIds ? runRemains(run, boardNodeIds) : null; return <HistoryItem key={run.id} run={run} now={busy(run) ? now : 0} page={pages.length > 1 ? pageNames.get(runPage(run.page)) : ''} canCancel={!readOnly && (!cloud || run.by?.name === cloudSession.user.name)} canvas={canvas} deleted={remains?.deleted || 0} nowhere={!!remains?.nowhere}/>; })}</div>}
     </aside>
     <main ref={canvasRef} data-board-tool={tool} style={{ '--laser-cursor': laserCursor(ownLaserColor) }} onClickCapture={annotationClick} onDoubleClickCapture={annotationClick} onTouchStartCapture={event => { if (toolRef.current !== 'select' && event.target.closest('.react-flow')) event.stopPropagation(); }} onPointerDownCapture={annotationDown} onPointerMoveCapture={annotationMove} onPointerUpCapture={event => annotationUp(event)} onPointerCancelCapture={event => annotationUp(event, true)} onLostPointerCapture={event => annotationUp(event, true)} className={`canvas${fileOver ? ' file-drag-over' : ''}`} inert={switching || !!transfer || !loaded ? true : undefined} onPointerMove={event => { mouse.current = { x: event.clientX, y: event.clientY }; cloudSession?.pointer(flow.screenToFlowPosition(mouse.current)); }} onPointerLeave={() => cloudSession?.pointer(null)} onDragOver={event => { event.preventDefault(); if (mcpLocked.current || readOnly) return; const types = [...event.dataTransfer.types]; if (types.includes(toolType)) event.dataTransfer.dropEffect = 'copy'; else if (types.includes('Files')) { event.dataTransfer.dropEffect = 'copy'; setFileOver(true); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFileOver(false); }} onDrop={event => { event.preventDefault(); setFileOver(false); if (mcpLocked.current || readOnly) return; const position = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); if ([...event.dataTransfer.types].includes(toolType)) dropTool(event.dataTransfer.getData(toolType), position, event.target); else addFiles([...event.dataTransfer.files], position); }}>
-      <div className="canvas-top"><span>{currentBoard?.name}</span>{loaded && <GenerationTray launching={!!starting} runs={runs} user={cloudSession?.user} viewer={viewer} onCancel={cancel} onFocus={showRun} onHistory={() => setTab('history')}/>}</div>
+      <div className="canvas-top">{loaded && <GenerationTray launching={!!starting} runs={runs} user={cloudSession?.user} viewer={viewer} onCancel={cancel} onFocus={showRun} onHistory={() => setTab('history')}/>}</div>
       <ReactFlow nodes={flowNodes} edges={flowEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onlyRenderVisibleElements elevateNodesOnSelect={false} onNodesChange={canvas.nodesChanged} onEdgesChange={canvas.edgesChanged} onConnect={canvas.connect} onConnectStart={canvas.connectStart} onConnectEnd={canvas.connectEnd} connectionLineStyle={connectionLineStyle} connectionLineComponent={ConnectionLine} connectionRadius={connectionRadius} onNodeDragStart={canvas.nodeDragStart} onNodeDrag={canvas.nodeDrag} onNodeDragStop={canvas.nodeDragStopped} onMoveStart={canvas.moveStart} onMoveEnd={canvas.moveEnd} onPaneClick={canvas.paneClick} zoomOnDoubleClick={tool === 'select'} nodesDraggable={tool === 'select' && !readOnly} nodesConnectable={tool === 'select' && !readOnly} elementsSelectable={tool === 'select'} defaultEdgeOptions={defaultEdgeOptions} translateExtent={extent} minZoom={minZoom} maxZoom={2} deleteKeyCode={null} panOnScroll selectionOnDrag={tool === 'select'} selectionMode={SelectionMode.Partial} panOnDrag={panButtons} selectionKeyCode={null} multiSelectionKeyCode={multiSelectKeys} onNodeClick={canvas.nodeClick} onPointerDownCapture={canvas.marqueeDown} onClickCapture={canvas.shiftTextClick} onPointerUp={canvas.marqueeEnd} onPointerCancel={canvas.marqueeEnd} proOptions={proOptions}>
         {!readOnly && !modalOpen.current && <CustomNodeActions node={selectedCount === 1 ? view.nodes.find(node => node.selected && !node.hidden && plainPrompt(node)) : null} tip={!discovery.used && templateTip && selectedCount === 1 ? view.nodes.find(node => node.id === templateTip.id && node.selected && !node.hidden) : null} actions={canvas} onDismiss={() => { if (cloud) track('tip_event', { tip: 'duplicate_to_custom_node', action: 'dismissed' }); setTemplateTip(null); }}/>}
         <Background color="var(--grid)" gap={24} size={1}/><ConnectionNumbers/><SectionTitles sections={view.sections}/><SelectionBounds nodes={view.nodes}/><DeckAnimation page={activePage} groups={scoped.groups} nodes={view.nodes} edges={scoped.edges} links={view.edges} copies={view.copies} src={assetUrl}/>{cloudSession?.cursors(peer => resolvePage(pages, peer.page) === activePage)}<StrokePreview ref={strokePreview}/><LaserLayer ref={laserLayer}/><SectionPreview ref={sectionPreview}/>
@@ -3654,9 +3813,11 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
       })()}
       {!readOnly && <GettingStarted effects={effects} guide={guide} helperNeeded={helperNeeded} steps={gettingStartedSteps} onStep={gettingStartedStep} onDownloadHelper={openHelperDownloads} disabled={!loaded || switching || !!transfer}/>}
       <div className="canvas-bottom"><span className="canvas-stats">{plural(scoped.nodes.length, '{count} node', '{count} nodes')} <i/> {plural(scoped.edges.length, '{count} connection', '{count} connections')}</span>
-        {!readOnly && <div className="board-toolbar" data-analytics-area="bottom-toolbar" role="toolbar" aria-label={t('Board tools')}><AnnotationTools tool={tool} onTool={chooseTool} pen={pen} setPen={setPen} stickyColor={stickyColor} setStickyColor={setStickyColor} stamp={stamp} setStamp={setStamp} shape={shape} setShape={setShape} arrowColor={arrowColor} setArrowColor={setArrowColor} text={textStyle} setText={setTextStyle} drag={toolDrag}/><i className="toolbar-divider"/>
+        {(!readOnly || canCompare) && <div className="board-toolbar" data-analytics-area="bottom-toolbar" role="toolbar" aria-label={t('Board tools')}>
+          {canCompare && <button type="button" className="tool-button" aria-label={t('Compare images')} data-tooltip={t('Compare images')} aria-haspopup="dialog" onClick={() => setComparing(true)}><Icon name="compare" size={21}/></button>}
+          {!readOnly && <><AnnotationTools tool={tool} onTool={chooseTool} pen={pen} setPen={setPen} stickyColor={stickyColor} setStickyColor={setStickyColor} stamp={stamp} setStamp={setStamp} shape={shape} setShape={setShape} arrowColor={arrowColor} setArrowColor={setArrowColor} text={textStyle} setText={setTextStyle} drag={toolDrag}/><i className="toolbar-divider"/>
           <div className="toolbar-group"><button className="tool-button" data-tooltip={withShortcut(t('Undo'), 'edit.undo', shortcuts, mac)} aria-label={t('Undo')} onClick={() => undo()}><Icon name="undo" size={19}/></button><button className="tool-button" data-tooltip={withShortcut(t('Redo'), 'edit.redo', shortcuts, mac)} aria-label={t('Redo')} onClick={() => undo(true)}><Icon name="redo" size={19}/></button>
-            <button className="tool-button" data-tooltip={canAlign ? t('Align selected nodes left to right') : t('Select nodes to align them')} aria-label={t('Auto-align selected nodes')} disabled={!canAlign} onClick={autoAlign}><Icon name="align" size={20}/></button><button className="tool-button" data-tooltip={canGroup ? withShortcut(t('Group selected nodes'), 'group.create', shortcuts, mac) : t('Select 2+ ungrouped nodes')} aria-label={t('Group selected nodes')} disabled={!canGroup} onClick={groupSelected}><Icon name="group" size={20}/></button>{selectedCount > 0 && <button className="tool-button" data-tooltip={t('Delete selected')} aria-label={t('Delete selected')} onClick={removeSelected}><Icon name="trash" size={18}/></button>}</div></div>}
+            <button className="tool-button" data-tooltip={canAlign ? t('Align selected nodes left to right') : t('Select nodes to align them')} aria-label={t('Auto-align selected nodes')} disabled={!canAlign} onClick={autoAlign}><Icon name="align" size={20}/></button><button className="tool-button" data-tooltip={canGroup ? withShortcut(t('Group selected nodes'), 'group.create', shortcuts, mac) : t('Select 2+ ungrouped nodes')} aria-label={t('Group selected nodes')} disabled={!canGroup} onClick={groupSelected}><Icon name="group" size={20}/></button>{selectedCount > 0 && <button className="tool-button" data-tooltip={t('Delete selected')} aria-label={t('Delete selected')} onClick={removeSelected}><Icon name="trash" size={18}/></button>}</div></>}</div>}
         <div className="zoom-controls" role="group" aria-label={t('Zoom')}><button data-tooltip={t('Zoom out')} data-analytics-repeat aria-label={t('Zoom out')} onClick={() => flow.zoomOut({ duration: 150 })}><Icon name="minus" size={18}/></button><i/><button data-tooltip={fitNodes.length ? t('Fit selected nodes in view') : t('Fit all nodes in view')} aria-label={t('Fit canvas')} onClick={() => flow.fitView({ nodes: fitNodes.length ? fitNodes : undefined, duration: 300, padding: .2, maxZoom: 1 })}><Icon name="expand" size={17}/></button><i/><button data-tooltip={t('Zoom in')} data-analytics-repeat aria-label={t('Zoom in')} onClick={() => flow.zoomIn({ duration: 150 })}><Icon name="plus" size={18}/></button></div></div>
     </main>{cloud && <input ref={modelInput} type="file" accept={modelInputAccept} multiple hidden onChange={event => { addFiles([...event.target.files], imageDrop.current || undefined); imageDrop.current = null; event.target.value = ''; }}/>}<input ref={fileInput} type="file" accept={cloud ? "image/png,image/jpeg,image/webp,image/gif,video/mp4,.mp4" : "image/png,image/jpeg,image/webp,image/gif"} multiple hidden onChange={event => { addFiles([...event.target.files], imageDrop.current || undefined); imageDrop.current = null; event.target.value = ''; }}/>
     {!cloud && <input ref={boardFileInput} type="file" accept=".conceptgraph,.zip" aria-label={t('Board archive file')} hidden onChange={event => { const file = event.target.files[0]; event.target.value = ''; importBoard(file); }}/>}
@@ -3685,6 +3846,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     {modelView && nodes.some(node => node.id === modelView.id && node.type === 'model') && <ModelDialog key={modelView.id} node={nodes.find(node => node.id === modelView.id)} orbit={modelView.orbit} assetUrl={assetUrl} onClose={() => setModelView(null)} save={saveModelView} readOnly={readOnly} Icon={Icon}/>}
     {/* The close button sits in its own strip above the scrolling details (beside the image on a wide screen, under it
         on a phone), so no text can scroll beneath it. The card is keyed by image so opening an input focuses Close again. */}
+    {comparing && canCompare && <CompareImages images={compareImages} assetUrl={assetUrl} onClose={() => setComparing(false)} Icon={Icon}/>}
     {viewNode && !imageEdit && <div className="lightbox" role="dialog" aria-modal="true" aria-label={t('Image details')} onClick={() => setViewId(null)}><div className="lightbox-card" key={viewNode.id} onClick={event => event.stopPropagation()}>
       <header className="lightbox-head"><span className="eyebrow">{viewInfo.kind === 'generated' ? t('GENERATED CONCEPT') : t('UPLOADED REFERENCE')}</span><button className="lightbox-close icon-button" autoFocus aria-label={t('Close image')} onClick={() => setViewId(null)}><Icon name="close"/></button></header>
       <ZoomableImage key={viewNode.data.asset} src={assetUrl(viewNode.data.asset)} crossOrigin={hosted ? 'anonymous' : undefined} alt={imageName(viewNode)} onLoad={size => setViewSize({ asset: viewNode.data.asset, ...size })} slides={viewSlides && { index: viewSlides.index, count: viewSlides.images.length, step: stepView }} hint={!viewPaged} Icon={Icon}/>
@@ -3707,6 +3869,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
       </div>
     </div></div>}
   </div>{resizeRecovery && <div className="toast resize-recovery" role="status" ref={keepToastRoom}><span>{t(resizeRecovery.message)}</span> <button type="button" aria-label={t('Resize all and generate')} disabled={uploading || starting || readOnly} onClick={resizeAllAndGenerate}>{t('Resize all and generate')}</button></div>}{uploading && !toast && !resizeRecovery && <div className="toast" role="status" ref={keepToastRoom}>{t('Uploading files…')}</div>}{imageEdit && !readOnly && (imageEdit.mode === 'split' ? <StoryboardSplitDialog key={`${imageEdit.node.id}:split`} {...imageEdit} assetUrl={assetUrl} upload={uploadEdit} onApply={applySplit} onClose={() => setImageEdit(null)}/>
+    : cloud && imageEdit.mode === 'pose' ? <React.Suspense fallback={<div className="board-modal" role="status">{t('Loading…')}</div>}><PoseEditor key={imageEdit.node.id} {...imageEdit} assetUrl={assetUrl} onApply={applyPose} onClose={() => setImageEdit(null)}/></React.Suspense>
     : imageEdit.mode === 'resize' ? <ResizeDialog key={`${imageEdit.node.id}:resize`} {...imageEdit} assetUrl={assetUrl} upload={uploadEdit} onApply={applyImageEdit} onClose={() => setImageEdit(null)}/>
     : <ImageEditor key={`${imageEdit.node.id}:${imageEdit.mode}`} {...imageEdit} assetUrl={assetUrl} upload={uploadEdit} onApply={applyImageEdit} onClose={() => setImageEdit(null)}/>)} {mcpBusy && <div className="toast" role="status" ref={keepToastRoom}>{t('Synchronizing the board with the agent…')}</div>}<ButtonHelp/></CanvasContext.Provider>;
 }

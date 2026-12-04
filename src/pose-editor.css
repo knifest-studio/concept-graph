@@ -1,0 +1,27 @@
+.pose-editor-modal .pose-editor { width:min(820px,96vw); max-height:96dvh; display:flex; flex-direction:column; gap:12px; padding:18px 20px; overflow:auto; background:var(--panel,#fff); color:var(--text); border:1px solid var(--border); border-radius:14px; box-shadow:0 12px 64px #090a2033; }
+.pose-editor header,.pose-editor footer,.pose-editor-tools { display:flex; gap:12px; align-items:center; }
+.pose-editor header { justify-content:space-between; }
+.pose-editor h2 { font-size:19px; margin:0; }
+.pose-editor p { margin:2px 0 0; color:var(--muted); font-size:12px; }
+.pose-editor button,.pose-editor select { border:1px solid var(--border); color:var(--text); background:var(--panel,#fff); border-radius:7px; padding:6px 10px; font-size:12px; cursor:pointer; }
+.pose-editor button:disabled { opacity:.5; cursor:default; }
+.pose-editor .primary-button { background:var(--purple,#8154ee); border-color:transparent; color:white; }
+.pose-editor header button { font-size:19px; padding:0 8px; }
+.pose-editor footer { justify-content:flex-end; }
+.pose-editor-tools { flex-wrap:wrap; }
+.pose-editor-tools label { display:flex; gap:6px; align-items:center; margin:0; font-size:12px; }
+.pose-editor-tools button { margin-left:auto; }
+.pose-editor-tools input { width:auto; accent-color:var(--purple); }
+.pose-editor-stage { background:#15161a; border-radius:8px; overflow:hidden; position:relative; height:clamp(160px,54vh,560px); flex:none; }
+.pose-editor-stage svg { width:100%; height:100%; touch-action:none; }
+.pose-joint { cursor:grab; } .pose-joint:active { cursor:grabbing; }
+.pose-editor-error { color:var(--error); font-size:13px; }
+
+
+@media (max-height:620px), (max-width:560px) {
+  .pose-editor-modal .pose-editor { height:96dvh; padding:12px; gap:8px; }
+  .pose-editor-stage { height:auto; flex:1 1 200px; min-height:100px; }
+  .pose-editor-tools { gap:6px 10px; }
+  .pose-editor footer { flex-wrap:wrap; gap:7px; }
+  .pose-editor footer button { flex:1; }
+}

@@ -1151,12 +1151,13 @@ const feedControl = (graph, node, sources = ['i']) => ({
 
 test('Pose and ControlNet validate their own fields, require images and use only connected image nodes', () => {
   const pose = feedControl(seed, controlNode('x', 'pose'), ['c', 'i']);
-  const referenceData = { mimeType: 'image/png', data: 'cG5n' };
-  assert.deepEqual(imageControlRequest(pose, 'x').images.map(item => item.nodeId), ['i']);
-  assert.deepEqual(imageControlInput(imageControlRequest(pose, 'x'), 0, referenceData), { image_url: 'data:image/png;base64,cG5n', draw_mode: 'body-pose' });
+  assert.deepEqual(runInputs(pose, 'x').images.map(item => item.nodeId), ['i']);
+  assert.throws(() => imageControlRequest(pose, 'x'), /Create maps/);
   assert.throws(() => runInputs(feedControl(seed, controlNode('x', 'pose'), []), 'x'), /Connect an image/);
   assert.throws(() => runInputs(feedControl(seed, controlNode('x', 'controlnet', { text: '  ' })), 'x'), /Write an image prompt/);
   for (const [task, settings, error] of [
+    ['controlnet', { controlModel: 'unknown' }, /ControlNet model/],
+    ['pose', { controlModel: 'z-image' }, /ControlNet model/],
     ['pose', { poseHands: 'true' }, /pose hands/],
     ['controlnet', { controlMode: 'edges' }, /ControlNet mode/],
     ['controlnet', { controlMap: 'true' }, /ControlNet ready map/],
@@ -1176,6 +1177,29 @@ test('Pose and ControlNet validate their own fields, require images and use only
   assert.equal(usesSiteGenerator({ task: 'controlnet' }), true);
 });
 
+test('Z-Image accepts individual ready maps and photos, preserves strengths, and refuses unsupported inputs', () => {
+  const graph = structuredClone(seed);
+  graph.nodes.push({ ...graph.nodes.find(n => n.id === 'i'), id:'depth' });
+  const sourceIds = ['i', 'depth'];
+  const request = settings => imageControlRequest(feedControl(graph, controlNode('x', 'controlnet', {
+    controlModel:'z-image', controlCount:2, controlStrength:0, controlRoles:{ i:'pose', depth:'extract-depth' }, ...settings,
+  }), sourceIds), 'x');
+  const separate = request({});
+  assert.equal(separate.model, 'fal-ai/z-image/turbo/controlnet');
+  const ref = { mimeType:'image/png', data:'cG5n' };
+  for (const [index, preprocess] of ['none', 'depth'].entries()) {
+    assert.deepEqual(imageControlInput(separate, index, ref), {
+      prompt: separate.prompt, image_size:{ width:992, height:992 }, num_images:2, output_format:'png',
+      image_url:'data:image/png;base64,cG5n', control_scale:0, preprocess, num_inference_steps:8, enable_prompt_expansion:false,
+    });
+    assert.equal(imageControlEstimate(separate, index), .013);
+  }
+  assert.equal(imageControlEstimate(request({controlRoles:{ i:'extract-pose' }}), 0), .013);
+  assert.equal(imageControlInput(request({controlSeed:0}), 0, ref).seed, 0);
+  assert.throws(() => request({controlCombine:true}), /one map per image/);
+  assert.throws(() => request({controlRoles:{ i:'normal' }}), /skeletons, depth and edges/);
+});
+
 test('ControlNet builds a FLUX Union input and rounds or clamps the stored or decoded aspect', () => {
   const graph = feedControl(structuredClone(seed), controlNode('x', 'controlnet', { controlMode: 'depth', controlMap: true, controlStrength: .71, controlCount: 4 }));
   const image = graph.nodes.find(node => node.id === 'i');
@@ -1186,8 +1210,8 @@ test('ControlNet builds a FLUX Union input and rounds or clamps the stored or de
   assert.deepEqual(imageControlInput(request, 0, referenceData), {
     prompt: 'A courier robot mid-stride', image_size: { width: 1360, height: 768 }, num_images: 4,
     num_inference_steps: 28, guidance_scale: 3.5, output_format: 'png',
-    controlnet_unions: [{ path: 'Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro', controls: [
-      { control_image_url: 'data:image/png;base64,cG5n', control_mode: 'depth', conditioning_scale: .71 },
+    controlnet_unions: [{ path: 'Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro-2.0', controls: [
+      { control_image_url: 'data:image/png;base64,cG5n', control_mode: 'depth', conditioning_scale: .71, end_percentage: .8 },
     ] }],
   });
   delete image.data.pixels;
@@ -1233,7 +1257,7 @@ test('ControlNet queues the selected preprocessor once, passes its URL directly 
     assert.deepEqual(posts.map(([model]) => model), [...(preprocessor ? [preprocessor] : []), 'fal-ai/flux-general']);
     if (preprocessor) assert.deepEqual(posts[0][1], expectedInput);
     assert.deepEqual(posts.at(-1)[1].controlnet_unions[0].controls[0], {
-      control_image_url: preprocessor ? map : dataUrl, control_mode: mode, conditioning_scale: .75,
+      control_image_url: preprocessor ? map : dataUrl, control_mode: mode, conditioning_scale: .75, end_percentage: mode === 'pose' ? .65 : .8,
     });
     assert.deepEqual(downloads, [output]);
     assert.equal(costs.at(-1), preprocessor === 'fal-ai/dwpose' ? .062 : .06);
@@ -1285,6 +1309,8 @@ test('agents can create and edit both image control nodes, with validated option
   };
   const pose = run('add_pose_node', { imageIds: ['i'] }), nodeId = pose.result.nodeId;
   assert.deepEqual(pose.result.imageIds, ['i']);
+  assert.equal(pose.result.poseDetector, 'dwpose');
+  assert.equal(run('update_node', { nodeId, poseDetector:'mediapipe' }, structuredClone(pose.graph)).result.poseDetector, 'mediapipe');
   assert.deepEqual(pose.graph.nodes.find(node => node.id === nodeId).data.text, '');
   assert.equal(run('update_node', { nodeId, poseHands: true }, pose.graph).result.poseHands, true);
   const net = run('add_controlnet_node', { text: '  Robot  ', imageIds: ['i'], controlMode: 'depth', controlMap: true, controlStrength: 0, controlCount: 4 });
@@ -1304,18 +1330,41 @@ test('agents can create and edit both image control nodes, with validated option
   assert.throws(() => run('add_pose_node', { imageIds: ['p'] }), /images only/);
 });
 
-runtimeTest('agents run Pose then ControlNet with mixed inputs, real megapixel settlement and durable links', async t => {
+runtimeTest('Preprocessor runs only in the browser, including on legacy boards, without charging the team', async t => {
+  const requester = { ...user, email:'lead@studio.example' };
+  const maps = ['pose','depth','canny','normal'];
+  for (const key of ['', 'configured-test-key']) {
+    const { boardRoom, board, directory } = cloudSetup(t, { FAL_KEY:key });
+    await boardRoom.setName(board.id);
+    const mcp = (tool, args) => boardRoom.mcp({tool, args, user:requester});
+    const { value:node } = await mcp('add_pose_node', {imageIds:['i'], poseHands:true, outputMaps:maps});
+    assert.deepEqual(node.outputMaps, maps);
+    for (const saved of [{}, {preprocessProvider:'fal',outputMaps:maps}, {preprocessProvider:'browser',outputMaps:maps}]) {
+      const current = readCloudGraph(boardRoom.document);
+      const nodes = current.nodes.map(n => n.id === node.nodeId ? {...n,data:{task:'pose',text:'',...saved}} : n);
+      applyLocalGraph(boardRoom.document, {...current,nodes}, current, 'import');
+      const started = await boardRoom.startNano({nodeId:node.nodeId,requester});
+      assert.equal(started.status, 400);
+      assert.match(started.error, /Create maps.*browser/);
+      assert.equal((await mcp('start_run',{nodeId:node.nodeId})).error, started.error);
+    }
+    assert.equal(readCloudGraph(boardRoom.document).runs.length, 0);
+    assert.deepEqual(directory.nanoUsage(requester.email), {usedToday:0,teamSpentUsd:0});
+  }
+});
+
+runtimeTest('ControlNet accepts an existing Pose output and a photo with real megapixel settlement and durable links', async t => {
   const email = 'lead@studio.example', requester = { ...user, email };
-  const { boardRoom, board, cookie, request, directory, files, settle } = cloudSetup(t, { FAL_KEY: 'fal-test-key', GEMINI_API_KEY: '', NANO_BANANA_DAILY_IMAGES: '5' });
+  const { boardRoom, board, cookie, request, directory, files, settle } = cloudSetup(t, { FAL_KEY: 'fal-test-key', GEMINI_API_KEY: '', NANO_BANANA_DAILY_IMAGES: '4' });
   await boardRoom.setName(board.id);
   const status = await (await request('/api/nano', { cookie: await cookie(email) })).json();
   assert.equal(status.configured, false);
-  assert.equal(imageControlState(status, 'pose').ready, true);
+  assert.equal(imageControlState(status).ready, true);
   const add = (name, args) => boardRoom.mcp({ tool: name, args, user: requester });
   const start = nodeId => add('start_run', { nodeId });
   const submissions = [], release = gate(), sizes = [[1000, 1000], [2000, 1000]];
   t.after(() => release.open());
-  const queue = 'https://queue.fal.run', skeletonUrl = 'https://v3.fal.media/pose.png', mapUrl = 'https://v3.fal.media/control-map.png';
+  const queue = 'https://queue.fal.run', mapUrl = 'https://v3.fal.media/control-map.png';
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (init?.method === 'POST' && url.startsWith(queue)) {
       const body = JSON.parse(init.body), job = submissions.length;
@@ -1323,59 +1372,55 @@ runtimeTest('agents run Pose then ControlNet with mixed inputs, real megapixel s
       return Response.json({ status_url: `${queue}/job/${job}/status`, response_url: `${queue}/job/${job}` });
     }
     if (url.endsWith('/status/stream')) return new Response('data: {"status":"COMPLETED"}\n\n');
-    if (url === `${queue}/job/0`) return Response.json({ image: { url: skeletonUrl } });
-    if (url === `${queue}/job/2`) return Response.json({ image: { url: mapUrl } });
+    if (url === `${queue}/job/1`) return Response.json({ image: { url: mapUrl } });
     if (url.startsWith(`${queue}/job/`)) {
       await release.promise;
       return Response.json({ images: sizes.map(([width, height], index) => ({ url: `https://v3.fal.media/control-${index}.png`, width, height })) });
     }
-    if (url === skeletonUrl) return new Response(png(512, 512));
     const match = /\/control-([01])\.png$/.exec(url);
     if (match) return new Response(png(...sizes[Number(match[1])]));
     throw new Error(`Unexpected request ${url}`);
   });
   const { value: pose } = await add('add_pose_node', { imageIds: ['i'], poseHands: true });
-  const poseStart = await start(pose.nodeId);
-  assert.equal(poseStart.value.generator, 'fal');
-  await settle();
-  const graphAfterPose = readCloudGraph(boardRoom.document), poseRun = graphAfterPose.runs.find(run => run.id === poseStart.value.runId);
-  assert.deepEqual([poseRun.task, poseRun.status, poseRun.model], ['pose', 'completed', 'fal-ai/dwpose']);
-  const [poseId] = poseRun.outputIds, skeleton = graphAfterPose.nodes.find(node => node.id === poseId);
-  assert.deepEqual([skeleton.data.caption, skeleton.data.runId], ['Front view pose', poseRun.id]);
-  assert.deepEqual(submissions[0], { url: `${queue}/fal-ai/dwpose`, auth: 'Key fal-test-key', body: { image_url: `data:image/png;base64,${b64(png(640, 480))}`, draw_mode: 'full-pose' } });
-  assert.deepEqual(directory.nanoUsage(email), { usedToday: 1, teamSpentUsd: .002 });
+  const before = readCloudGraph(boardRoom.document), poseId = 'saved-pose';
+  const asset = '11111111-1111-4111-8111-111111111111.png', bytes = png(512,512);
+  files.set('assets/'+asset, {bytes, size:bytes.byteLength});
+  const image = {id:poseId,type:'image',position:{x:400,y:440},data:{asset,caption:'Front view pose',runId:'old-pose'}};
+  const oldRun = {id:'old-pose',nodeId:pose.nodeId,task:'pose',status:'completed',outputIds:[poseId]};
+  applyLocalGraph(boardRoom.document, {...before,nodes:[...before.nodes,image],
+    edges:[...before.edges,{id:'pose-output',source:pose.nodeId,target:poseId}]}, before, 'import');
+  boardRoom.document.getMap('runs').set(oldRun.id,oldRun);
 
   const { value: control } = await add('add_controlnet_node', { text: 'Robot', imageIds: [poseId, 'i'], controlStrength: .4, controlCount: 2 });
   const controlStart = await start(control.nodeId);
   assert.equal(controlStart.value.generator, 'fal');
-  assert.equal(directory.nanoUsage(email).usedToday, 5);
+  assert.equal(directory.nanoUsage(email).usedToday, 4);
   const squareCost = 2 * .075 * 1024 * 1024 / 1e6, wideCost = 2 * .075 * 1184 * 880 / 1e6;
-  assert.ok(Math.abs(directory.nanoUsage(email).teamSpentUsd - (.002 + squareCost + wideCost + .002)) < 1e-10);
+  assert.ok(Math.abs(directory.nanoUsage(email).teamSpentUsd - (squareCost + wideCost + .002)) < 1e-10);
   const activeGraph = readCloudGraph(boardRoom.document);
   const pending = activeGraph.runs.find(run => run.id === controlStart.value.runId);
   assert.equal(expectedOutputs(activeGraph, pending).length, 4);
-  const denied = await boardRoom.startNano({ nodeId: pose.nodeId, requester });
-  assert.equal(denied.status, 429);
+  assert.match((await boardRoom.startNano({ nodeId: pose.nodeId, requester })).error, /Create maps/);
   release.open();
   await settle();
   const graph = readCloudGraph(boardRoom.document), run = graph.runs.find(item => item.id === controlStart.value.runId);
   assert.deepEqual([run.task, run.status, run.model, run.count, run.controlMode, run.controlMap], ['controlnet', 'completed', 'fal-ai/flux-general', 4, 'pose', false]);
-  assert.deepEqual(submissions.slice(1).map(({ url, auth }) => [url, auth]), ['fal-ai/flux-general', 'fal-ai/dwpose', 'fal-ai/flux-general']
+  assert.deepEqual(submissions.map(({ url, auth }) => [url, auth]), ['fal-ai/flux-general', 'fal-ai/dwpose', 'fal-ai/flux-general']
     .map(model => [`${queue}/${model}`, 'Key fal-test-key']));
-  assert.deepEqual(submissions[2].body, { image_url: `data:image/png;base64,${b64(png(640, 480))}`, draw_mode: 'body-pose' });
-  assert.deepEqual([submissions[1], submissions[3]].map(({ body }) => [body.image_size, body.controlnet_unions[0].controls[0]]), [
-    [{ width: 1024, height: 1024 }, { control_image_url: `data:image/png;base64,${b64(png(512, 512))}`, control_mode: 'pose', conditioning_scale: .4 }],
-    [{ width: 1184, height: 880 }, { control_image_url: mapUrl, control_mode: 'pose', conditioning_scale: .4 }],
+  assert.deepEqual(submissions[1].body, { image_url: `data:image/png;base64,${b64(png(640, 480))}`, draw_mode: 'body-pose' });
+  assert.deepEqual([submissions[0], submissions[2]].map(({ body }) => [body.image_size, body.controlnet_unions[0].controls[0]]), [
+    [{ width: 1024, height: 1024 }, { control_image_url: `data:image/png;base64,${b64(png(512, 512))}`, control_mode: 'pose', conditioning_scale: .4, end_percentage: .65 }],
+    [{ width: 1184, height: 880 }, { control_image_url: mapUrl, control_mode: 'pose', conditioning_scale: .4, end_percentage: .65 }],
   ]);
   const outputs = run.outputIds.map(id => graph.nodes.find(node => node.id === id));
   assert.deepEqual(outputs.map(node => node.data.caption), ['Robot 1', 'Robot 2', 'Robot 3', 'Robot 4']);
   assert.ok(outputs.every(node => files.get(`assets/${node.data.asset}`).httpMetadata.contentType === 'image/png'));
   assert.deepEqual(graph.groups.find(group => group.id === run.autoGroupId).nodeIds, run.outputIds);
   const { usedToday, teamSpentUsd } = directory.nanoUsage(email);
-  assert.equal(usedToday, 5);
-  assert.ok(Math.abs(teamSpentUsd - .454) < 1e-10);
+  assert.equal(usedToday, 4);
+  assert.ok(Math.abs(teamSpentUsd - .452) < 1e-10);
   assert.deepEqual(directory.ctx.storage.sql.exec('SELECT kind, provider, images FROM nano_usage ORDER BY rowid').toArray(),
-    [{ kind: 'pose', provider: 'fal', images: 1 }, { kind: 'controlnet', provider: 'fal', images: 2 }, { kind: 'controlnet', provider: 'fal', images: 2 }]);
+    [{ kind: 'controlnet', provider: 'fal', images: 2 }, { kind: 'controlnet', provider: 'fal', images: 2 }]);
   const reload = new Y.Doc();
   t.after(() => reload.destroy());
   Y.applyUpdate(reload, Y.encodeStateAsUpdate(boardRoom.document));
@@ -1399,6 +1444,49 @@ runtimeTest('agents run Pose then ControlNet with mixed inputs, real megapixel s
   const changed = { ...saved, nodes: saved.nodes.map(node => node.id === control.nodeId ? { ...node, data: { ...node.data, controlMode: 'depth' } } : node) };
   assert.deepEqual(imageControlRequest(changed, control.nodeId).sources.map(input => input.preprocessor), Array(2).fill('fal-ai/image-preprocessors/depth-anything/v2'));
   assert.deepEqual(imageControlRequest({ ...saved, runs: [] }, control.nodeId).sources.map(input => input.preprocessor), Array(2).fill('fal-ai/dwpose'));
+});
+
+runtimeTest('combined pose and depth freeze both weights and reserve, request and settle one image', async t => {
+  const email = 'lead@studio.example', requester = {...user, email};
+  const {boardRoom, board, directory, settle} = cloudSetup(t, {FAL_KEY:'test-key', NANO_BANANA_DAILY_IMAGES:'1'});
+  await boardRoom.setName(board.id);
+  const before = readCloudGraph(boardRoom.document), position = {x:0, y:0};
+  const inputs = [
+    {id:'pose-map', type:'image', position, data:{asset:reference}},
+    {id:'depth-map', type:'image', position, data:{asset:reference}},
+  ];
+  applyLocalGraph(boardRoom.document, {...before,nodes:[...before.nodes,...inputs]}, before, 'test');
+  const controlWeights = {'pose-map':0, 'depth-map':.62};
+  const controlRoles = {'pose-map':'pose', 'depth-map':'depth'};
+  const added = await boardRoom.mcp({tool:'add_controlnet_node',args:{text:'A knight',imageIds:inputs.map(n=>n.id),controlCombine:true,controlWeights,controlRoles},user:requester});
+  const queue = 'https://queue.fal.run', imageUrl = 'https://v3.fal.media/combined.png', gateResult = gate(), posts = [];
+  t.after(() => gateResult.open());
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (init?.method === 'POST' && url === `${queue}/fal-ai/flux-general`) {
+      posts.push(JSON.parse(init.body));
+      return Response.json({request_id:'joined', status_url:`${queue}/job/joined/status`, response_url:`${queue}/job/joined`});
+    }
+    if (url === `${queue}/job/joined/status/stream`) return new Response('data: {"status":"COMPLETED"}\n\n');
+    if (url === `${queue}/job/joined`) { await gateResult.promise; return Response.json({images:[{url:imageUrl,width:992,height:992}]}); }
+    if (url === imageUrl) return new Response(png(992,992));
+    throw new Error(`Unexpected request: ${url}`);
+  });
+  const start = await boardRoom.startNano({nodeId:added.value.nodeId,requester});
+  assert.ok(start.run?.id, start.error);
+  const graph = readCloudGraph(boardRoom.document), run = graph.runs.find(r=>r.id===start.run.id);
+  assert.equal(run.outputCount,1); assert.equal(expectedOutputs(graph, run).length,1);
+  assert.deepEqual(run.controlWeights,controlWeights);
+  assert.deepEqual(run.controlRoles,controlRoles);
+  assert.deepEqual(directory.nanoUsage(email),{usedToday:1,teamSpentUsd:.075});
+  gateResult.open(); await settle();
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].num_images,1);
+  const [union] = posts[0].controlnet_unions;
+  assert.equal(union.path, 'Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro-2.0');
+  assert.deepEqual(union.controls.map(c=>[c.control_mode,c.conditioning_scale,c.end_percentage]),[['pose',0,.65],['depth',.62,.8]]);
+  const finished = readCloudGraph(boardRoom.document).runs.find(r=>r.id===run.id);
+  assert.deepEqual([finished.status,finished.outputIds.length],['completed',1]);
+  assert.deepEqual(directory.nanoUsage(email),{usedToday:1,teamSpentUsd:.075});
 });
 
 test('fake fal serves control maps and distinct sized FLUX PNGs and logs preprocessing without opening a socket', async t => {
@@ -1427,7 +1515,7 @@ test('fake fal serves control maps and distinct sized FLUX PNGs and logs preproc
   assert.deepEqual([...lines.data.subarray(0, 8)], [255, 255, 255, 255, 0, 0, 0, 255]);
   const control = JSON.parse(await request('/fal-ai/flux-general', {
     prompt: 'Robot', num_images: 4, image_size: { width: 1184, height: 880 },
-    controlnet_unions: [{ path: 'Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro', controls: [{ control_image_url: edgeMap.url, control_mode: 'canny' }] }],
+    controlnet_unions: [{ path: 'Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro-2.0', controls: [{ control_image_url: edgeMap.url, control_mode: 'canny' }] }],
   }));
   const { images } = JSON.parse(await request(control.response_url));
   const files = await Promise.all(images.map(output => request(output.url)));
@@ -1872,6 +1960,46 @@ runtimeTest('Smart Mesh uses direct Tripo with two uploads, overlapping tasks, a
   assert.match(pause.reason, /out of credits/); assert.equal(directory.keyPaused('fal'), undefined);
   assert.equal((await start()).status, 503); assert.equal((await status()).tripoPaused.reason, pause.reason);
   assert.equal((await status()).usedToday, 2); assert.equal((await status()).teamSpentUsd, 3.64);
+});
+
+runtimeTest('Tripo lighting removal uploads each separate photo once and sends its token for each variant', async t => {
+  const origin = 'http://127.0.0.1:8840', email = 'lead@studio.example';
+  const app = cloudSetup(t, { SITE_OWNER_EMAIL: email, TRIPO_API_KEY: 'test', TRIPO_ENDPOINT: origin });
+  const { boardRoom, board, files } = app, { cubeGlb } = await import('./fixtures/cube-glb.mjs');
+  await boardRoom.setName(board.id);
+  const before = readCloudGraph(boardRoom.document), bytes = png(320, 320);
+  const second = { id: 'second', type: 'image', position: { x: 0, y: 200 }, data: { asset: '77777777-7777-7777-7777-777777777777.png' } };
+  files.set('assets/' + second.data.asset, { bytes, size: bytes.length });
+  const generator = { id: 'mesh', type: 'text', position: { x: 400, y: 0 }, data: { task: 'model3d', text: '', modeler: 'tripo', meshDelight: true, meshCount: 2 } };
+  const edges = ['i', second.id].map(source => ({ id: source + '-mesh', source, target: generator.id }));
+  applyLocalGraph(boardRoom.document, { ...before, nodes: [...before.nodes, second, generator], edges: [...before.edges, ...edges] }, before, 'seed');
+  const uploads = [], inputs = [];
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (url === origin + '/v3/files') {
+      const file = await init.body.get('file').arrayBuffer(), token = 'photo-' + new DataView(file).getUint32(16);
+      uploads.push(token);
+      return Response.json({ code: 0, data: { file_token: token } });
+    }
+    if (url === origin + '/v3/generation/image-to-model') {
+      inputs.push(JSON.parse(init.body));
+      return Response.json({ code: 0, data: { task_id: String(inputs.length) } });
+    }
+    if (url.startsWith(origin + '/v3/tasks/')) return Response.json({ code: 0, data: { status: 'success', credits_consumed: 30, output: { model_url: origin + '/cube' } } });
+    assert.equal(url, origin + '/cube'); return new Response(cubeGlb());
+  });
+  const started = await boardRoom.startNano({ nodeId: generator.id, requester: { ...user, email } });
+  assert.ok(started.run); await app.settle();
+  const graph = readCloudGraph(boardRoom.document), outputs = graph.nodes.filter(node => node.data.runId === started.run.id);
+  assert.equal(graph.runs.find(run => run.id === started.run.id).status, 'completed');
+  assert.deepEqual(uploads.sort(), ['photo-320', 'photo-640']);
+  assert.deepEqual(inputs.map(input => input.input).sort(), ['photo-320', 'photo-320', 'photo-640', 'photo-640']);
+  assert.equal(outputs.length, 4);
+  for (const { data } of outputs) {
+    const request = inputs.find(input => input.model_seed === data.meshSettings.seed);
+    assert.equal(request.input, data.source.nodeId === second.id ? 'photo-320' : 'photo-640');
+    assert.equal(request.delight, true); assert.equal(data.meshSettings.delight, true);
+    assert.equal(request.texture_version, 'v3.5-20260815');
+  }
 });
 
 runtimeTest('a 3D thumbnail that fails to store falls back to the source poster', async t => {

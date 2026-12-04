@@ -2,7 +2,7 @@ import { resolveVideo } from './video-generation.mjs';
 import { resolveModel3d } from './model3d-generation.mjs';
 import { resolveRetopo, retopoTask } from './retopo-generation.mjs';
 import { mocapModel, mocapTask } from './mocap-generation.mjs';
-import { poseTask, poseModel, controlnetTask, controlnetModel, controlSettings, extractModel, extractTask, codexGenerator, describeModel, gptDescribeModel, describeTask, generationSettings, generatorOf, generators, gptImageModel, isSiteGenerator, model3dTask, nanoModel, promptVariants, runInputList, runInputs, seedvrModel, topazModel, upscalerOf, upscalers, upscaleTask, withGenerator } from '../graph.mjs';
+import { poseTask, poseModel, controlnetTask, controlModelOf, controlSettings, extractModel, extractTask, codexGenerator, describeModel, gptDescribeModel, describeTask, generationSettings, generatorOf, generators, gptImageModel, isSiteGenerator, model3dTask, nanoModel, promptVariants, runInputList, runInputs, seedvrModel, topazModel, upscalerOf, upscalers, upscaleTask, withGenerator } from '../graph.mjs';
 
 // What usage analytics records about a generation: the service and model that ran it, the kind of run, how many images
 // it asked for and how many went in. Never the prompt, names, files or the room's wording of a failure.
@@ -37,7 +37,12 @@ export function siteKind(node, inputs = []) {
     const resolved = resolveRetopo(node, inputs);
     return { generator: resolved.provider === 'tripo' ? 'tripo' : falGenerator, model: resolved.endpoint, task, variants: resolved.blocked ? 1 : resolved.calls.length };
   }
-  if (task === poseTask || task === controlnetTask) return { generator: falGenerator, model: task === poseTask ? poseModel : controlnetModel, task, variants: Math.max(1, inputs.length * (task === poseTask ? 1 : controlSettings(node.data).count)) };
+  if (task === poseTask) return { generator: falGenerator, model: poseModel, task, variants: Math.max(1, inputs.length) };
+  if (task === controlnetTask) {
+    const maps = inputs.filter(image => node.data.controlRoles?.[image.nodeId] !== 'reference');
+    const calls = node.data.controlCombine ? 1 : Math.max(1, maps.length);
+    return { generator: falGenerator, model: controlModelOf(node.data).endpoint, task, variants: calls * controlSettings(node.data).count };
+  }
   if (task === extractTask) return { generator: falGenerator, model: extractModel, task, variants: 1 };
   if (task === upscaleTask) { const upscaler = upscalerOf(node); return { generator: upscaler === upscalers.nanoBanana ? generators.nanoBanana : falGenerator, model: upscaleModels[upscaler], task, variants: 1 }; }
   const gpt = generatorOf(node) === generators.gptImage;

@@ -39,15 +39,19 @@ export function expectedOutputs(graph, run, prompt = graph.nodes.find(node => no
   const sources = () => connected ||= [...new Set(graph.edges.filter(edge => edge.target === run.nodeId).map(edge => edge.source))]
     .map(id => graph.nodes.find(node => node.id === id)).filter(node => node?.type === (task === retopoTask ? 'model' : task === mocapTask ? 'video' : 'image'));
   const modelCount = model3d && Number.isSafeInteger(run.outputCount) && run.outputCount >= 1 && run.outputCount <= 16 && run.outputCount;
-  const perInput = control && Number.isInteger(run.controlCount) && run.controlCount >= 1 && run.controlCount <= maxControlCount ? run.controlCount : 1;
+  const mapCount = task === poseTask && run.preprocessProvider === 'fal' && Array.isArray(run.outputMaps) ? run.outputMaps.length : 0;
+  const perInput = mapCount || (control && Number.isInteger(run.controlCount) && run.controlCount >= 1 && run.controlCount <= maxControlCount ? run.controlCount : 1);
   const imageCount = () => run.inputs?.length || run.images?.length || run.snapshot?.filter(node => node.type === 'image').length || sources().length || 1;
-  const count = describe ? 1 : upscale ? modelCount || (control ? Math.min(maxExtractImages, imageCount()) * perInput : imageCount())
+  const controlCount = control && Number.isInteger(run.outputCount) && run.outputCount > 0 && run.outputCount <= maxExtractImages * maxControlCount && run.outputCount;
+  const count = describe ? 1 : upscale ? modelCount || controlCount || (control || mapCount ? (run.controlCombine ? 1 : Math.min(maxExtractImages, imageCount())) * perInput : imageCount())
     : isSiteGenerator(run.provider) ? run.variants || 1 : Math.max(run.variants || 1, codexImageActive(run) ? outputIds.length + 1 : 1);
   const target = run.target || prompt, inputs = run.snapshot ? run.snapshot.filter(node => node.type === 'image') : sources();
+  const maps = control ? inputs.filter(node => run.controlRoles?.[node.id] !== 'reference') : inputs;
+  const sizedInputs = maps.length ? maps : inputs;
   // A shape the run asked for and its generator uses (run.settings, written when it started) is the shape it will have.
   const chosen = ratioAspect(video ? run.settings?.applied?.videoAspectRatio : run.settings?.applied?.aspectRatio);
   return Array.from({ length: count }, (_, slot) => ({ type: describe ? 'text' : video ? 'video' : model3d ? 'model' : 'image',
-    aspect: model3d ? 1 : upscale ? knownAspect(inputs[Math.floor(slot / perInput)]) || 1 : chosen || knownAspect(target) || knownAspect(inputs.length === 1 ? inputs[0] : null) || 1 }));
+    aspect: model3d ? 1 : upscale ? knownAspect(sizedInputs[control && run.controlCombine ? 0 : Math.floor(slot / perInput)]) || 1 : chosen || knownAspect(target) || knownAspect(inputs.length === 1 ? inputs[0] : null) || 1 }));
 }
 
 // A prompt's text and Inputs row are estimated as the canvas draws them, so a server without browser measurements agrees.

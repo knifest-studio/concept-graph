@@ -21,6 +21,7 @@ const meshRows = mesh => [
   mesh.version && { key: 'version', label: t('Model'), value: model3dVersionSpecs[mesh.version]?.name || mesh.version },
   mesh.texture && { key: 'texture', label: t('Texture'), value: t(textureNames[mesh.texture]) },
   typeof mesh.pbr === 'boolean' && { key: 'pbr', label: t('PBR materials'), value: mesh.pbr ? t('On') : t('Off') },
+  typeof mesh.delight === 'boolean' && { key: 'delight', label: t('Remove baked lighting'), value: mesh.delight ? t('On') : t('Off') },
   mesh.geometry && { key: 'geometry', label: t('Geometry'), value: mesh.geometry === 'detailed' ? t('Detailed') : t('Standard') },
   typeof mesh.quad === 'boolean' && { key: 'topology', label: t('Topology'), value: mesh.quad ? t('Quad') : t('Triangle') },
   mesh.faces !== undefined && { key: 'faces', label: t('Target faces'), value: formatCount(mesh.faces) },
