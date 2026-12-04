@@ -2,7 +2,7 @@
 // Series are in a fixed order, so a colour always means the same thing however the view is filtered.
 export const spendingGroups = Object.freeze({
   kind: Object.freeze(['nano', 'gpt', 'describe', 'upscale', 'model3d', 'video', 'extract', 'pose', 'controlnet', 'earlier']),
-  provider: Object.freeze(['google', 'openai', 'fal', 'unknown']),
+  provider: Object.freeze(['google', 'openai', 'fal', 'tripo', 'meshy', 'unknown']),
 });
 
 // The series a month spent anything on, most spent first (legend, stacks and table alike); the lump from before the site

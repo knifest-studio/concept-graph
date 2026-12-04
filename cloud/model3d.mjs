@@ -9,16 +9,18 @@ import { NanoError, nanoSettings } from './nano-banana.mjs';
 // fal model schemas and prices read 2026-11-14:
 // https://fal.ai/models/fal-ai/hunyuan-3d/v3.1/pro/image-to-3d/api (Normal, no PBR/extra views/custom face count)
 // https://fal.ai/models/fal-ai/trellis-2/api (1024) and https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5/api (High, PBR GLB).
+// `meshy`: Meshy runs on Meshy's own API (cloud/meshy.mjs) with the site's MESHY_API_KEY, and on fal without it.
 export async function model3dStatus(user, env, directory) {
-  const fal = upscaleSettings(env).fal, tripo = !!env.TRIPO_API_KEY, configured = fal || tripo, allowed = await directory.model3dAllowed(user.email);
-  if (!configured || !allowed) return { configured, allowed, tripo };
+  const fal = upscaleSettings(env).fal, tripo = !!env.TRIPO_API_KEY, meshy = !!env.MESHY_API_KEY, configured = fal || tripo || meshy, allowed = await directory.model3dAllowed(user.email);
+  if (!configured || !allowed) return { configured, allowed, tripo, meshy };
   const { dailyImages, monthlyUsd } = nanoSettings(env), { usedToday, teamSpentUsd, paused } = await directory.nanoUsage(user.email);
-  const pause = fal && tripo ? undefined : paused?.[tripo ? 'tripo' : 'fal'];
-  return { configured, allowed, tripo, dailyImages, usedToday, monthlyUsd, teamSpentUsd: Math.round(teamSpentUsd * 100) / 100,
-    ...(pause ? { paused: pause } : {}), ...(fal && paused?.fal ? { falPaused: paused.fal } : {}), ...(tripo && paused?.tripo ? { tripoPaused: paused.tripo } : {}) };
+  // A pause stops 3D for everyone only when its key is the site's only 3D key.
+  const keys = [fal && 'fal', tripo && 'tripo', meshy && 'meshy'].filter(Boolean), pause = keys.length === 1 ? paused?.[keys[0]] : undefined;
+  return { configured, allowed, tripo, meshy, dailyImages, usedToday, monthlyUsd, teamSpentUsd: Math.round(teamSpentUsd * 100) / 100,
+    ...(pause ? { paused: pause } : {}), ...(fal && paused?.fal ? { falPaused: paused.fal } : {}), ...(tripo && paused?.tripo ? { tripoPaused: paused.tripo } : {}), ...(meshy && paused?.meshy ? { meshyPaused: paused.meshy } : {}) };
 }
-export function model3dRequest(graph, nodeId, { tripoApi = false } = {}) {
-  const { target, images } = runInputs(graph, nodeId), resolved = resolveModel3d(target, images, { tripoApi });
+export function model3dRequest(graph, nodeId, { tripoApi = false, meshyApi = false } = {}) {
+  const { target, images } = runInputs(graph, nodeId), resolved = resolveModel3d(target, images, { tripoApi, meshyApi });
   if (resolved.blocked) throw new NanoError('bad_request', resolved.issues[0].reason);
   return { model3d: true, target, images, resolved };
 }

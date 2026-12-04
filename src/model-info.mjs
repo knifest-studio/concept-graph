@@ -1,6 +1,6 @@
 import { LineBasicMaterial, LineSegments, WireframeGeometry } from 'three';
 import { imageName, modelNames } from '../graph.mjs';
-import { model3dModels, model3dVersionSpecs } from './model3d-generation.mjs';
+import { meshyApiEndpoint, model3dModels, model3dVersionSpecs } from './model3d-generation.mjs';
 import { retopoEndpoints } from './retopo-generation.mjs';
 import { boardAuthor } from './annotations.mjs';
 import { formatDuration } from './image-info.mjs';
@@ -27,10 +27,14 @@ const meshRows = mesh => [
   mesh.resolution !== undefined && { key: 'resolution', label: t('Resolution'), value: String(mesh.resolution) },
   mesh.tier && { key: 'tier', label: t('Quality'), value: t(tierNames[mesh.tier] || mesh.tier) },
   mesh.pose && { key: 'pose', label: t('Pose'), value: mesh.pose === 't-pose' ? t('T-pose') : t('A-pose') },
+  mesh.detail && { key: 'detail', label: t('Detail'), value: mesh.detail === 'standard' ? t('Standard') : `Ultra ${mesh.detail.toUpperCase()}` },
+  typeof mesh.optimize === 'boolean' && { key: 'optimize', label: t('Optimize'), value: mesh.optimize ? t('On') : t('Off') },
+  mesh.textureResolution && { key: 'textureResolution', label: t('Texture resolution'), value: mesh.textureResolution.toUpperCase() },
   mesh.seed !== undefined && { key: 'seed', label: t('Seed'), value: String(mesh.seed) },
 ].filter(Boolean);
 
 const topologyNames = { triangle: 'Triangle', quad: 'Quad', ngon: 'N-gons' };
+const presetNames = { ultra: 'Ultra detail', high: 'High detail', medium: 'Medium detail', low: 'Low detail' };
 const retopoRows = settings => [
   settings.version && { key: 'version', label: t('Tripo version'), value: settings.version },
   settings.topology && { key: 'topology', label: t('Topology'), value: t(topologyNames[settings.topology]) },
@@ -38,12 +42,14 @@ const retopoRows = settings => [
   typeof settings.uv === 'boolean' && { key: 'uv', label: t('Unwrap UVs'), value: settings.uv ? t('On') : t('Off') },
   typeof settings.bake === 'boolean' && { key: 'bake', label: t('Keep textures'), value: settings.bake ? t('On') : t('Off') },
   settings.resolution && { key: 'resolution', label: t('Resolution'), value: settings.resolution === 'High' ? t('High detail') : t('Basic detail') },
+  settings.preset && { key: 'preset', label: t('Detail'), value: t(presetNames[settings.preset] || settings.preset) },
 ].filter(Boolean);
 
 export function modelInfo(node, run, { stats, formatDate = value => new Date(value).toLocaleString(language()) } = {}) {
   const data = node.data, mesh = data.meshSettings || {}, retopo = data.retopoSettings, modelId = value => Object.hasOwn(model3dModels, value) ? model3dModels[value] : undefined;
   const version = Object.hasOwn(model3dVersionSpecs, mesh.version) ? model3dVersionSpecs[mesh.version] : undefined;
-  const model = version?.endpoint ? (mesh.views && version.viewsEndpoint) || version.endpoint : version ? mesh.views && version.tripoModel ? `tripo/${version.tripoModel}/multiview-to-model` : `${version.path}/${mesh.views ? 'multiview' : 'image'}-to-3d`
+  // A model from Meshy's own API keeps its task (cloud/meshy.mjs); the same Meshy model on fal has none.
+  const model = data.meshyTask && version?.meshyModel ? meshyApiEndpoint(mesh.version, !!mesh.views) : version?.endpoint ? (mesh.views && version.viewsEndpoint) || version.endpoint : version ? mesh.views && version.tripoModel ? `tripo/${version.tripoModel}/multiview-to-model` : `${version.path}/${mesh.views ? 'multiview' : 'image'}-to-3d`
     : (retopo && retopoEndpoints[retopo.retopo]) || modelId(data.modeler) || run?.model || modelId(run?.modeler);
   const created = data.createdAt || run?.finishedAt || run?.startedAt, author = boardAuthor(data.author) || boardAuthor(run?.by);
   const duration = run?.startedAt && run?.finishedAt ? formatDuration(Date.parse(run.finishedAt) - Date.parse(run.startedAt)) : undefined;

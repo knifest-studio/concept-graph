@@ -22,7 +22,10 @@ test('the chart gets every day of the month, split by kind or by provider, for e
   assert.deepEqual(spendingDays(rows, { month: '2026-11', email: 'a@studio.example' }).filter(day => day.usd).map(day => day.day), ['2026-11-02', '2026-11-17', '2026-11-22']);
   assert.equal(spendingDays(rows, { month: '2024-02' }).length, 29);
   assert.equal(spendingDays(undefined, { month: '2026-11' }).reduce((sum, day) => sum + day.usd, 0), 0);
-  assert.deepEqual(spendingGroups.provider, ['google', 'openai', 'fal', 'unknown']);
+  assert.deepEqual(spendingGroups.provider, ['google', 'openai', 'fal', 'tripo', 'meshy', 'unknown']);
+  // Tripo and Meshy bill their own keys, so they get their own series rather than joining “not recorded”.
+  const direct = [{ day: '2026-11-20', email: 'a@studio.example', kind: 'model3d', provider: 'meshy', usd: .6 }, { day: '2026-11-20', email: 'a@studio.example', kind: 'model3d', provider: 'tripo', usd: .82 }];
+  assert.deepEqual(spendingDays(direct, { month: '2026-11', group: 'provider' })[19].parts, { meshy: .6, tripo: .82 });
 });
 
 test('the active-day average leaves out days under the threshold and days still to come', () => {

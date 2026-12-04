@@ -1,6 +1,6 @@
 import { isVideo, videoTask, videoModels, videoRoles, clipRoles, videoAspects, videoResolutions, videoSpeeds, rolesForVideoInput, roleVideoInputs, resolveVideo } from '../src/video-generation.mjs';
-import { meshInputModes, meshPoses, meshResolutions, meshTextures, meshViews, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, modelerOf, modelSpecs, newModeler, resolveModel3d, rodinTiers, model3dVersionSpecs } from '../src/model3d-generation.mjs';
-import { isRetopo, retopoTask, retopoDefaults, retopoProviders, retopoVersions, retopoTopologies, retopoResolutions, maxRetopoModels, resolveRetopo } from '../src/retopo-generation.mjs';
+import { meshInputModes, meshPoses, meshResolutions, meshTextures, meshViews, meshyDetails, meshyTextureResolutions, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, modelerOf, modelSpecs, newModeler, resolveModel3d, rodinTiers, model3dVersionSpecs } from '../src/model3d-generation.mjs';
+import { isRetopo, retopoTask, retopoDefaults, retopoPresets, retopoProviders, retopoVersions, retopoTopologies, retopoResolutions, maxRetopoModels, resolveRetopo } from '../src/retopo-generation.mjs';
 import { connectedSources, imageWidths, modelSource, nameImageConnections, videoConnectionInputs, videoSource, isSplit, maxSplitImages, splitGrid, splitTask, extractModes, extractTask, extractUsd, isExtract, maxExtractImages, extractModeOf } from '../graph.mjs';
 import { controlModes, controlSettings, controlnetTask, controlnetUsdPerMegapixel, isControlNet, isImageControl, isPose, maxControlCount, poseTask, poseUsd } from '../graph.mjs';
 // What an agent connected over MCP may do. It acts as the person who connected it, with that person's role on each
@@ -73,15 +73,19 @@ function setGeneration(data, args) {
 }
 const modelerArg = choice('3D generator', Object.values(modelers));
 const model3dSettings = {
-  version: choice('Model version: h3.1 for Tripo HD, p2 or p1 for Tripo Smart Mesh, v7.1 for Meshy High Detail, t2.5 or t2 for Meshy Smart Topology', Object.keys(model3dVersionSpecs)), texture: choice('Texture quality', meshTextures), pbr: boolean('Generate PBR materials'),
+  version: choice('Model version: h3.1 for Tripo HD, p2 or p1 for Tripo Smart Mesh, v7.1 (or v6, v6-lite on Meshy’s own API) for Meshy High Detail, t2.5 or t2 for Meshy Smart Topology', Object.keys(model3dVersionSpecs)), texture: choice('Texture quality', meshTextures), pbr: boolean('Generate PBR materials'),
   geometry: choice('Tripo H3.1 geometry quality', ['standard', 'detailed']), quad: boolean('Request quad topology'), faces: integer('Target faces, clamped by model and topology; null means automatic', { minimum: 1, maximum: 5000000 }),
   count: integer('Models per image or combined set', { enum: model3dCounts }), inputs: choice('Separate models or combined views (Tripo H3.1, Smart Mesh, Meshy 7.1, Hunyuan, Rodin; Meshy 7.1 needs only which image is front)', meshInputModes),
   resolution: integer('TRELLIS 2 resolution', { enum: meshResolutions }), tier: choice('Rodin quality tier', Object.keys(rodinTiers)), pose: choice('Meshy pose: as-is keeps the drawn pose, a-pose or t-pose for rigging', meshPoses),
+  detail: choice('Meshy 7.1 geometry on Meshy’s own API: standard, 2k (Ultra) or 4k (Ultra, one image only); Ultra adds $0.10', meshyDetails),
+  optimize: boolean('Meshy on its own API: remesh to quad/triangle and faces (default true); false keeps the full generated high-poly mesh'),
+  textureResolution: choice('Meshy texture size on its own API: 2k (default), 4k or 8k', meshyTextureResolutions),
   views: object({}, [], { description: 'Set views by connected image ID. Null resets a view or the whole map. Unassigned views follow front, left, back, right in connection order.', maxProperties: maxModel3dImages, propertyNames: itemId, additionalProperties: nullable(choice('View of this image', meshViews)) }),
 };
 const model3dArgs = { modeler: modelerArg, settings: object(Object.fromEntries(Object.entries(model3dSettings).map(([key, schema]) => [key, nullable(schema)])), [], { description: '3D settings to change. A default value or null resets that setting.' }),
   settingsHidden: boolean('Hide the 3D settings on the card') };
-const model3dSetup = async (args, env) => ({ fal: upscaleSettings(env).fal, tripo: !!env.TRIPO_API_KEY });
+const model3dSetup = async (args, env) => ({ fal: upscaleSettings(env).fal, tripo: !!env.TRIPO_API_KEY, meshy: !!env.MESHY_API_KEY });
+const model3dApis = prepared => ({ tripoApi: !!prepared?.tripo, meshyApi: !!prepared?.meshy });
 function setModel3d(data, args, imageIds) {
   if (args.modeler !== undefined) data.modeler = args.modeler;
   if (args.settingsHidden === true) data.settingsHidden = true;
@@ -101,7 +105,7 @@ function setModel3d(data, args, imageIds) {
   }
   return data;
 }
-const retopoProvider = choice('Retopology provider (default Tripo)', Object.values(retopoProviders));
+const retopoProvider = choice('Retopology provider (default Tripo; meshy is Meshy Remesh on the site’s Meshy key)', Object.values(retopoProviders));
 const retopoSettings = object({
   version: nullable(choice('Tripo algorithm version', retopoVersions)),
   topology: nullable(choice('Polygon type', retopoTopologies)),
@@ -109,6 +113,7 @@ const retopoSettings = object({
   uv: nullable(boolean('Unwrap UVs with Tripo v3.0')),
   bake: nullable(boolean('Bake source textures onto the simplified mesh')),
   resolution: nullable(choice('Rodin texture resolution', retopoResolutions)),
+  preset: nullable(choice('Meshy adaptive detail instead of faces: ultra, high, medium or low', Object.keys(retopoPresets))),
 }, [], { description: 'Retopology settings to change. A default value or null resets that setting.' });
 function setRetopo(data, { provider, settings, settingsHidden }) {
   if (provider === retopoProviders.tripo) delete data.retopoProvider;
@@ -227,7 +232,7 @@ async function assetsExist(env, assets = []) {
 }
 const templateOf = (ctx, value) => ctx.templates.find(item => item.id === value) || fail('Custom node not found. Use list_templates.');
 
-define('whoami', 'Show who this agent is signed in as, generator setup and access, and the shared allowance left today. model3d.tripo says whether Tripo Retopology and Smart Mesh multiview are configured.', {}, [], { access: 'view', account: true });
+define('whoami', 'Show who this agent is signed in as, generator setup and access, and the shared allowance left today. model3d.tripo says whether Tripo Retopology and Smart Mesh multiview are configured; model3d.meshy whether Meshy runs on Meshy’s own API (Ultra detail, Optimize, texture sizes, Meshy 6, Meshy Remesh).', {}, [], { access: 'view', account: true });
 define('list_boards', 'List the cloud boards this person can open, newest first, with their role on each (owner, edit or view).', {}, [], { access: 'view', account: true });
 define('create_board', 'Create an empty private board owned by this person.', { name: text('Board name', { minLength: 1, maxLength: 80 }) }, ['name'], { account: true });
 define('rename_board', 'Rename a board. Only its owner can.', { boardId, name: text('New board name', { minLength: 1, maxLength: 80 }) }, ['boardId', 'name'], { account: true });
@@ -282,21 +287,22 @@ define('add_video_node', 'Add one Video generator with a model picker (minimax, 
       for (const source of ids) graph.edges.push({ id: id(), source, target: added.nodeId });
       return { ...added, generation: resolveVideo({ data }, roleVideoInputs({ data }, inputs.map((input, index) => ({ ...videoSource(found.get(input.nodeId)), number: index + 1 })))) };
     } });
-define('add_model3d_node', 'Add a 3D generator with up to 4 image nodes on one page. Leave out imageIds to connect images later. Generate separately per image or combine 2–4 views with Tripo H3.1, Smart Mesh P2/P1, Hunyuan or Rodin. count repeats each call 1, 2 or 4 times. Run with start_run on shared daily and monthly limits. Only Smart Mesh multiview uses the site’s Tripo API key. Its prices are estimates until actual credits are reported. A quad model can download as FBX. Per model, Tripo H3.1 (default) costs $0.20 without texture, $0.30 standard, $0.40 HD, plus $0.20 detailed geometry and $0.05 quads. Tripo Smart Mesh P2 costs $1.00/$1.10/$1.20/$1.30 for none/standard/HD/8K, with quads included. P1 costs $0.40 without texture or $0.50 with. Meshy 7.1 costs $0.80 untextured or $1.20 textured (quads or triangles up to 300,000 faces, A/T pose, 1–4 images with the front first); Meshy T2.5 costs $0.20 or $0.60 (low-poly triangles up to 30,000, parts split, one image). Hunyuan costs $0.375, plus $0.15 each for PBR, extra views and a custom face count (40,000–1,500,000); no texture is allowed. TRELLIS costs $0.25/$0.30/$0.35 at resolution 512/1024/1536, and faces there means vertices (5,000–2,000,000). Rodin costs $0.40 with tier, PBR or shaded or no texture, and fixed quad or triangle counts.',
+define('add_model3d_node', 'Add a 3D generator with up to 4 image nodes on one page. Leave out imageIds to connect images later. Generate separately per image or combine 2–4 views with Tripo H3.1, Smart Mesh P2/P1, Hunyuan or Rodin. count repeats each call 1, 2 or 4 times. Run with start_run on shared daily and monthly limits. Only Smart Mesh multiview uses the site’s Tripo API key. Its prices are estimates until actual credits are reported. A quad model can download as FBX. Per model, Tripo H3.1 (default) costs $0.20 without texture, $0.30 standard, $0.40 HD, plus $0.20 detailed geometry and $0.05 quads. Tripo Smart Mesh P2 costs $1.00/$1.10/$1.20/$1.30 for none/standard/HD/8K, with quads included. P1 costs $0.40 without texture or $0.50 with. Meshy 7.1 costs $0.80 untextured or $1.20 textured (quads or triangles up to 300,000 faces, A/T pose, 1–4 images with the front first); Meshy T2.5 costs $0.20 or $0.60 (low-poly triangles up to 30,000, parts split, one image). With the site’s Meshy key (whoami model3d.meshy) Meshy runs on Meshy’s own API in credits at $0.02: 7.1 and 6 cost $0.40 a mesh, 6 Lite, T2.5 and T2 $0.10, plus $0.20 for a 2K/4K texture or $0.30 for 8K and $0.10 for Ultra detail; settings detail, optimize (false keeps the high-poly mesh) and textureResolution apply there, and prices settle at reported credits. Hunyuan costs $0.375, plus $0.15 each for PBR, extra views and a custom face count (40,000–1,500,000); no texture is allowed. TRELLIS costs $0.25/$0.30/$0.35 at resolution 512/1024/1536, and faces there means vertices (5,000–2,000,000). Rodin costs $0.40 with tier, PBR or shaded or no texture, and fixed quad or triangle counts.',
   { imageIds: array('Connected image nodes in order', itemId, { maxItems: maxModel3dImages, uniqueItems: true }), ...model3dArgs,
     position: at, pageId }, [], { prepare: model3dSetup, run: ctx => {
     const { args, graph } = ctx, imageIds = args.imageIds || [], found = ensure(graph.nodes, imageIds, 'Node');
     if (imageIds.some(nodeId => found.get(nodeId).type !== 'image')) fail('Connect image nodes to turn into 3D.');
     const page = targetPage(graph, args.pageId, imageIds), source = found.get(imageIds[0]);
     const data = setModel3d({ text: '', task: model3dTask, modeler: newModeler }, args, imageIds);
-    const tripoApi = !!ctx.prepared.tripo, resolved = resolveModel3d({ data }, imageIds.map(nodeId => ({ nodeId })), { tripoApi });
+    const { tripoApi, meshyApi } = model3dApis(ctx.prepared), resolved = resolveModel3d({ data }, imageIds.map(nodeId => ({ nodeId })), { tripoApi, meshyApi });
     if (resolved.provider === 'tripo' && !tripoApi) fail(model3dReasons.viewsTripoKey);
+    if (resolved.spec.meshyOnly && !meshyApi) fail(model3dReasons.meshyKey);
     if (resolved.provider === 'fal' && !ctx.prepared.fal) fail('3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.');
     const added = addNode(ctx, 'text', data, page, args.position || (source && { x: Math.round(source.position.x + sizeOf(source).width + 90), y: Math.round(source.position.y) }), { author: false });
     for (const nodeId of imageIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
     return { ...added, generation: resolved };
   } });
-define('add_retopo_node', 'Add a Retopology node fed by up to four GLB or FBX model nodes on one page. Use start_run to make one low-poly model per input on the shared 3D allowance. Tripo costs $0.10–$0.40 per model and uses the site Tripo key. Rodin Low Poly costs $0.20 per model and uses fal.ai.',
+define('add_retopo_node', 'Add a Retopology node fed by up to four GLB or FBX model nodes on one page. Use start_run to make one low-poly model per input on the shared 3D allowance. Tripo costs $0.10–$0.40 per model and uses the site Tripo key. Rodin Low Poly costs $0.20 per model and uses fal.ai. Meshy Remesh (provider meshy) costs $0.10 per model on the site Meshy key: quads or triangles at 100–300,000 faces (default 30,000) or a preset, textures kept; a model Meshy made in the last 3 days goes by its Meshy task, others by link. This is how a high-poly Meshy model gets optimized.',
   { modelIds: array('Connected model nodes in order', itemId, { maxItems: maxRetopoModels, uniqueItems: true }), provider: retopoProvider, settings: retopoSettings,
     settingsHidden: model3dArgs.settingsHidden, position: at, pageId }, [], { prepare: model3dSetup, run: ctx => {
     const { args, graph } = ctx, modelIds = args.modelIds || [], found = ensure(graph.nodes, modelIds, 'Node');
@@ -305,7 +311,7 @@ define('add_retopo_node', 'Add a Retopology node fed by up to four GLB or FBX mo
     const data = setRetopo({ text: '', task: retopoTask }, args);
     const added = addNode(ctx, 'text', data, page, args.position || (source && { x: Math.round(source.position.x + sizeOf(source).width + 90), y: Math.round(source.position.y) }), { author: false });
     for (const nodeId of modelIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
-    return { ...added, generation: resolveRetopo({ data }, modelIds.map(nodeId => modelSource(found.get(nodeId))), { tripoApi: ctx.prepared.tripo }) };
+    return { ...added, generation: resolveRetopo({ data }, modelIds.map(nodeId => modelSource(found.get(nodeId))), model3dApis(ctx.prepared)) };
   } });
 define('add_model_node', 'Place an uploaded GLB on a cloud board. No generator access or cost. Optional poster must be an image asset from upload_image.',
   { asset: modelAssetId, poster: assetId, name: text('Visible model name; made unique', { minLength: 1, maxLength: 120 }), fileName: text('Original GLB file name', { minLength: 1, maxLength: 1000 }), position: at, pageId }, ['asset'], {
@@ -525,13 +531,13 @@ define('update_node', 'Edit, move, restack or fold a node. Set controlMode and c
       const images = new Set(graph.nodes.filter(node => node.type === 'image').map(node => node.id));
       const sources = connectedSources(graph.edges, item.id).filter(id => images.has(id));
       setModel3d(data, args, sources);
-      return { nodeId: item.id, generation: resolveModel3d(item, sources.map(nodeId => ({ nodeId })), { tripoApi: !!ctx.prepared?.tripo }) };
+      return { nodeId: item.id, generation: resolveModel3d(item, sources.map(nodeId => ({ nodeId })), model3dApis(ctx.prepared)) };
     }
     if (retopo) {
       setRetopo(data, { ...args, settings: args.retopoSettings });
       const models = new Map(graph.nodes.filter(node => node.type === 'model').map(node => [node.id, node]));
       const sources = connectedSources(graph.edges, item.id).filter(id => models.has(id)).map(id => modelSource(models.get(id)));
-      return { nodeId: item.id, generation: resolveRetopo(item, sources, { tripoApi: !!ctx.prepared?.tripo }) };
+      return { nodeId: item.id, generation: resolveRetopo(item, sources, model3dApis(ctx.prepared)) };
     }
     if (video) {
       const inputs = videoConnectionInputs(graph.nodes, graph.edges, item.id);
@@ -716,7 +722,7 @@ define('clear_node_template', 'Turn a prompt made from a custom node back into a
   ctx.graph.nodes = ctx.graph.nodes.map(value => value.id === item.id ? switchNodeTemplate(value, null) : value);
   return { nodeId: item.id };
 } });
-define('start_run', 'Generate as the person’s Generate button would. Video nodes use fal.ai with separate Video access. 3D and Retopology nodes use fal.ai or the Tripo API with shared per-person 3D access. Each video or model uses one daily image and counts toward the team budget. Nano Banana and GPT Image use the team’s API keys and the same daily and monthly limits. Codex runs through the person’s open board with their helper and Codex, or a teammate’s Codex they can use. Results appear beside the node. Poll get_run for status. Extract, Pose and ControlNet process each connected image separately using the team’s fal.ai key. ControlNet can preprocess each input before generating up to four outputs from it. A Split grid node instead cuts its connected images at once, free, and returns the panels it placed (per image: its slideshow group and each panel’s node, file and size) with no runId.', { nodeId: itemId }, ['nodeId'], {
+define('start_run', 'Generate as the person’s Generate button would. Video nodes use fal.ai with separate Video access. 3D and Retopology nodes use fal.ai, the Tripo API or the Meshy API with shared per-person 3D access. Each video or model uses one daily image and counts toward the team budget. Nano Banana and GPT Image use the team’s API keys and the same daily and monthly limits. Codex runs through the person’s open board with their helper and Codex, or a teammate’s Codex they can use. Results appear beside the node. Poll get_run for status. Extract, Pose and ControlNet process each connected image separately using the team’s fal.ai key. ControlNet can preprocess each input before generating up to four outputs from it. A Split grid node instead cuts its connected images at once, free, and returns the panels it placed (per image: its slideshow group and each panel’s node, file and size) with no runId.', { nodeId: itemId }, ['nodeId'], {
   // Only a split node has work here: its images are cut in the Worker before the room places them. Other nodes start a run.
   work: async (env, args, target, room) => {
     if (!isSplit(target)) return undefined;

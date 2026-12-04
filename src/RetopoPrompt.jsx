@@ -5,7 +5,7 @@ import { shallowEqual, nodeStarting } from './canvas-store.mjs';
 import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { lodHandleProps } from './canvas.mjs';
 import { Port } from './port.jsx';
-import { resolveRetopo, retopoProviders, retopoVersions, retopoResolutions } from './retopo-generation.mjs';
+import { resolveRetopo, retopoProviders, retopoVersions, retopoResolutions, retopoPresets } from './retopo-generation.mjs';
 import { formatDuration, runElapsed } from '../timing.mjs';
 import { language, plural, t } from './i18n.mjs';
 import { FacesField } from './FacesField.jsx';
@@ -15,11 +15,13 @@ const noModels = [];
 const busy = run => ['running', 'queued'].includes(run?.status);
 const money = value => value.toFixed(2);
 const count = value => Number(value).toLocaleString(language());
-export const providerLabels = Object.freeze({ tripo: 'Tripo', rodin: 'Rodin Low Poly' });
+export const providerLabels = Object.freeze({ tripo: 'Tripo', rodin: 'Rodin Low Poly', meshy: 'Meshy' });
 const providerTips = {
   tripo: 'Tripo Retopology on Tripo’s own API: v3.0 is the newest and can unwrap UVs; v2.0 Smart and v1.0 Basic are cheaper.',
   rodin: 'Rodin Low Poly on fal: quads, triangles or n-gons, 200–10,000 faces, textures carried over.',
+  meshy: 'Meshy Remesh on Meshy’s own API: quads or triangles, 100–300,000 faces or a detail preset, textures kept.',
 };
+const presetLabels = { ultra: 'Ultra detail', high: 'High detail', medium: 'Medium detail', low: 'Low detail' };
 const versionLabels = { 'v3.0': 'v3.0', 'v2.0': 'v2.0 Smart', 'v1.0': 'v1.0 Basic' };
 const topologyLabels = { triangle: 'Triangles', quad: 'Quads', ngon: 'N-gons' };
 
@@ -36,9 +38,9 @@ export function RetopoPrompt({ id, data, assetUrl, Icon }) {
   const state = useCanvasValue(state => {
     const run = state.latestRun.get(id), active = busy(run);
     return { models: state.retopoInputs?.get(id) || noModels, active, starting: nodeStarting(state.starting, id), runId: run?.id, status: run?.status, error: run?.error, byName: run?.by?.name,
-      timer: active ? formatDuration(runElapsed(run, state.now)) : '', readOnly: state.readOnly, ready: state.model3dReady, note: state.model3dNote, falReady: state.falReady, tripoApi: state.model3dTripo, userName: state.userName };
+      timer: active ? formatDuration(runElapsed(run, state.now)) : '', readOnly: state.readOnly, ready: state.model3dReady, note: state.model3dNote, falReady: state.falReady, tripoApi: state.model3dTripo, meshyApi: state.model3dMeshy, userName: state.userName };
   }, shallowEqual);
-  const resolved = resolveRetopo({ data }, state.models, { tripoApi: state.tripoApi }), { applied, requested, spec, provider } = resolved, pending = state.active || state.starting;
+  const resolved = resolveRetopo({ data }, state.models, { tripoApi: state.tripoApi, meshyApi: state.meshyApi }), { applied, requested, spec, provider } = resolved, pending = state.active || state.starting;
   const light = detail !== 'full', disabled = state.readOnly || pending || light, set = change => canvas.setRetopo(id, change);
   const models = resolved.calls.length, price = money(resolved.usd), name = providerLabels[provider];
   if (data.collapsed) return <NodeContextMenu id={id} type="text" actions={canvas}><article className="collapsed-node lod-node model3d-prompt-collapsed">
@@ -68,8 +70,11 @@ export function RetopoPrompt({ id, data, assetUrl, Icon }) {
     </section>
     <div className="mesh-settings">
       <Segments label={t('Topology')} value={applied.retopoTopology} disabled={disabled} onChange={value => set({ retopoTopology: value === 'quad' ? undefined : value })} options={spec.topologies.map(key => [key, t(topologyLabels[key])])}/>
-      <FacesField value={requested.retopoFaces === undefined ? undefined : applied.retopoFaces} range={[low, high]} start={provider === retopoProviders.rodin ? 4000 : 5000} fallback={provider === retopoProviders.rodin ? 4000 : undefined} label={t('Polycount')}
-        autoTip={provider === retopoProviders.rodin ? undefined : t('{model} picks the polycount itself', { model: 'Tripo' })} disabled={disabled} onChange={value => set({ retopoFaces: value })}/>
+      {/* Meshy's presets set the count from the model's surface (decimation_mode). */}
+      {spec.presets && <label className="mesh-field"><span>{t('Detail')}</span><select value={applied.retopoPreset || 'faces'} disabled={disabled} onChange={event => set({ retopoPreset: event.target.value === 'faces' ? undefined : event.target.value })}>
+        <option value="faces">{t('Face count')}</option>{Object.keys(retopoPresets).map(key => <option key={key} value={key}>{t(presetLabels[key])}</option>)}</select></label>}
+      {!applied.retopoPreset && <FacesField value={requested.retopoFaces === undefined ? undefined : applied.retopoFaces} range={[low, high]} start={spec.defaultFaces || (provider === retopoProviders.rodin ? 4000 : 5000)} fallback={spec.defaultFaces || (provider === retopoProviders.rodin ? 4000 : undefined)} label={t('Polycount')}
+        autoTip={provider === retopoProviders.tripo ? t('{model} picks the polycount itself', { model: 'Tripo' }) : undefined} disabled={disabled} onChange={value => set({ retopoFaces: value })}/>}
       {spec.resolutions && <Segments label={t('Resolution')} value={applied.retopoResolution} disabled={disabled} onChange={value => set({ retopoResolution: value === 'Basic' ? undefined : value })} options={retopoResolutions.map(key => [key, key === 'High' ? t('High detail') : t('Basic detail')])}/>}
       {applied.retopoUv !== undefined && spec.uv?.includes(applied.retopoVersion) && <label className="mesh-check mesh-pbr"><input type="checkbox" checked={applied.retopoUv} disabled={disabled} onChange={event => set({ retopoUv: event.target.checked ? undefined : false })}/>{t('Unwrap UVs')}</label>}
       {applied.retopoBake !== undefined && (spec.bake === true || spec.bake.includes(applied.retopoVersion)) && <label className="mesh-check mesh-pbr"><input type="checkbox" checked={applied.retopoBake} disabled={disabled} onChange={event => set({ retopoBake: event.target.checked ? undefined : false })}/>{t('Keep textures')}</label>}

@@ -18,7 +18,7 @@ const callSource = value => ['agent', 'browser'].includes(value) ? value : null;
 export const spendKinds = ['nano', 'gpt', 'describe', 'upscale', 'model3d', 'video', 'extract', 'pose', 'controlnet'];
 const spendKind = kind => spendKinds.includes(kind) ? kind : null;
 // Whose key a paid call ran on, for the Spending chart's split by bill; rows from before Nov 23 2026 have none.
-export const spendProviders = ['google', 'openai', 'fal', 'tripo'];
+export const spendProviders = ['google', 'openai', 'fal', 'tripo', 'meshy'];
 const spendProvider = provider => spendProviders.includes(provider) ? provider : null;
 // The provider of a row, or of an older row whose kind ran on one key only; older upscales and descriptions stay unknown.
 const providerOf = `COALESCE(provider, CASE kind WHEN 'nano' THEN 'google' WHEN 'gpt' THEN 'openai' WHEN 'model3d' THEN 'fal' WHEN 'video' THEN 'fal' WHEN 'extract' THEN 'fal' WHEN 'pose' THEN 'fal' WHEN 'controlnet' THEN 'fal' END)`;

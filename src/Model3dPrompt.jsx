@@ -5,7 +5,7 @@ import { shallowEqual, nodeStarting } from './canvas-store.mjs';
 import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { lodHandleProps } from './canvas.mjs';
 import { Port } from './port.jsx';
-import { resolveModel3d, model3dCounts, model3dVersions, meshViews, meshPoses, model3dVersionSpecs, modelers, rodinFaceOptions } from './model3d-generation.mjs';
+import { resolveModel3d, model3dCounts, model3dVersions, meshViews, meshPoses, meshyDetails, meshyTextureResolutions, model3dVersionSpecs, modelers, rodinFaceOptions } from './model3d-generation.mjs';
 import { formatDuration, runElapsed } from '../timing.mjs';
 import { language, plural, t } from './i18n.mjs';
 import { FacesField } from './FacesField.jsx';
@@ -48,6 +48,9 @@ const textureLabels = { none: 'No texture', standard: 'Standard', detailed: 'HD'
 const viewLabels = { front: 'Front', left: 'Left side', back: 'Back', right: 'Right side' };
 const poseLabels = { 'as-is': 'As drawn', 'a-pose': 'A-pose', 't-pose': 'T-pose' };
 const tierLabels = { 'extreme-low': 'Lowest detail', low: 'Low detail', medium: 'Medium detail', high: 'High detail', 'extreme-high': 'Highest detail' };
+// Meshy's own API (src/model3d-generation.mjs meshyVersions): Ultra geometry and texture sizes.
+const detailLabels = { standard: ['Standard'], '2k': ['Ultra 2K', 'Finer geometry, +$0.10 a model'], '4k': ['Ultra 4K', 'The finest geometry, +$0.10 a model. Without Optimize it can pass the board’s 80 MB limit.'] };
+const meshyTextureLabels = { none: 'No texture', '2k': '2K', '4k': '4K', '8k': '8K' };
 const count = value => Number(value).toLocaleString(language());
 
 // One choice from a short list, as a row of buttons. A choice with a single option is a fact about the model, so it
@@ -76,16 +79,16 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
   const state = useCanvasValue(state => {
     const run = state.latestRun.get(id), active = busy(run);
     return { images: state.model3dInputs?.get(id) || noImages, active, starting: nodeStarting(state.starting, id), runId: run?.id, status: run?.status, error: run?.error, byName: run?.by?.name,
-      timer: active ? formatDuration(runElapsed(run, state.now)) : '', readOnly: state.readOnly, ready: state.model3dReady, note: state.model3dNote, falReady: state.falReady, tripoApi: state.model3dTripo, userName: state.userName };
+      timer: active ? formatDuration(runElapsed(run, state.now)) : '', readOnly: state.readOnly, ready: state.model3dReady, note: state.model3dNote, falReady: state.falReady, tripoApi: state.model3dTripo, meshyApi: state.model3dMeshy, userName: state.userName };
   }, shallowEqual);
-  const resolved = resolveModel3d({ data }, state.images, { tripoApi: state.tripoApi }), { applied, requested, spec, modeler } = resolved, pending = state.active || state.starting;
+  const resolved = resolveModel3d({ data }, state.images, { tripoApi: state.tripoApi, meshyApi: state.meshyApi }), { applied, requested, spec, modeler } = resolved, pending = state.active || state.starting;
   const light = detail !== 'full', disabled = state.readOnly || pending || light, set = change => canvas.setModel3d(id, change);
   const models = resolved.calls.length, price = money(resolved.usd), version = resolved.version ? `${modelerLabels[modeler]} ${spec.name}` : modelerLabels[modeler];
   if (data.collapsed) return <NodeContextMenu id={id} type="text" actions={canvas}><article className="collapsed-node lod-node model3d-prompt-collapsed">
     <i {...lodHandleProps('target')}/><Icon name="cube" size={26}/>{pending && <span className="collapsed-run-dot"/>}
     {!light && <button type="button" className="collapsed-node-expand nodrag" aria-label={t('Expand node')} data-tooltip={t('Expand node')} onClick={() => canvas.toggleNodeCollapsed(id)}><Icon name="expand" size={15}/></button>}<i {...lodHandleProps('source')}/>
   </article></NodeContextMenu>;
-  const unset = !state.falReady, blocked = unset || !state.ready || resolved.blocked;
+  const unset = resolved.provider === 'fal' && !state.falReady, blocked = unset || !state.ready || resolved.blocked, remesh = applied.meshOptimize !== false;
   const runTip = unset ? t('3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.') : !state.ready ? state.note : resolved.blocked ? t(resolved.issues[0].reason)
     : t('Generate {models} with {model} · about ${price}', { models: plural(models, '{count} model', '{count} models'), model: version, price });
   const canCancel = state.starting || state.byName === state.userName, views = resolved.views, versions = model3dVersions(modeler);
@@ -126,15 +129,20 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
       {views && spec.views === 'images' && state.images.length > 1 && <small className="mesh-note">{t('{model} works out which side each image shows.', { model: modelerLabels[modeler] })}</small>}
     </section>
     <div className="mesh-settings">
-      {spec.textures && <label className="mesh-field"><span>{t('Texture')}</span><select value={applied.meshTexture} disabled={disabled} onChange={event => set({ meshTexture: event.target.value })}>{spec.textures.map(key => <option key={key} value={key}>{t(textureLabels[key])}</option>)}</select></label>}
+      {applied.meshDetail && <Segments label={t('Detail')} value={applied.meshDetail} disabled={disabled} onChange={value => set({ meshDetail: value === 'standard' ? undefined : value })}
+        options={(views ? meshyDetails.slice(0, 2) : meshyDetails).map(key => [key, t(detailLabels[key][0]), detailLabels[key][1] && t(detailLabels[key][1])])}/>}
+      {spec.textures && (resolved.provider === 'meshy' ? <label className="mesh-field"><span>{t('Texture')}</span><select value={applied.meshTexture === 'none' ? 'none' : applied.meshTextureResolution} disabled={disabled}
+        onChange={event => set(event.target.value === 'none' ? { meshTexture: 'none' } : { meshTexture: undefined, meshTextureResolution: event.target.value === '2k' ? undefined : event.target.value })}>{['none', ...meshyTextureResolutions].map(key => <option key={key} value={key}>{t(meshyTextureLabels[key])}</option>)}</select></label>
+        : <label className="mesh-field"><span>{t('Texture')}</span><select value={applied.meshTexture} disabled={disabled} onChange={event => set({ meshTexture: event.target.value })}>{spec.textures.map(key => <option key={key} value={key}>{t(textureLabels[key])}</option>)}</select></label>)}
       {spec.pbr && applied.meshTexture !== 'none' && <label className="mesh-check mesh-pbr"><input type="checkbox" checked={applied.meshPbr} disabled={disabled} onChange={event => set({ meshPbr: event.target.checked })}/>{t('PBR materials')}</label>}
       {spec.tiers && <label className="mesh-field mesh-tier"><span>{t('Quality')}</span><select value={applied.meshTier} disabled={disabled} onChange={event => set({ meshTier: event.target.value === 'high' ? undefined : event.target.value })}>{spec.tiers.map(key => <option key={key} value={key}>{t(tierLabels[key])}</option>)}</select></label>}
       {spec.poses && <Segments label={t('Pose')} value={applied.meshPose} disabled={disabled} onChange={value => set({ meshPose: value === 'as-is' ? undefined : value })} options={meshPoses.map(key => [key, t(poseLabels[key])])}/>}
       {spec.resolutions && <Segments label={t('Resolution')} value={applied.meshResolution} disabled={disabled} onChange={value => set({ meshResolution: value === 1024 ? undefined : value })} options={spec.resolutions.map(value => [value, String(value)])}/>}
       {spec.geometry && <Segments label={t('Geometry')} value={applied.meshGeometry} disabled={disabled} onChange={value => set({ meshGeometry: value })} options={[['standard', t('Standard')], ['detailed', t('Detailed'), t('Finer geometry, +$0.20 a model')]]}/>}
-      <Segments label={t('Topology')} value={applied.meshQuad ? 'quad' : 'triangle'} disabled={disabled} onChange={value => set({ meshQuad: value === 'quad' })}
-        options={[['triangle', t('Triangles')], ...spec.quad ? [['quad', t('Quads'), modeler === modelers.tripo ? t('Quad mesh, +$0.05 a model, downloads as FBX') : modeler === modelers.rodin ? t('Quad-based mesh; the GLB stores it as triangles') : t('Quad mesh at no extra cost, downloads as FBX')]] : []]}/>
-      {(spec.faces || spec.faceOptions) && <Polycount resolved={resolved} disabled={disabled} set={set} name={modelerLabels[modeler]}/>}
+      {applied.meshOptimize !== undefined && <label className="mesh-check mesh-pbr" data-tooltip={t('Remesh to the topology and polycount below. Off keeps the full generated mesh.')}><input type="checkbox" checked={applied.meshOptimize} disabled={disabled} onChange={event => set({ meshOptimize: event.target.checked ? undefined : false })}/>{t('Optimize')}</label>}
+      {remesh && <Segments label={t('Topology')} value={applied.meshQuad ? 'quad' : 'triangle'} disabled={disabled} onChange={value => set({ meshQuad: value === 'quad' })}
+        options={[['triangle', t('Triangles')], ...spec.quad ? [['quad', t('Quads'), modeler === modelers.tripo ? t('Quad mesh, +$0.05 a model, downloads as FBX') : modeler === modelers.rodin ? t('Quad-based mesh; the GLB stores it as triangles') : t('Quad mesh at no extra cost, downloads as FBX')]] : []]}/>}
+      {(spec.faces || spec.faceOptions) && remesh && <Polycount resolved={resolved} disabled={disabled} set={set} name={modelerLabels[modeler]}/>}
     </div>
     <Segments label={t('Generations')} value={applied.meshCount} disabled={disabled} onChange={value => set({ meshCount: value === 1 ? undefined : value })} options={model3dCounts.map(value => [value, String(value)])}/>
     {resolved.issues.filter(issue => !issue.nodeIds.length).map((issue, index) => <small className="mesh-issue" role="alert" key={index}>{t(issue.reason)}</small>)}

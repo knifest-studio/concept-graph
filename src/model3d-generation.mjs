@@ -19,6 +19,11 @@
 // https://fal.ai/models/meshy/t2/image-to-3d/llms.txt (Smart Topology, faster than T2.5: target_polycount 100–15,000 (default
 //   4,000), same inputs and prices). Meshy's own site offers the two as Smart Topology models
 //   (https://docs.meshy.ai/en/webapp/image-to-3d), so the card offers them as versions of one Meshy Smart choice.
+// Meshy's own API with MESHY_API_KEY (read 2026-12-04): https://docs.meshy.ai/en/api/v2/image-to-3d and /multi-image-to-3d.
+//   ai_model meshy-7.1 / meshy-6 / meshy-6-lite / meshy-t2.5 / meshy-t2; geometry_resolution standard / 2k / 4k (Ultra, 7.1
+//   only; Multi-Image standard / 2k); should_remesh with topology and target_polycount 100–300,000; texture_model meshy-7
+//   with texture_resolution 2k / 4k / 8k. Credits (https://docs.meshy.ai/en/api/pricing): mesh 20 (7.1, 6) or 5 (6 Lite,
+//   T2.5, T2); +10 for 2K/4K textures, +15 for 8K; +5 for Ultra geometry. With the key, Meshy runs there; without it, on fal.
 // The other fal models, read 2026-11-27:
 // https://fal.ai/models/fal-ai/hunyuan-3d/v3.1/pro/image-to-3d/llms.txt ($0.375; +$0.15 each for PBR, extra views and a custom
 //   face count; generate_type Geometry = no texture; face_count 40,000–1,500,000; front plus back/left/right views)
@@ -42,17 +47,30 @@ export const tripoVersions = Object.freeze({
   p2: { name: 'P2', tip: 'P2: quads or triangles up to 50,000 faces, textures up to 8K.', path: 'tripo3d/p2', textures: ['none', 'standard', 'detailed', 'extreme'], pbr: true, quad: true, faces: [48, 50000], quadFaces: [48, 25000], views: 'roles', tripoModel: 'P2-20260801' },
   p1: { name: 'P1', tip: 'P1: cheaper, triangles up to 20,000, standard texture.', path: 'tripo3d/p1', textures: ['none', 'standard'], faces: [48, 20000], views: 'roles', tripoModel: 'P1-20260311' },
 });
+// Meshy's direct-API settings: `meshyModel` is its ai_model, `credits` the untextured mesh, `details` the geometry
+// resolutions, `optimize` whether the mesh can be remeshed (Smart Topology makes its own), `meshyOnly` that fal lacks it.
+export const meshyDetails = Object.freeze(['standard', '2k', '4k']);
+export const meshyTextureResolutions = Object.freeze(['2k', '4k', '8k']);
+// Meshy Pro is $20 a month for 1,000 credits (https://www.meshy.ai/pricing, read 2026-12-04).
+export const meshyCreditUsd = .02;
+const meshyBase = { textures: ['none', 'standard'], pbr: true, quad: true, faces: [100, 300000], quadFaces: [100, 300000], views: 'front', poses: true, optimize: true };
 export const meshyVersions = Object.freeze({
   // Meshy 7.1 reads the first image as the front and the rest in any order (https://docs.meshy.ai/en/api/multi-image-to-3d, read 2026-11-27).
-  'v7.1': { name: '7.1', endpoint: 'meshy/v7.1/image-to-3d', viewsEndpoint: 'meshy/v7.1/multi-image-to-3d', textures: ['none', 'standard'], pbr: true, quad: true, faces: [100, 300000], quadFaces: [100, 300000], views: 'front', poses: true },
-  't2.5': { name: 'T2.5', tip: 'T2.5: newer, sharper detail, up to 30,000 triangles. Same price as T2.', endpoint: 'meshy/t2.5/image-to-3d', textures: ['none', 'standard'], pbr: true, faces: [100, 30000], poses: true },
-  t2: { name: 'T2', tip: 'T2: much faster, up to 15,000 triangles, for quick tries and light assets. Same price as T2.5.', endpoint: 'meshy/t2/image-to-3d', textures: ['none', 'standard'], pbr: true, faces: [100, 15000], poses: true },
+  'v7.1': { ...meshyBase, name: '7.1', endpoint: 'meshy/v7.1/image-to-3d', viewsEndpoint: 'meshy/v7.1/multi-image-to-3d', meshyModel: 'meshy-7.1', credits: 20, details: meshyDetails },
+  v6: { ...meshyBase, name: '6', tip: 'Meshy 6: the previous detailed model, same price as 7.1.', meshyModel: 'meshy-6', credits: 20, meshyOnly: true },
+  'v6-lite': { ...meshyBase, name: '6 Lite', tip: 'Meshy 6 Lite: quicker and a quarter of the mesh price, with less detail.', meshyModel: 'meshy-6-lite', credits: 5, meshyOnly: true },
+  't2.5': { name: 'T2.5', tip: 'T2.5: newer, sharper detail, up to 30,000 triangles. Same price as T2.', endpoint: 'meshy/t2.5/image-to-3d', textures: ['none', 'standard'], pbr: true, faces: [100, 30000], poses: true, meshyModel: 'meshy-t2.5', credits: 5 },
+  t2: { name: 'T2', tip: 'T2: much faster, up to 15,000 triangles, for quick tries and light assets. Same price as T2.5.', endpoint: 'meshy/t2/image-to-3d', textures: ['none', 'standard'], pbr: true, faces: [100, 15000], poses: true, meshyModel: 'meshy-t2', credits: 5 },
 });
+// A Meshy run on Meshy's own API, named by its ai_model, as the run and the output's Info panel show it.
+export const meshyApiEndpoint = (version, views = false) => `meshy-api/${meshyVersions[version].meshyModel}/${views ? 'multi-image' : 'image'}-to-3d`;
+const meshyApiNames = Object.fromEntries(Object.entries(meshyVersions).flatMap(([version, spec]) => [[meshyApiEndpoint(version), `Meshy ${spec.name}`],
+  ...spec.views ? [[meshyApiEndpoint(version, true), `Meshy ${spec.name} multi-image`]] : []]));
 // Every model that comes in versions, by version key (keys are unique across models). `tip` is the Model button's tooltip,
 // from Tripo's model table (https://developers.tripo3d.ai/en/docs/models-and-versions) and Meshy's Smart Topology notes
 // (https://docs.meshy.ai/en/webapp/image-to-3d), read 2026-11-27.
 export const model3dVersionSpecs = Object.freeze({ ...tripoVersions, ...meshyVersions });
-const versionsOf = { tripo: ['h3.1'], tripoSmart: ['p2', 'p1'], meshy: ['v7.1'], meshySmart: ['t2.5', 't2'] };
+const versionsOf = { tripo: ['h3.1'], tripoSmart: ['p2', 'p1'], meshy: ['v7.1', 'v6', 'v6-lite'], meshySmart: ['t2.5', 't2'] };
 export const model3dVersions = modeler => versionsOf[modeler] || [];
 // The run's endpoint for the plain one-image call; a resolved node names its real endpoint.
 export const model3dModels = Object.freeze({ hunyuan: 'fal-ai/hunyuan-3d/v3.1/pro/image-to-3d', trellis: 'fal-ai/trellis-2', rodin: 'fal-ai/hyper3d/rodin/v2.5', tripo: 'tripo3d/h3.1/image-to-3d', tripoSmart: 'tripo3d/p2/image-to-3d', meshy: 'meshy/v7.1/image-to-3d', meshySmart: 'meshy/t2.5/image-to-3d' });
@@ -62,6 +80,7 @@ export const model3dNames = Object.freeze({
   'tripo3d/h3.1/image-to-3d': 'Tripo H3.1', 'tripo3d/h3.1/multiview-to-3d': 'Tripo H3.1 multiview',
   'tripo3d/p2/image-to-3d': 'Tripo Smart Mesh P2', 'tripo3d/p1/image-to-3d': 'Tripo Smart Mesh P1',
   'tripo/P2-20260801/multiview-to-model': 'Tripo Smart Mesh P2 multiview', 'tripo/P1-20260311/multiview-to-model': 'Tripo Smart Mesh P1 multiview',
+  ...meshyApiNames,
 });
 // What each non-Tripo model offers. `views` 'roles' means each image is a named side; 'images' means several pictures of one
 // object in any order. `facesLabel` names what the polycount counts; `faceOptions` are the only counts a model takes.
@@ -76,8 +95,10 @@ export const modelSpecs = Object.freeze({
 });
 // Rodin's lower tiers stop at 1M triangles; its two highest start at 20K.
 const rodinFaces = (tier, quad) => modelSpecs.rodin.faceOptions[quad ? 'quad' : 'triangle'].filter(count => quad || (['high', 'extreme-high'].includes(tier) ? count >= 20000 : count <= 1000000));
-export const model3dDefaults = Object.freeze({ meshTexture: 'standard', meshPbr: true, meshGeometry: 'standard', meshQuad: false, meshCount: 1, meshInputs: 'separate', meshResolution: 1024, meshTier: 'high' });
-export const model3dSettingsKeys = Object.freeze(['meshVersion', 'meshTexture', 'meshPbr', 'meshGeometry', 'meshQuad', 'meshFaces', 'meshCount', 'meshInputs', 'meshResolution', 'meshTier', 'meshPose']);
+export const model3dDefaults = Object.freeze({ meshTexture: 'standard', meshPbr: true, meshGeometry: 'standard', meshQuad: false, meshCount: 1, meshInputs: 'separate', meshResolution: 1024, meshTier: 'high',
+  meshDetail: 'standard', meshOptimize: true, meshTextureResolution: '2k' });
+export const model3dSettingsKeys = Object.freeze(['meshVersion', 'meshTexture', 'meshPbr', 'meshGeometry', 'meshQuad', 'meshFaces', 'meshCount', 'meshInputs', 'meshResolution', 'meshTier', 'meshPose',
+  'meshDetail', 'meshOptimize', 'meshTextureResolution']);
 export const meshPoses = Object.freeze(['as-is', 'a-pose', 't-pose']);
 const maxFaces = 5000000;
 const geometryQualities = ['standard', 'detailed'];
@@ -110,7 +131,9 @@ export function rememberedModel3d(storage = globalThis.localStorage) {
 export function validateModel3d(data) {
   if (data.meshVersion !== undefined && !isVersion(data.meshVersion)) throw new Error('Invalid 3D model version.');
   if (data.meshTexture !== undefined && !meshTextures.includes(data.meshTexture)) throw new Error('Invalid 3D texture setting.');
-  for (const key of ['meshPbr', 'meshQuad', 'settingsHidden']) if (data[key] !== undefined && typeof data[key] !== 'boolean') throw new Error('Invalid 3D setting.');
+  for (const key of ['meshPbr', 'meshQuad', 'meshOptimize', 'settingsHidden']) if (data[key] !== undefined && typeof data[key] !== 'boolean') throw new Error('Invalid 3D setting.');
+  if (data.meshDetail !== undefined && !meshyDetails.includes(data.meshDetail)) throw new Error('Invalid 3D detail setting.');
+  if (data.meshTextureResolution !== undefined && !meshyTextureResolutions.includes(data.meshTextureResolution)) throw new Error('Invalid 3D texture resolution.');
   if (data.meshGeometry !== undefined && !geometryQualities.includes(data.meshGeometry)) throw new Error('Invalid 3D geometry setting.');
   if (data.meshFaces !== undefined && !integerIn(data.meshFaces, 1, maxFaces)) throw new Error('Invalid 3D polycount.');
   if (data.meshCount !== undefined && !model3dCounts.includes(data.meshCount)) throw new Error('Invalid number of 3D models.');
@@ -127,6 +150,7 @@ const meshSettingChecks = {
   geometry: value => geometryQualities.includes(value), quad: value => typeof value === 'boolean',
   faces: value => integerIn(value, 1, maxFaces), views: value => integerIn(value, 2, 4), seed: value => integerIn(value, 0, 65535),
   resolution: value => meshResolutions.includes(value), tier: value => typeof value === 'string' && Object.hasOwn(rodinTiers, value), pose: value => ['a-pose', 't-pose'].includes(value),
+  detail: value => meshyDetails.includes(value), optimize: value => typeof value === 'boolean', textureResolution: value => meshyTextureResolutions.includes(value),
 };
 export function validateMeshSettings(settings) {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)
@@ -137,13 +161,21 @@ export const model3dReasons = Object.freeze({
   viewsCount: 'Views need 2–4 images of the same object.',
   viewsFront: 'Choose which image is the Front view.',
   viewsTripoKey: 'Smart Mesh views run on Tripo’s own API, and this site has no Tripo API key yet.',
+  meshyKey: 'This Meshy model runs on Meshy’s own API, and this site has no Meshy API key yet.',
   viewsDuplicate: 'Each view can be used only once.',
   none: 'Connect an image to turn into 3D.',
   many: 'Connect at most 4 images to one 3D node.',
 });
 
-// Price of one model with these applied settings.
-export function model3dCallUsd(modeler, applied) {
+// Meshy credits for one model on its own API (https://docs.meshy.ai/en/api/pricing, read 2026-12-04).
+export function meshyCredits(applied) {
+  const textured = applied.meshTexture !== undefined && applied.meshTexture !== 'none';
+  return meshyVersions[applied.meshVersion].credits + (textured ? applied.meshTextureResolution === '8k' ? 15 : 10 : 0) + (['2k', '4k'].includes(applied.meshDetail) ? 5 : 0);
+}
+
+// Price of one model with these applied settings; `provider` 'meshy' prices Meshy's own API in credits.
+export function model3dCallUsd(modeler, applied, provider) {
+  if (provider === 'meshy') return Math.round(meshyCredits(applied) * meshyCreditUsd * 10000) / 10000;
   const texture = applied.meshTexture;
   if (modeler === modelers.tripo) return ((texture === 'none' ? 20 : texture === 'detailed' ? 40 : 30) + (applied.meshGeometry === 'detailed' ? 20 : 0) + (applied.meshQuad ? 5 : 0)) / 100;
   if (modeler === modelers.tripoSmart && applied.meshVersion === 'p1') return texture === 'none' ? .40 : .50;
@@ -161,15 +193,16 @@ export function viewInputs(node, images) {
   return images.map((image, index) => ({ ...image, view: Object.hasOwn(assigned, image.nodeId) ? assigned[image.nodeId] : meshViews[index] || 'right' }));
 }
 
-// `tripoApi`: whether the site has a Tripo API key; multiview Smart Mesh needs it.
-export function resolveModel3d(node, images = [], { tripoApi = true } = {}) {
+// `tripoApi`: whether the site has a Tripo API key; multiview Smart Mesh needs it. `meshyApi`: whether the site has a Meshy
+// API key; Meshy then runs on Meshy's own API with its Detail, Optimize and texture resolution settings, otherwise on fal.
+export function resolveModel3d(node, images = [], { tripoApi = true, meshyApi = false } = {}) {
   const modeler = modelerOf(node), tripo = modeler === modelers.tripo || modeler === modelers.tripoSmart, data = node.data;
   const requested = { ...model3dDefaults, ...Object.fromEntries(model3dSettingsKeys.filter(key => data[key] !== undefined).map(key => [key, data[key]])) };
   if (data.meshViews !== undefined) requested.meshViews = data.meshViews;
   const versions = model3dVersions(modeler), version = versions.includes(requested.meshVersion) ? requested.meshVersion : versions[0];
   // Views someone chose on another model stay stored for when they switch back; a model without views uses Each image.
   const spec = versions.length ? model3dVersionSpecs[version] : modelSpecs[modeler], views = requested.meshInputs === 'views' && !!spec.views;
-  const provider = views && spec.tripoModel ? 'tripo' : 'fal';
+  const direct = meshyApi && !!spec.meshyModel, provider = direct ? 'meshy' : views && spec.tripoModel ? 'tripo' : 'fal';
   const applied = { meshCount: model3dCounts.includes(requested.meshCount) ? requested.meshCount : 1, meshInputs: views ? 'views' : 'separate' };
   if (versions.length) applied.meshVersion = version;
   if (spec.textures) applied.meshTexture = spec.textures.includes(requested.meshTexture) ? requested.meshTexture
@@ -180,12 +213,17 @@ export function resolveModel3d(node, images = [], { tripoApi = true } = {}) {
   if (spec.resolutions) applied.meshResolution = spec.resolutions.includes(requested.meshResolution) ? requested.meshResolution : 1024;
   if (spec.tiers) applied.meshTier = spec.tiers.includes(requested.meshTier) ? requested.meshTier : 'high';
   if (spec.poses) applied.meshPose = meshPoses.includes(requested.meshPose) ? requested.meshPose : 'as-is';
-  applied.meshQuad = !!spec.quad && requested.meshQuad === true;
+  // Ultra geometry is 7.1 only, and Multi-Image stops at 2K. Optimize off keeps the generated mesh, so no topology or polycount.
+  if (direct && spec.details) { const details = views ? spec.details.slice(0, 2) : spec.details; applied.meshDetail = details.includes(requested.meshDetail) ? requested.meshDetail : details.at(-1); }
+  if (direct && spec.optimize) applied.meshOptimize = requested.meshOptimize !== false;
+  if (direct && applied.meshTexture !== 'none') applied.meshTextureResolution = meshyTextureResolutions.includes(requested.meshTextureResolution) ? requested.meshTextureResolution : '2k';
+  const remesh = applied.meshOptimize !== false;
+  applied.meshQuad = !!spec.quad && remesh && requested.meshQuad === true;
   if (spec.faceOptions) {
     // The nearest count the tier and topology allow, measured on a log scale (12,000 lands on 8K or 18K, not 50K).
     const options = rodinFaces(applied.meshTier, applied.meshQuad);
     applied.meshFaces = requested.meshFaces === undefined ? 'auto' : options.reduce((best, count) => Math.abs(Math.log(count / requested.meshFaces)) < Math.abs(Math.log(best / requested.meshFaces)) ? count : best);
-  } else if (spec.faces) {
+  } else if (spec.faces && remesh) {
     const [low, high] = provider === 'tripo' && version === 'p1' ? [50, 20000] : applied.meshQuad ? spec.quadFaces : spec.faces;
     applied.meshFaces = requested.meshFaces === undefined ? 'auto' : Math.min(high, Math.max(low, requested.meshFaces));
   }
@@ -193,7 +231,8 @@ export function resolveModel3d(node, images = [], { tripoApi = true } = {}) {
   const unsupported = {};
   for (const key of model3dSettingsKeys) {
     if (data[key] === undefined || key === 'meshInputs') continue;
-    if (key === 'meshPbr' && applied.meshTexture === 'none') continue;
+    if ((key === 'meshPbr' || key === 'meshTextureResolution') && applied.meshTexture === 'none') continue;
+    if ((key === 'meshQuad' || key === 'meshFaces') && !remesh) continue;
     if (applied[key] === undefined) unsupported[key] = 'unsupported';
     else if (applied[key] !== requested[key]) unsupported[key] = 'clamped';
   }
@@ -204,6 +243,7 @@ export function resolveModel3d(node, images = [], { tripoApi = true } = {}) {
   const inputs = views && roles ? viewInputs(node, images) : views && frontOnly ? images.map(image => ({ ...image, view: image.nodeId === frontId ? 'front' : 'other' })) : images;
   if (!inputs.length) issue(model3dReasons.none);
   if (inputs.length > maxModel3dImages) issue(model3dReasons.many, inputs);
+  if (spec.meshyOnly && !meshyApi) issue(model3dReasons.meshyKey);
   if (views) {
     if (spec.tripoModel && !tripoApi) issue(model3dReasons.viewsTripoKey);
     if (inputs.length && (inputs.length < 2 || inputs.length > maxModel3dImages)) issue(model3dReasons.viewsCount, inputs);
@@ -221,9 +261,9 @@ export function resolveModel3d(node, images = [], { tripoApi = true } = {}) {
   const groups = views ? (inputs.length ? [roles ? [...inputs].sort((a, b) => meshViews.indexOf(a.view) - meshViews.indexOf(b.view)) : frontOnly ? [...inputs].sort((a, b) => Number(b.view === 'front') - Number(a.view === 'front')) : inputs] : []) : inputs.map(input => [input]);
   const calls = Array.from({ length: applied.meshCount }, () => groups).flat();
   // Multiview Smart Mesh is the one call that goes to Tripo itself rather than fal.
-  const endpoint = provider === 'tripo' ? `tripo/${spec.tripoModel}/multiview-to-model` : tripo ? `${spec.path}/${views && spec.views ? 'multiview' : 'image'}-to-3d`
+  const endpoint = direct ? meshyApiEndpoint(version, views) : provider === 'tripo' ? `tripo/${spec.tripoModel}/multiview-to-model` : tripo ? `${spec.path}/${views && spec.views ? 'multiview' : 'image'}-to-3d`
     : views && spec.viewsEndpoint ? spec.viewsEndpoint : spec.endpoint || model3dModels[modeler];
-  const callUsd = model3dCallUsd(modeler, applied), usd = Math.round(calls.length * callUsd * 10000) / 10000;
+  const callUsd = model3dCallUsd(modeler, applied, provider), usd = Math.round(calls.length * callUsd * 10000) / 10000;
   return { modeler, tripo, provider, version: applied.meshVersion, spec, endpoint, requested, applied, unsupported, inputs, views, calls, issues, blocked: !!issues.length, callUsd, usd };
 }
 
@@ -245,6 +285,18 @@ export function model3dInput(resolved, urls, seed) {
     if (spec.quad) input.quad = a.meshQuad;
     if (a.meshFaces !== 'auto') input.face_limit = a.meshFaces;
     if (seed !== undefined) { input.model_seed = seed; if (a.meshTexture !== 'none') input.texture_seed = seed; }
+    return input;
+  }
+  if (resolved.provider === 'meshy') {
+    // Meshy's own API: image data URIs, front first. Its quads survive only in FBX (a GLB stores triangles).
+    const textured = a.meshTexture !== 'none', input = { ...(views ? { image_urls: urls } : { image_url: urls[0] }), ai_model: spec.meshyModel, should_texture: textured };
+    if (textured) Object.assign(input, { texture_model: 'meshy-7', enable_pbr: !!a.meshPbr, texture_resolution: a.meshTextureResolution });
+    if (a.meshDetail) input.geometry_resolution = a.meshDetail;
+    if (spec.optimize) input.should_remesh = a.meshOptimize;
+    if (spec.quad && a.meshOptimize) input.topology = a.meshQuad ? 'quad' : 'triangle';
+    if (a.meshFaces !== undefined && a.meshFaces !== 'auto') input.target_polycount = a.meshFaces;
+    if (a.meshPose !== 'as-is') input.pose_mode = a.meshPose;
+    input.target_formats = a.meshQuad ? ['glb', 'fbx'] : ['glb'];
     return input;
   }
   if (resolved.tripo) {
@@ -284,5 +336,6 @@ export function model3dOutputSettings(resolved, seed) {
   const { applied } = resolved;
   return Object.fromEntries(Object.entries({ version: applied.meshVersion, texture: applied.meshTexture, pbr: applied.meshPbr, geometry: applied.meshGeometry, quad: resolved.spec.quad || resolved.tripo ? applied.meshQuad : undefined,
     faces: applied.meshFaces === 'auto' ? undefined : applied.meshFaces, views: resolved.views && resolved.spec.views ? resolved.inputs.length : undefined,
-    resolution: applied.meshResolution, tier: applied.meshTier, pose: applied.meshPose === 'as-is' ? undefined : applied.meshPose, seed }).filter(([, value]) => value !== undefined));
+    resolution: applied.meshResolution, tier: applied.meshTier, pose: applied.meshPose === 'as-is' ? undefined : applied.meshPose, seed,
+    detail: applied.meshDetail, optimize: applied.meshOptimize, textureResolution: applied.meshTextureResolution }).filter(([, value]) => value !== undefined));
 }

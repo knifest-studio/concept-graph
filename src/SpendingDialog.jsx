@@ -32,6 +32,7 @@ const percent = share => `${share > 0 && share < 0.01 ? '<1' : Math.round(share 
 const seriesLabels = {
   nano: 'Nano Banana', gpt: 'GPT Image', describe: 'Descriptions', upscale: 'Upscales', model3d: '3D models', video: 'Videos', extract: 'Extract', pose: 'Pose', controlnet: 'ControlNet', earlier: 'Not split by type',
   google: 'Google (Gemini)', openai: 'OpenAI', fal: 'fal.ai', unknown: 'Provider not recorded',
+  tripo: 'Tripo', meshy: 'Meshy',
 };
 const seriesNotes = {
   earlier: 'Made before the site recorded what each generation was.',

@@ -8,7 +8,7 @@ import { validateImageEdits, generationReferences, maskInstruction, imageTitle }
 export { imageTitle };
 import { maxModelBytes, modelAssetPattern } from './src/model-assets.mjs';
 import { modelers, maxModel3dImages, model3dNames, validateModel3d, validateMeshSettings, model3dCardHeight } from './src/model3d-generation.mjs';
-import { isRetopo, retopoTask, retopoNames, validateRetopo, validateRetopoSettings } from './src/retopo-generation.mjs';
+import { isRetopo, retopoTask, retopoNames, validateMeshyTask, validateRetopo, validateRetopoSettings } from './src/retopo-generation.mjs';
 export { isRetopo, retopoTask } from './src/retopo-generation.mjs';
 import { maxSplitSide, validSplit } from './src/storyboard-split.mjs';
 export { modelers, modelerOf, maxModel3dImages, model3dModels } from './src/model3d-generation.mjs';
@@ -373,6 +373,7 @@ export function validateGraph(value) {
     if (node.type === 'model' && !modelAssetPattern.test(node.data.asset || '')) throw new Error('Invalid model asset.');
     if (node.type === 'model' && node.data.meshSettings !== undefined) validateMeshSettings(node.data.meshSettings);
     if (node.type === 'model' && node.data.retopoSettings !== undefined) validateRetopoSettings(node.data.retopoSettings);
+    if (node.type === 'model' && node.data.meshyTask !== undefined) validateMeshyTask(node.data.meshyTask);
     if (node.type === 'model' && node.data.poster !== undefined && !/^[\da-f-]{36}\.(png|jpg|webp|gif)$/.test(node.data.poster)) throw new Error('Invalid model poster.');
     if (node.type === 'model' && (typeof node.data.name !== 'string' || !node.data.name.trim() || node.data.name.length > 120)) throw new Error('Invalid model name.');
     if (node.type === 'model' && node.data.modeler !== undefined && !Object.values(modelers).includes(node.data.modeler)) throw new Error('Invalid 3D modeler.');
@@ -567,7 +568,7 @@ export const byConnection = (a, b) => { const x = connectionOrder(a), y = connec
 export const localEdges = edges => [...edges].sort(byConnection).map(({ order, ...edge }) => edge);
 export const connectedSources = (edges, nodeId) => [...new Set(edges.filter(edge => edge.target === nodeId).sort(byConnection).map(edge => edge.source))];
 export const modelSource = node => ({ nodeId: node.id, asset: node.data.asset, label: node.data.name, kind: 'model',
-  ...(node.data.bytes !== undefined ? { bytes: node.data.bytes } : {}), ...(node.data.poster ? { poster: node.data.poster } : {}) });
+  ...(node.data.bytes !== undefined ? { bytes: node.data.bytes } : {}), ...(node.data.poster ? { poster: node.data.poster } : {}), ...(node.data.meshyTask ? { meshyTask: node.data.meshyTask } : {}) });
 // Each connected image node's number, by node ID; `isImage` tells image nodes from prompts and custom nodes.
 export function imageNumbers(edges, nodeId, isImage) {
   const numbers = new Map();
