@@ -30,6 +30,7 @@ import { reframePng } from './png-frame.mjs';
 import { couldNotReduce, derivedKey, fallbackSides, fitsLimits, headerBytes, inspectImage, planReferences, referenceLimits, referenceProblem, resizeRecovery, sendsAsIs, sniffFormat, stillTooLarge } from './reference-prep.mjs';
 import { falModel3d, model3dFile, model3dPoster, model3dRequest, storeGeneratedModel } from './model3d.mjs';
 import { tripoClient } from './tripo.mjs';
+import { meshyClient, meshyTooLarge } from './meshy.mjs';
 import { falInput, falUpscale, nanoContent, nanoFrame, nanoUpscaleFormat, nanoUpscalePrompt, upscaleCost, upscaleEstimate, upscaleFactor, upscaleModels, upscaleRequest, upscaleSettings } from './upscale.mjs';
 import { backupKey, expiredVersions, keyOf, listAll, pack, removedMany, restoreDocument, shownVersion, unpack, versionEvery, versionKey, versionMetadata, versionPrefixes } from './versions.mjs';
 import { base64Bytes, callMemoryBytes, expectedOutputBytes, extractCallBytes, imageControlDownloadBytes, videoMemoryBytes, MemoryBudget, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomBusy, upscaleOutputBytes } from './room-memory.mjs';
@@ -442,13 +443,13 @@ export class BoardRoom extends YServer {
       // Freeze the input assets for run history before reserving anything.
       let request, inputs;
       try {
-        request = mocap ? mocapRequest(graph, nodeId) : video ? videoRequest(graph, nodeId) : retopo ? retopoRequest(graph, nodeId, { tripoApi: !!this.env.TRIPO_API_KEY }) : model3d ? model3dRequest(graph, nodeId, { tripoApi: !!this.env.TRIPO_API_KEY })
+        request = mocap ? mocapRequest(graph, nodeId) : video ? videoRequest(graph, nodeId) : retopo ? retopoRequest(graph, nodeId, this.model3dApis()) : model3d ? model3dRequest(graph, nodeId, this.model3dApis())
           : isUpscale(node) ? upscaleRequest(graph, nodeId) : extract ? extractRequest(graph, nodeId) : control ? imageControlRequest(graph, nodeId) : !isDescribe(node) && gpt ? gptImagePrompt(graph, nodeId) : nanoPrompt(graph, nodeId);
         inputs = runInputRecord(graph, nodeId);
       }
       catch (cause) { return { error: cause.message, status: 400 }; }
       // Rodin uses the fal key. Spending and key pauses follow the key, not the model name.
-      const payer = mocap ? 'aimocap' : model3d && request.resolved.provider === 'tripo' ? 'tripo' : model3d || fal ? 'fal' : gpt ? 'openai' : 'google';
+      const payer = mocap ? 'aimocap' : model3d && ['tripo', 'meshy'].includes(request.resolved.provider) ? request.resolved.provider : model3d || fal ? 'fal' : gpt ? 'openai' : 'google';
       if (model3d && payer === 'fal' && !upscaleSettings(this.env).fal) return { error: '3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.', status: 503 };
       if (retopo && (!siteOrigin || !this.env.SESSION_SECRET)) return { error: 'The model input link could not be created. Reload the site and try again.', status: 503 };
       // A describe node gets one written description; it costs the team's budget but no daily images. An upscale makes one
@@ -588,7 +589,7 @@ export class BoardRoom extends YServer {
     const result = await this.startNano({ nodeId, requester: user, settings: true, siteOrigin, via: 'agent' });
     if (result.error) return { error: result.error };
     const run = this.document.getMap('runs').get(result.run.id);
-    const generator = isImageControl(node) ? 'fal' : run.task === mocapTask ? 'aimocap' : run.task === retopoTask ? run.retopoProvider === 'tripo' ? 'tripo' : 'fal' : run.provider;
+    const generator = isImageControl(node) ? 'fal' : run.task === mocapTask ? 'aimocap' : run.task === retopoTask ? ['tripo', 'meshy'].includes(run.retopoProvider) ? run.retopoProvider : 'fal' : run.provider;
     return { value: { runId: run.id, generator, status: 'running' } };
   }
 
@@ -867,6 +868,9 @@ export class BoardRoom extends YServer {
     }
   }
 
+  // Which direct 3D APIs the site has keys for; the rest of 3D runs on fal.
+  model3dApis() { return { tripoApi: !!this.env.TRIPO_API_KEY, meshyApi: !!this.env.MESHY_API_KEY }; }
+
   startedModelCall(job, index, signal) {
     signal.throwIfAborted();
     const runs = this.document.getMap('runs'), run = runs.get(job.run.id);
@@ -912,6 +916,19 @@ export class BoardRoom extends YServer {
       result.usd = job.estimates[index];
       model = await tripo.wait(id, usd => { result.usd = usd; });
       getFile = tripo.file;
+    } else if (resolved.provider === 'meshy') {
+      // Meshy takes the images as data URIs. A run keeps at most four of its tasks at Meshy at once (Pro runs ten).
+      const meshy = meshyClient({ key: this.env.MESHY_API_KEY, endpoint: this.env.MESHY_ENDPOINT, signal }), slot = await job.model3dWaits.acquire(1, signal);
+      try {
+        const id = await this.withModel3dLane(signal, model3dMemoryBytes(bytes), async () => {
+          const input = model3dInput(resolved, (await prepare()).map(item => `data:${item.mimeType};base64,${item.data}`));
+          started();
+          return meshy.create(resolved.views ? 'multi-image-to-3d' : 'image-to-3d', input);
+        });
+        result.usd = job.estimates[index];
+        model = await meshy.wait(id, usd => { result.usd = usd; }, { format: resolved.applied.meshQuad ? 'fbx' : 'glb' });
+      } finally { slot.release(); }
+      getFile = url => meshy.file(url, { tooLarge: meshyTooLarge(resolved.applied) });
     } else {
       model = await falModel3d({ ...options, key: this.env.FAL_KEY, resolved, onQueued: () => { result.usd = job.estimates[index]; },
         waitForSlot: () => job.model3dWaits.acquire(1, signal),
@@ -955,7 +972,8 @@ export class BoardRoom extends YServer {
         } catch (cause) { if (signal.aborted) throw cause; console.error('Could not save the 3D poster:', cause); }
       }
       if (job.cancelled || terminalRun(this.document.getMap('runs').get(job.run.id)?.status)) return;
-      if (this.placeOutput(job, index, stored.asset, undefined, { ...fields, ...(poster ? { poster } : {}), bytes: stored.bytes, usd: result.usd })) result.placed++;
+      // A Meshy model keeps its task, so a Remesh can start from Meshy's own copy (src/retopo-generation.mjs).
+      if (this.placeOutput(job, index, stored.asset, undefined, { ...fields, ...(poster ? { poster } : {}), ...(model.meshyTask ? { meshyTask: model.meshyTask } : {}), bytes: stored.bytes, usd: result.usd })) result.placed++;
     });
   }
 

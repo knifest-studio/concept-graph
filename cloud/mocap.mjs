@@ -103,7 +103,8 @@ function delay(ms, signal) {
 }
 
 export function aimocapClient({ key, endpoint: override, signal, fetcher = fetch, poll = pollMs, slowPoll = slowPollMs }) {
-  const endpoint = mocapEndpoint(override), headers = { Authorization: `Bearer ${key}` };
+  // A key pasted with a stray space or line break is still the key.
+  const endpoint = mocapEndpoint(override), headers = { Authorization: `Bearer ${String(key || '').trim()}` };
   async function call(path, init = {}) {
     signal?.throwIfAborted();
     const response = await fetcher(endpoint + path, { ...init, headers: { ...headers, ...init.headers }, redirect: 'manual', signal });

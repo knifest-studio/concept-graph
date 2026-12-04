@@ -67,7 +67,7 @@ export function fakeFalHandler({ delay = 2000 } = {}) {
   const videos = new Set(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => `${model.path}/${mode}-to-video`)));
   videos.add('minimax/h3-max/reference-to-video'); videos.delete('minimax/h3/reference-to-video');
   const preprocessors = new Set(Object.values(controlPreprocessors)), controlMaps = new Map();
-  const jobs = new Map(), tripoJobs = new Map(), tokens = new Set(), pngFiles = new Map(), endpoints = new Set([...videos, topazModel, seedvrModel, ...preprocessors, ...Object.values(controlModels).map(spec => spec.endpoint), retopoEndpoints.rodin, 'fal-ai/sam-3/image', ...Object.keys(model3dNames).filter(model => !model.startsWith('tripo/'))]);
+  const jobs = new Map(), tripoJobs = new Map(), tokens = new Set(), pngFiles = new Map(), endpoints = new Set([...videos, topazModel, seedvrModel, ...preprocessors, ...Object.values(controlModels).map(spec => spec.endpoint), retopoEndpoints.rodin, 'fal-ai/sam-3/image', ...Object.keys(model3dNames).filter(model => !/^(tripo|meshy-api)\//.test(model))]);
   return async (request, response) => {
     const origin = `http://${request.headers.host}`, path = new URL(request.url, origin).pathname;
     if (request.method === 'GET' && path === '/video.mp4') {

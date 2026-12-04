@@ -8,7 +8,7 @@ import { validateImageEdits, generationReferences, maskInstruction, imageTitle }
 export { imageTitle };
 import { maxModelBytes, modelAssetPattern } from './src/model-assets.mjs';
 import { modelers, maxModel3dImages, model3dNames, validateModel3d, validateMeshSettings, model3dCardHeight } from './src/model3d-generation.mjs';
-import { isRetopo, retopoTask, retopoNames, validateRetopo, validateRetopoSettings } from './src/retopo-generation.mjs';
+import { isRetopo, retopoTask, retopoNames, validateMeshyTask, validateRetopo, validateRetopoSettings } from './src/retopo-generation.mjs';
 export { isRetopo, retopoTask } from './src/retopo-generation.mjs';
 import { isMocap, mocapTask, mocapNames, validateMocap, validateMocapSettings } from './src/mocap-generation.mjs';
 export { isMocap, mocapTask } from './src/mocap-generation.mjs';
@@ -486,6 +486,7 @@ export function validateGraph(value) {
     if (node.type === 'model' && !modelAssetPattern.test(node.data.asset || '')) throw new Error('Invalid model asset.');
     if (node.type === 'model' && node.data.meshSettings !== undefined) validateMeshSettings(node.data.meshSettings);
     if (node.type === 'model' && node.data.retopoSettings !== undefined) validateRetopoSettings(node.data.retopoSettings);
+    if (node.type === 'model' && node.data.meshyTask !== undefined) validateMeshyTask(node.data.meshyTask);
     // An animated mocap result: its FBX plays on the card, and AIMoCap's preview MP4 sits beside it (src/mocap-generation.mjs).
     if (node.type === 'model' && node.data.mocapSettings !== undefined) validateMocapSettings(node.data.mocapSettings);
     if (node.type === 'model' && node.data.animated !== undefined && (node.data.animated !== true || !/\.fbx$/.test(node.data.asset))) throw new Error('Invalid animated model.');
@@ -689,7 +690,7 @@ export const byConnection = (a, b) => { const x = connectionOrder(a), y = connec
 export const localEdges = edges => [...edges].sort(byConnection).map(({ order, ...edge }) => edge);
 export const connectedSources = (edges, nodeId) => [...new Set(edges.filter(edge => edge.target === nodeId).sort(byConnection).map(edge => edge.source))];
 export const modelSource = node => ({ nodeId: node.id, asset: node.data.asset, label: node.data.name, kind: 'model',
-  ...(node.data.bytes !== undefined ? { bytes: node.data.bytes } : {}), ...(node.data.poster ? { poster: node.data.poster } : {}) });
+  ...(node.data.bytes !== undefined ? { bytes: node.data.bytes } : {}), ...(node.data.poster ? { poster: node.data.poster } : {}), ...(node.data.meshyTask ? { meshyTask: node.data.meshyTask } : {}) });
 // Each connected image node's number, by node ID; `isImage` tells image nodes from prompts and custom nodes.
 export function imageNumbers(edges, nodeId, isImage) {
   const numbers = new Map();

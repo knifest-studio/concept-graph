@@ -32,7 +32,7 @@ const percent = share => `${share > 0 && share < 0.01 ? '<1' : Math.round(share 
 // The chart's series names: what was made, or whose key paid for it (its bill is at that provider).
 const seriesLabels = {
   nano: 'Nano Banana', gpt: 'GPT Image', describe: 'Descriptions', upscale: 'Upscales', model3d: '3D models', video: 'Videos', extract: 'Extract', pose: 'Pose', controlnet: 'ControlNet', mocap: 'Mocap', earlier: 'Not split by type',
-  google: 'Google (Gemini)', openai: 'OpenAI', fal: 'fal.ai', tripo: 'Tripo', aimocap: 'AIMoCap', unknown: 'Provider not recorded',
+  google: 'Google (Gemini)', openai: 'OpenAI', fal: 'fal.ai', tripo: 'Tripo', meshy: 'Meshy', aimocap: 'AIMoCap', unknown: 'Provider not recorded',
 };
 const seriesNotes = {
   earlier: 'Made before the site recorded what each generation was.',
