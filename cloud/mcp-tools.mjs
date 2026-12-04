@@ -1,6 +1,7 @@
 import { isVideo, videoTask, videoModels, videoRoles, clipRoles, videoAspects, videoResolutions, videoSpeeds, rolesForVideoInput, roleVideoInputs, resolveVideo } from '../src/video-generation.mjs';
 import { maxMeshyPrompt, meshInputModes, meshPoses, meshResolutions, meshTextures, meshViews, meshyDetails, meshyTextureResolutions, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, modelerOf, modelSpecs, newModeler, resolveModel3d, rodinTiers, model3dVersionSpecs } from '../src/model3d-generation.mjs';
 import { isRetopo, retopoTask, retopoDefaults, retopoPresets, retopoProviders, retopoVersions, retopoTopologies, retopoResolutions, maxRetopoModels, resolveRetopo } from '../src/retopo-generation.mjs';
+import { guideTopics } from './guides.mjs';
 import { isMeshyTool, maxMeshyActions, maxMeshyEditImages, meshyBends, meshyBodies, meshyCarvings, meshyLayouts, meshyPrinters, meshyReliefs, meshySplitModes, meshyFpsOptions, meshyMotionModes, meshyMotionSources, meshyOpOf, meshyOps, meshySkeletons, meshyTextureModels, meshyToolDefaults, meshyToolTask, meshyUvModes, resolveMeshyTool } from '../src/meshy-tools.mjs';
 import { isMocap, mocapDefaults, mocapFpsOptions, mocapTask, mocapTypes, resolveMocap } from '../src/mocap-generation.mjs';
 import { connectionProblem, connectedSources, imageWidths, modelSource, nameImageConnections, videoConnectionInputs, videoSource, isSplit, maxSplitImages, splitGrid, splitTask, extractModes, extractTask, extractUsd, isExtract, maxExtractImages, extractModeOf } from '../graph.mjs';
@@ -279,6 +280,8 @@ async function assetsExist(env, assets = []) {
 const templateOf = (ctx, value) => ctx.templates.find(item => item.id === value) || fail('Custom node not found. Use list_templates.');
 
 define('whoami', 'Show who this agent is signed in as, generator setup and access, and the shared allowance left today. model3d.tripo says whether Tripo Retopology and Smart Mesh multiview are configured; model3d.meshy whether Meshy runs on Meshy’s own API (Ultra detail, Optimize, texture sizes, Meshy 6, Meshy Remesh); mocap says whether Mocap (AIMoCap) is, and follows the 3D access.', {}, [], { access: 'view', account: true });
+define('get_guide', 'Step-by-step playbook for leading someone from an idea to a finished 3D model (concepts, 3D generation, optimize, texture, rig, animate, print, export), with the tools to call and current prices. Call it only when the person wants a 3D model.',
+  { topic: choice('Guide to read', guideTopics) }, ['topic'], { access: 'view', account: true });
 define('list_boards', 'List the cloud boards this person can open, newest first, with their role on each (owner, edit or view).', {}, [], { access: 'view', account: true });
 define('create_board', 'Create an empty private board owned by this person.', { name: text('Board name', { minLength: 1, maxLength: 80 }) }, ['name'], { account: true });
 define('rename_board', 'Rename a board. Only its owner can.', { boardId, name: text('New board name', { minLength: 1, maxLength: 80 }) }, ['boardId', 'name'], { account: true });
