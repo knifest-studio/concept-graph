@@ -1,7 +1,7 @@
 import { track } from './analytics.mjs';
 import React, { useEffect, useRef, useState } from 'react';
 import { keepDialogFocus } from './dialog-focus.mjs';
-import { accessNames, boardPath, roleNames } from './cloud-boards.mjs';
+import { accessNames, boardPath, pageFromHash, roleNames } from './cloud-boards.mjs';
 import { plural, t } from './i18n.mjs';
 import { rich } from './i18n-rich.jsx';
 
@@ -35,7 +35,7 @@ export function ShareDialog({ boardId, name, sharing: initial, services, onChang
   };
   const invite = event => { event.preventDefault(); if (email.trim() && !busy) change({ member: { email: email.trim(), role } }, () => setEmail('')); };
   const copy = async () => {
-    const link = new URL(boardPath(boardId), location.origin).href;
+    const link = new URL(boardPath(boardId, pageFromHash(location.hash)), location.origin).href;
     try { await navigator.clipboard.writeText(link); setCopied(t('Link copied.')); }
     catch { setCopied(link); }
   };

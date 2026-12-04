@@ -100,7 +100,7 @@ export function GenerationTray({ runs, launching, user, viewer = 'local', onFocu
   const summary = traySummary(rows), running = summary.active || (launching ? 1 : 0), failures = rows.filter(row => row.kind === 'failed');
   const chipSummary = { ...summary, active: running }, tone = trayTone(chipSummary), text = traySummaryText(chipSummary);
   const live = <span className="sr-only" role="status" data-analytics-private="">{[announcement, running ? t('{count} in progress', { count: running }) : ''].filter(Boolean).map(text => text.replace(/[.…!?]+$/, '')).join('. ')}</span>;
-  if (!rows.length && !launching) return <><span className="canvas-tagline">{t('A little room to think bigger')}</span>{live}</>;
+  if (!rows.length && !launching) return live;
   return <><section ref={attach} className={`generation-tray${collapsed ? ` collapsed tone-${tone}` : ''}`} aria-label={t('Board generations')} {...hold}>
     {collapsed
       ? <button ref={chip} type="button" className="generation-tray-chip" aria-expanded="false" aria-controls={listId} aria-label={text ? `${text}. ${t('Show generations')}` : t('Show generations')} data-tooltip={t('Show generations')} onClick={() => fold(false)}>

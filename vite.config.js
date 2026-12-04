@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,19 @@ export function buildVersion() {
 const builtVersion = buildVersion();
 const version = { name: 'concept-graph-version', apply: 'build',
   transformIndexHtml: () => [{ tag: 'meta', attrs: { name: 'concept-graph-version', content: builtVersion }, injectTo: 'head' }],
-  generateBundle() { this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ version: builtVersion }) }); }
+  generateBundle() {
+    // Deployed clients already ignore a null version. Keep the actual build ID for diagnostics.
+    const manifest = process.env.CONCEPT_GRAPH_QUIET_RELEASE === '1' ? { version:null, build:builtVersion } : { version:builtVersion };
+    this.emitFile({ type:'asset', fileName:'version.json', source:JSON.stringify(manifest) });
+  }
 };
-export default defineConfig({ plugins: [version], build: { assetsDir: 'static' } });
+export default defineConfig(({ mode }) => ({
+  plugins: [version],
+  build: {
+    assetsDir: 'static',
+    // Vite emits assets from dynamic imports even if Rollup later drops the importing code.
+    rollupOptions: loadEnv(mode, root, 'VITE_').VITE_CONCEPT_GRAPH_CLOUD === '1'
+      ? { input: ['index.html', 'pose-frame.html'] }
+      : { external: ['./PoseEditor.jsx', './preprocess-image.mjs'] },
+  },
+}));

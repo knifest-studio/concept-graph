@@ -75,8 +75,7 @@ export function tripoClient({ key, endpoint: override, signal = AbortSignal.time
       if (!token(data?.file_token)) throw new NanoError('upstream', 'Tripo API returned no file token.');
       return data.file_token;
     },
-    // https://developers.tripo3d.ai/en/docs/generation-multiview-to-model/p
-    create: input => createTask('/generation/multiview-to-model', input),
+    create: input => createTask(input.inputs ? '/generation/multiview-to-model' : '/generation/image-to-model', input),
     // https://developers.tripo3d.ai/en/docs/mesh-decimate.md
     decimate: input => createTask('/mesh/decimate', input),
     // https://developers.tripo3d.ai/en/docs/task-lifecycle and https://developers.tripo3d.ai/en/docs/task-query

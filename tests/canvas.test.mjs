@@ -16,7 +16,7 @@ test('a GPT Image prompt has one input dot like any prompt, and an image once wi
   view = canvasView([prompt, image], [edge], [{ id: 'g', name: 'Folded', nodeIds: ['p'], collapsed: true }], cache);
   assert.equal(view.edges[0].target, 'g'); assert.equal(view.edges[0].targetHandle, undefined);
 });
-import { boardExtent, slideshowState, steppedSlide, slideshowOf, frameBox, foldedShift, cleanGroups, canvasView, createViewCache, visibleTitles, lodHandleProps, estimatedSize, nodeHandles, alignNodes, moveGroup, groupBounds, pruneGroups, connectionColor, freshOutputNodes, mergeAddedGroups, preserveFreshOutputGroups, preserveRemoteImageCaptions, mergeRemoteImageCaptions, boxTouches, boxSelection, reselect, selectionBounds } from '../src/canvas.mjs';
+import { boardExtent, slideshowState, steppedSlide, slideshowOf, frameBox, foldedShift, cleanGroups, canvasView, createViewCache, visibleTitles, lodHandleProps, estimatedSize, nodeHandles, alignNodes, alignSelection, moveGroup, groupBounds, pruneGroups, connectionColor, freshOutputNodes, mergeAddedGroups, preserveFreshOutputGroups, preserveRemoteImageCaptions, mergeRemoteImageCaptions, boxTouches, boxSelection, reselect, selectionBounds } from '../src/canvas.mjs';
 
 test('server result placement clears the same multiline prompt bounds the canvas draws', () => {
   const source = { id: 'source', type: 'text', position: { x: 0, y: 0 }, data: { text: 'A bird' } };
@@ -46,7 +46,7 @@ test('undo preserves only a subsequently merged generation caption, without undo
   assert.equal(mergeRemoteImageCaptions([localEdit], [image('Front view')], snapshot)[0], localEdit);
   assert.equal(preserveRemoteImageCaptions(snapshot, [localEdit], new Map(), 1)[0].data.caption, undefined);
 });
-import { validateGraph, collectInputs, groupRunOutputs, commitGraph } from '../graph.mjs';
+import { validateGraph, collectInputs, groupRunOutputs, commitGraph, captionHeight } from '../graph.mjs';
 import { positionRunOutput } from '../src/output-placement.mjs';
 
 const text = (id, x, y) => ({ id, type: 'text', position: { x, y }, data: { text: id }, measured: { width: 310, height: 170 } });
@@ -297,8 +297,29 @@ test('a prompt made only from a moved reference follows it instead of pulling it
   assertSeparated(result); assert.deepEqual(alignNodes(result, edges, []), result);
 });
 
-test('auto-align moves only the selection and keeps its top-left corner', async () => {
-  const { alignSelection } = await import('../src/canvas.mjs');
+test('auto-align leaves a gutter between a long prompt and the next image caption in column four', () => {
+  const prompt = 'A flowering cherry branch in soft daylight. '.repeat(15);
+  const card = (id, type, data) => ({ id, type, position: { x: 0, y: 0 }, data });
+  const nodes = [card('source', 'image', {}), card('pose', 'text', { task: 'pose', text: '' }),
+    card('describe', 'text', { task: 'describe', text: '' }), card('skeleton', 'image', {}),
+    card('branch', 'text', { text: prompt }), card('prompt', 'text', { text: prompt }),
+    card('wide', 'image', { aspect: 9 / 16 }), card('portrait', 'image', { aspect: 4 / 3 })];
+  const edges = [edge('source', 'pose'), edge('source', 'describe'), edge('pose', 'skeleton'), edge('skeleton', 'prompt'),
+    edge('describe', 'prompt'), edge('describe', 'branch'), edge('branch', 'wide'), edge('prompt', 'portrait')];
+  const ids = new Set(nodes.map(node => node.id));
+  // Both server-side layout and a canvas with a taller measured card must clear the visible caption.
+  const measured = node => node.id === 'prompt' ? { width: 310, height: 420 } : estimatedSize(node, true);
+  for (const measure of [undefined, measured]) {
+    const layout = items => alignSelection(items, edges, [], ids, measure);
+    const result = layout(nodes), upper = result.find(node => node.id === 'prompt'), lower = result.find(node => node.id === 'wide');
+    const bottom = upper.position.y + (measure || estimatedSize)(upper).height;
+    assert.equal(upper.position.x, lower.position.x);
+    assert.ok(lower.position.y - captionHeight(lower) - bottom >= 60 - 1e-8);
+    assert.deepEqual(layout(result), result);
+  }
+});
+
+test('auto-align moves only the selection and keeps its top-left corner', () => {
   const text = (id, x, y) => ({ id, type: 'text', position: { x, y }, data: { text: id } });
   const nodes = [text('a', 500, 300), text('b', 100, 900), text('c', -50, -50), { id: 'd', type: 'drawing', position: { x: 520, y: 320 }, data: { points: [[0, 0], [10, 10]], color: '#25243d', width: 4 } }];
   const edges = [{ id: 'e', source: 'a', target: 'b' }];
@@ -456,6 +477,14 @@ test('a prompt is drawn at most as a square unless its bottom edge was dragged t
   assert.equal(estimatedSize({ ...long, data: { text: 'Short' } }).height, 147);
   validateGraph({ nodes: [{ ...long, data: { ...long.data, height: 520 } }], edges: [] });
   for (const height of [10, 5000, '400']) assert.throws(() => validateGraph({ nodes: [{ ...long, data: { ...long.data, height } }], edges: [] }), /Invalid prompt height/);
+});
+
+test('ControlNet layout caps a long prompt and honors its saved vertical resize', () => {
+  const size = (prompt, height) => estimatedSize({ type:'text', data:{task:'controlnet', text:prompt, height} });
+  const long = 'a line\n'.repeat(100);
+  assert.ok(size(long).height > size('short').height);
+  assert.deepEqual(size(long), size(long.repeat(10)));
+  assert.deepEqual(size(long, 425), {width:310, height:425});
 });
 
 test('the selection box takes what it touches, as in FigJam, but only the lines of arrows and drawings', () => {

@@ -534,35 +534,38 @@ export function attachStampAt(nodes, stampId, point, visibleNodes = nodes) {
 }
 
 // Aligns only the chosen nodes (annotations stay put) and keeps their top-left corner where it was.
-export function alignSelection(nodes, edges, groups, ids) {
+export function alignSelection(nodes, edges, groups, ids, measure) {
   const chosen = nodes.filter(node => ids.has(node.id) && !isAnnotation(node));
   if (chosen.length < 2) return nodes;
   const set = new Set(chosen.map(node => node.id));
-  const aligned = alignNodes(chosen, edges.filter(edge => set.has(edge.source) && set.has(edge.target)), pruneGroups(groups, chosen));
+  const aligned = alignNodes(chosen, edges.filter(edge => set.has(edge.source) && set.has(edge.target)), pruneGroups(groups, chosen), measure);
   const corner = list => ({ x: Math.min(...list.map(node => node.position.x)), y: Math.min(...list.map(node => node.position.y - captionHeight(node))) });
   const before = corner(chosen), after = corner(aligned), dx = before.x - after.x, dy = before.y - after.y;
   const moved = new Map(aligned.map(node => [node.id, { ...node, position: { x: node.position.x + dx, y: node.position.y + dy } }]));
   return reconcileStampAttachments(nodes, nodes.map(node => moved.get(node.id) || node));
 }
 
-export function alignNodes(nodes, edges, groups) {
+export function alignNodes(nodes, edges, groups, measure) {
   if (nodes.some(isAnnotation)) {
     const movable = nodes.filter(node => !isAnnotation(node)), ids = new Set(movable.map(node => node.id));
-    const aligned = new Map(alignNodes(movable, edges.filter(edge => ids.has(edge.source) && ids.has(edge.target)), pruneGroups(groups, movable)).map(node => [node.id, node]));
+    const aligned = new Map(alignNodes(movable, edges.filter(edge => ids.has(edge.source) && ids.has(edge.target)), pruneGroups(groups, movable), measure).map(node => [node.id, node]));
     return reconcileStampAttachments(nodes, nodes.map(node => aligned.get(node.id) || node));
   }
   if (!nodes.length) return nodes;
+  const fed = new Set(edges.map(edge => edge.target));
+  const sizes = new Map(nodes.map(node => [node.id, measure ? measure(node) : estimatedSize(node, fed.has(node.id) || !!node.data.template?.assets?.length)]));
+  const sizeOf = node => sizes.get(node.id);
   const repaired = new Map();
   for (const group of groups.filter(group => !group.collapsed)) {
     const members = nodes.filter(node => group.nodeIds.includes(node.id)).sort((a, b) => a.position.y - b.position.y);
-    const overlaps = members.some((a, index) => members.slice(index + 1).some(b => a.position.x < b.position.x + size(b).width && b.position.x < a.position.x + size(a).width
-      && a.position.y - captionHeight(a) < b.position.y + size(b).height && b.position.y - captionHeight(b) < a.position.y + size(a).height));
+    const overlaps = members.some((a, index) => members.slice(index + 1).some(b => a.position.x < b.position.x + sizeOf(b).width && b.position.x < a.position.x + sizeOf(a).width
+      && a.position.y - captionHeight(a) < b.position.y + sizeOf(b).height && b.position.y - captionHeight(b) < a.position.y + sizeOf(a).height));
     if (!overlaps) continue;
     let bottom;
     for (const node of members) {
       const y = bottom === undefined ? node.position.y : bottom + 30 + captionHeight(node);
       repaired.set(node.id, { ...node, position: { ...node.position, y } });
-      bottom = y + size(node).height;
+      bottom = y + sizeOf(node).height;
     }
   }
   nodes = nodes.map(node => repaired.get(node.id) || node);
@@ -575,11 +578,11 @@ export function alignNodes(nodes, edges, groups) {
   };
   const byId = new Map(nodes.map(node => [node.id, node]));
   for (const group of groups) {
-    units.set(group.id, frameBox(group, nodes, byId));
+    units.set(group.id, frameBox(group, nodes, byId, sizeOf));
     age.set(group.id, age.get([...group.nodeIds].sort(chronological)[0]));
     for (const id of group.nodeIds) owners.set(id, group.id);
   }
-  for (const node of nodes) if (!owners.has(node.id)) { owners.set(node.id, node.id); units.set(node.id, { ...node.position, ...size(node) }); }
+  for (const node of nodes) if (!owners.has(node.id)) { owners.set(node.id, node.id); units.set(node.id, { ...node.position, ...sizeOf(node), caption: captionHeight(node) }); }
   const ids = [...units.keys()], children = new Map(ids.map(id => [id, new Set()]));
   for (const edge of edges) {
     const source = owners.get(edge.source), target = owners.get(edge.target);
@@ -657,6 +660,8 @@ export function alignNodes(nodes, edges, groups) {
     const blocks = [], offsets = new Map();
     let offset = 0;
     for (const id of column) {
+      // The image caption sits above its card. Group frames already include their members' captions.
+      offset += units.get(id).caption || 0;
       offsets.set(id, offset);
       blocks.push({ ids: [id], total: desired.get(id) - offset });
       while (blocks.length > 1) {

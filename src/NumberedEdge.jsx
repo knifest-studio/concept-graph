@@ -5,7 +5,7 @@ import { curveOf, placeNumbers } from './edge-numbers.mjs';
 // Panels drawn over the canvas hide what is under them, so a number keeps clear of them. Their boxes, relative to the
 // canvas, change only when a panel appears, goes or changes size (the generation tray when Generate starts a run, the
 // Getting started card), so observers measure them then; panning never measures anything.
-const panels = '.canvas-top > span, .generation-tray, .canvas-bottom > *, .view-only-banner, .getting-started';
+const panels = '.generation-tray, .canvas-bottom > *, .view-only-banner, .getting-started';
 const watcher = { canvas: null, blocked: [], listeners: new Set(), stop: null, users: 0 };
 function measure() {
   const { canvas } = watcher, shell = canvas?.closest('.canvas') || canvas?.parentElement, origin = canvas?.getBoundingClientRect();

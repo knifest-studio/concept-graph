@@ -6,11 +6,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { transformWithEsbuild } from 'vite';
 import * as graph from '../graph.mjs';
 import { nameImageConnections } from '../graph.mjs';
-import { isRetopo } from '../graph.mjs';
-import { isVideo } from '../src/video-generation.mjs';
 import { connectionPlan } from '../src/multi-connect.mjs';
 import { captureHistory } from '../src/history.mjs';
-import { t } from '../src/i18n.mjs';
+import { plural, t } from '../src/i18n.mjs';
 
 const source = await readFile(new URL('../src/main.jsx', import.meta.url), 'utf8');
 const prompt = () => ({ id: 'p', type: 'text', position: { x: 0, y: 0 }, data: { text: 'Edit', generator: 'gpt-image' } });
@@ -35,13 +33,14 @@ test('every prompt has one input dot, with no Main image label, whichever model 
 
 // The canvas's own connect handler, run against plain refs; `batch` stands in for the inputs selected with the dragged one.
 function connectHandler(handler, nodeRef, edgeRef, batch = null) {
-  const checkpoints = [], notifications = [], leftOut = [];
+  const checkpoints = [], notifications = [];
   let next = 0;
   const checkpoint = () => checkpoints.push(captureHistory({ nodes: nodeRef.current, edges: edgeRef.current, groups: [] }));
-  const connect = new Function('mcpLocked', 'slideSource', 'nodeRef', 'edgeRef', 'notify', 't', 'isRetopo', 'isVideo', 'checkpoint', 'connectionPlan', 'batchFor', 'leftOut', 'id', 'cloud', 'track', 'effects', 'putNodes', 'nameImageConnections', 'putEdges', 'markDirty', `${handler}; return connect;`)(
-    { current: false }, id => id, nodeRef, edgeRef, message => notifications.push(message), t, isRetopo, isVideo, checkpoint, connectionPlan, source => batch?.includes(source) ? batch : [source], plan => leftOut.push(plan),
+  const feedback = source.slice(source.indexOf('  const leftOut ='), source.indexOf('  // The cards the extra lines'));
+  const connect = new Function('mcpLocked', 'slideSource', 'nodeRef', 'edgeRef', 'inform', 't', 'plural', 'checkpoint', 'connectionPlan', 'batchFor', 'id', 'cloud', 'track', 'effects', 'putNodes', 'nameImageConnections', 'putEdges', 'markDirty', `${feedback}\n${handler}; return connect;`)(
+    { current: false }, id => id, nodeRef, edgeRef, message => notifications.push(message), t, plural, checkpoint, connectionPlan, source => batch?.includes(source) ? batch : [source],
     () => `e${++next}`, false, () => {}, { createEdges() {} }, update => { nodeRef.current = update(nodeRef.current); }, nameImageConnections, update => { edgeRef.current = update(edgeRef.current); }, () => {});
-  return { connect, checkpoints, notifications, leftOut };
+  return { connect, checkpoints, notifications };
 }
 
 test('connecting images to a GPT Image prompt adds plain connections in one undo step each and leaves an old Main image choice alone', () => {
@@ -62,12 +61,28 @@ test('selected images dragged into a 3D node connect together in one undo step, 
   const handler = source.slice(source.indexOf('  const connect = connection => {'), source.indexOf('  const connectEnd ='));
   const model3d = { id: 'm', type: 'text', position: { x: 0, y: 0 }, data: { text: '', task: 'model3d' } };
   const nodeRef = { current: [model3d, ...['a', 'b', 'c', 'd', 'e'].map(image)] }, edgeRef = { current: [{ id: 'am', source: 'a', target: 'm' }] };
-  const { connect, checkpoints, leftOut } = connectHandler(handler, nodeRef, edgeRef, ['a', 'b', 'c', 'd', 'e']);
+  const { connect, checkpoints, notifications } = connectHandler(handler, nodeRef, edgeRef, ['a', 'b', 'c', 'd', 'e']);
   connect({ source: 'c', target: 'm' });
   assert.deepEqual(edgeRef.current.map(edge => edge.source), ['a', 'b', 'c', 'd']);
   assert.equal(checkpoints.length, 1);
-  assert.deepEqual(leftOut.map(plan => [plan.full, plan.max]), [[1, 4]]);
+  assert.match(notifications[0], /1 image left out.*4/);
   // A full node takes nothing more and says so, without an empty undo step.
   connect({ source: 'e', target: 'm' });
-  assert.equal(edgeRef.current.length, 4); assert.equal(checkpoints.length, 1); assert.equal(leftOut.length, 2);
+  assert.equal(edgeRef.current.length, 4); assert.equal(checkpoints.length, 1); assert.equal(notifications.length, 2);
+});
+
+test('dropping a prompt on ControlNet explains where to type and records no connection or undo step', () => {
+  const handler = source.slice(source.indexOf('  const connect = connection => {'), source.indexOf('  const connectEnd ='));
+  const target = { ...prompt(), id: 'control', data: { task: 'controlnet', text: '' } };
+  const nodeRef = { current: [prompt(), target, image('ref'), { id: 'clip', type: 'video', data: {} }] }, edgeRef = { current: [] };
+  const single = connectHandler(handler, nodeRef, edgeRef);
+  single.connect({ source: 'p', target: target.id });
+  assert.match(single.notifications[0], /ControlNet takes images only.*prompt in the ControlNet node/);
+  assert.deepEqual(edgeRef.current, []);
+  assert.deepEqual(single.checkpoints, []);
+  const mixed = connectHandler(handler, nodeRef, edgeRef, ['clip', 'ref']);
+  mixed.connect({ source: 'clip', target: target.id });
+  assert.deepEqual(edgeRef.current.map(edge => edge.source), ['ref']);
+  assert.equal(mixed.checkpoints.length, 1);
+  assert.match(mixed.notifications[0], /Connected 1 of 2 inputs.*ControlNet takes images only/);
 });

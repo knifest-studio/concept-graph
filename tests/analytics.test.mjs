@@ -81,7 +81,8 @@ test('replay keys and retention cutoffs cannot traverse storage paths', () => {
   assert.deepEqual(retentionCutoffs(200 * 86400000), { replays: 170 * 86400000, events: 20 * 86400000 });
 });
 test('every build names its version in the meta that session_start reads', async () => {
-  const plugin = viteConfig.plugins.find(plugin => plugin.name === 'concept-graph-version'), [tag] = plugin.transformIndexHtml();
+  const config = viteConfig({ mode: 'production', command: 'build' });
+  const plugin = config.plugins.find(plugin => plugin.name === 'concept-graph-version'), [tag] = plugin.transformIndexHtml();
   const emitted = []; plugin.generateBundle.call({ emitFile: asset => emitted.push(asset) });
   assert.equal(emitted[0].fileName, 'version.json'); assert.deepEqual(JSON.parse(emitted[0].source), { version: tag.attrs.content });
   assert.equal(plugin.apply, 'build');
@@ -89,6 +90,24 @@ test('every build names its version in the meta that session_start reads', async
   assert.match(tag.attrs.content, /^[\da-f]{7,}(?:-dirty)?$|^\d+\.\d+\.\d+\+\d{8}T\d{6}Z$/);
   assert.ok((await readFile(new URL('../src/analytics.mjs', import.meta.url), 'utf8')).includes(`meta[name="${tag.attrs.name}"]`));
   assert.equal(sanitizeEvent({ ...event(), kind: 'session', name: 'session_start', details: { version: tag.attrs.content } }).details.version, tag.attrs.content);
+});
+
+test('a silent release still identifies the build and produces no reload notice for existing tabs', async () => {
+  const { newerVersion } = await import('../src/version-check.mjs');
+  const previous = process.env.CONCEPT_GRAPH_QUIET_RELEASE;
+  try {
+    process.env.CONCEPT_GRAPH_QUIET_RELEASE = '1';
+    const config = viteConfig({ mode: 'cloud', command: 'build' });
+    const plugin = config.plugins.find(plugin => plugin.name === 'concept-graph-version');
+    const [tag] = plugin.transformIndexHtml();
+    let manifest;
+    plugin.generateBundle.call({ emitFile: asset => { manifest = JSON.parse(asset.source); } });
+    assert.equal(manifest.build, tag.attrs.content);
+    assert.equal(newerVersion('previous-release', manifest), '');
+  } finally {
+    if (previous === undefined) delete process.env.CONCEPT_GRAPH_QUIET_RELEASE;
+    else process.env.CONCEPT_GRAPH_QUIET_RELEASE = previous;
+  }
 });
 
 test('repeatable controls never count toward rage and clear a nearby burst', () => {

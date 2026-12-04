@@ -284,7 +284,7 @@ test('fake fal queue serves every documented shape and supports pending/cancel w
     await handler(request, { writeHead: (s, h) => { status = s; headers = h; }, end: bytes => { body = bytes; } });
     return { status, headers, body, json: () => JSON.parse(body) };
   };
-  for (const model of ['fal-ai/topaz/upscale/image', 'fal-ai/seedvr/upscale/image', ...Object.keys(model3dNames).filter(model => !model.startsWith('tripo/'))]) {
+  for (const model of ['fal-ai/topaz/upscale/image', 'fal-ai/seedvr/upscale/image', ...Object.keys(model3dNames).filter(model => !/^(tripo|meshy-api)\//.test(model))]) {
     const tripo = model.startsWith('tripo3d/'), quad = tripo && !model.includes('/p1/'), image = 'data:image/png;base64,AQID';
     const input = model.includes('multiview') ? { image_urls: [image, '', image], quad } : { image_url: image, ...(quad ? { quad } : {}) };
     const queued = (await call('/' + model, 'POST', input)).json();
