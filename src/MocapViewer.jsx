@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { AnimationMixer, Clock, DirectionalLight, GridHelper, HemisphereLight, PerspectiveCamera, Scene, SRGBColorSpace, Vector3, WebGLRenderer } from 'three';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { frameDistance, mocapBones, mocapBounds, mocapClip, mocapMeshes, stickFigure, webglRenderer } from './mocap-scene.mjs';
+import { frameDistance, frameLoop, mocapBones, mocapBounds, mocapClip, mocapMeshes, stickFigure, webglRenderer } from './mocap-scene.mjs';
 
 // A mocap card's player, loaded only when a board shows an animated FBX (ModelNode.jsx). model-viewer plays glTF only, so
 // this is a small three.js view: FBXLoader, an AnimationMixer looping the take, a floor grid, and orbit by drag.
@@ -33,10 +33,10 @@ export default function MocapViewer({ url, playing, hidden, modal = false, onRea
     });
     if (!made.renderer) { console.warn('The mocap 3D view is unavailable:', made.error); onFail?.('webgl'); return; }
     const renderer = made.renderer;
-    let live = true, failed = false, frame = 0, mixer, rig, controls;
+    let live = true, failed = false, mixer, rig, controls;
     const fail = (reason, cause) => {
       if (failed || !live) return;
-      failed = true; cancelAnimationFrame(frame); frame = 0;
+      failed = true; loop.stop();
       if (cause) console.warn('The mocap 3D view stopped:', cause);
       onFail?.(reason);
     };
@@ -56,18 +56,18 @@ export default function MocapViewer({ url, playing, hidden, modal = false, onRea
     };
     const observer = new ResizeObserver(resize); observer.observe(element);
     // Frames run while the take plays or the camera eases; a paused, still card draws only when it changes.
-    const tick = () => {
-      frame = 0;
+    const loop = frameLoop(() => {
       const { playing, hidden } = state.current, delta = clock.getDelta();
-      if (hidden || failed) return;
+      if (hidden || failed) return false;
       try {
         if (playing && mixer) { mixer.update(delta); rig?.update(); }
         const moving = controls?.update();
         render();
-        if ((playing && mixer) || moving) frame = requestAnimationFrame(tick);
-      } catch (cause) { fail('webgl', cause); }
-    };
-    const wake = () => { if (!frame && live && !failed) { clock.getDelta(); frame = requestAnimationFrame(tick); } };
+        return (playing && mixer) || moving;
+      } catch (cause) { fail('webgl', cause); return false; }
+    });
+    // Waking from rest skips the time the card stood still, so the take continues instead of jumping ahead.
+    const wake = () => { if (!loop.busy && live && !failed) { clock.getDelta(); loop.wake(); } };
     state.current.wake = wake;
     fbxBytes(url).then(bytes => {
       if (!live || failed) return;
@@ -96,7 +96,7 @@ export default function MocapViewer({ url, playing, hidden, modal = false, onRea
       onReady?.({ bones: bones.length, meshes: meshes.length, duration: clip?.duration || 0, animated: !!clip });
     }).catch(cause => fail('load', cause));
     return () => {
-      live = false; cancelAnimationFrame(frame); observer.disconnect(); state.current.wake = null;
+      live = false; loop.stop(); observer.disconnect(); state.current.wake = null;
       renderer.domElement.removeEventListener('webglcontextlost', lost);
       // Releasing a lost context can throw in some browsers; a card going away must not take the board with it.
       try {
