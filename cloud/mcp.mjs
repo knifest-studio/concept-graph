@@ -7,6 +7,7 @@ import { assetTypes, fbxExportMaxMiB, imageFormat, imageTypes, readBody } from '
 import { base64, nanoStatus, personalStatus } from './nano-banana.mjs';
 import { model3dStatus, storeModelGlb } from './model3d.mjs';
 import { meshyAnimations } from './meshy-tools.mjs';
+import { guide } from './guides.mjs';
 import { mocapStatus } from './mocap.mjs';
 import { gptImageStatus } from './gpt-image.mjs';
 import { canEdit } from './access.mjs';
@@ -15,11 +16,19 @@ import { noteAgentUse } from './agents.mjs';
 
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const maxRequest = 30 * 1024 * 1024, maxUpload = 20 * 1024 * 1024, maxShown = 4.5 * 1024 * 1024;
-const instructions = 'Concept Graph team boards: prompts, images, 3D models and notes on a shared canvas. Start with list_boards, then get_board; look at images with get_image. '
+export const instructions = 'Concept Graph team boards: prompts, images, 3D models and notes on a shared canvas. Start with list_boards, then get_board; look at images with get_image. '
   + 'Every change appears at once for everyone on the board, made in the name of the person who connected you, so ask before deleting boards, pages or much content. '
   + 'list_chat reads persistent board chat (50 per page); send_chat posts as this person, marked via agent, with an optional nodeId link. Viewers can use both. Chat is separate from canvas versions. '
   + 'Move files with links, not base64: upload_image, upload_model and upload_video without data give a curl upload link, and get_file_links gives download links. '
-  + 'start_run generates like the Generate button: Nano Banana or GPT Image on the team API keys with shared access and limits, Codex on this person\'s own computer through their open board.';
+  + 'start_run generates like the Generate button: Nano Banana or GPT Image on the team API keys with shared access and limits, Codex on this person\'s own computer through their open board. '
+  // Only a pointer, after the general text: agents of people who never make 3D read nothing more (cloud/guides.mjs).
+  + 'To lead someone from an idea to a finished 3D model, call get_guide with topic 3d.';
+// The guides as MCP prompts, which a person picks themselves (Claude Code: /mcp__concept-graph__3d), so they get in no one's
+// way (https://modelcontextprotocol.io/specification/2025-06-18/server/prompts, read 2026-12-04). Skills over MCP
+// (io.modelcontextprotocol/skills) would suit better, but they need protocol revision 2026-07-28, which drops the
+// initialize handshake for per-request metadata and server/discover; until the server speaks it, prompts carry the guide.
+const prompts = { '3d': { name: '3d', title: '3D from an idea', description: 'Lead me from an idea to a finished 3D model on a Concept Graph board: concepts, 3D generation, polish, rigging and animation, printing and export, asking before each paid step.',
+  arguments: [{ name: 'idea', description: 'What to make, if you already know', required: false }] } };
 const directory = env => env.Directory.get(env.Directory.idFromName('boards'));
 const json = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
 const rpc = (id, result) => ({ jsonrpc: '2.0', id, result });
@@ -87,6 +96,7 @@ async function fbxDownload(files, asset, key, size) {
 
 // Account tools: what the Worker answers without opening a board.
 const account = {
+  get_guide: async (env, user, args) => ({ content: [{ type: 'text', text: guide(args.topic) }] }),
   whoami: async (env, user) => {
     const store = directory(env), role = await store.siteRole(user.email), own = value => personalStatus(value, role);
     return { user: { name: user.name, email: user.email }, nanoBanana: own(await nanoStatus(user, env, store)), gptImage: own(await gptImageStatus(user, env, store)), model3d: own(await model3dStatus(user, env, store)), video: own(await videoStatus(user, env, store)), mocap: own(await mocapStatus(user, env, store)) };
@@ -211,9 +221,17 @@ async function answer(message, env, user, siteOrigin) {
   const { id, method, params } = message;
   if (id === undefined) return null;
   if (method === 'initialize') return rpc(id, { protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
-    capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'concept-graph-cloud', title: 'Concept Graph', version: '1.0.0' }, instructions });
+    capabilities: { tools: { listChanged: false }, prompts: { listChanged: false } }, serverInfo: { name: 'concept-graph-cloud', title: 'Concept Graph', version: '1.0.0' }, instructions });
   if (method === 'ping') return rpc(id, {});
   if (method === 'tools/list') return rpc(id, { tools: listedTools });
+  if (method === 'prompts/list') return rpc(id, { prompts: Object.values(prompts) });
+  if (method === 'prompts/get') {
+    const prompt = typeof params?.name === 'string' && Object.hasOwn(prompts, params.name) && prompts[params.name], idea = params?.arguments?.idea;
+    if (!prompt) return rpcError(id, -32602, `Unknown prompt: ${params?.name}`);
+    if (idea !== undefined && (typeof idea !== 'string' || idea.length > 2000)) return rpcError(id, -32602, 'idea must be text up to 2,000 characters.');
+    const text = `${guide(prompt.name)}\n---\nFollow this guide now. ${idea?.trim() ? `The idea: ${idea.trim()}` : 'Start by asking what I want to make.'}`;
+    return rpc(id, { description: prompt.description, messages: [{ role: 'user', content: { type: 'text', text } }] });
+  }
   if (method !== 'tools/call') return rpcError(id, -32601, 'Method not found.');
   if (typeof params?.name !== 'string') return rpcError(id, -32602, 'Tool name is required.');
   try {
