@@ -1,11 +1,11 @@
-import React from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Handle, Position } from '@xyflow/react';
 import { useCanvas, useCanvasValue, useDetail } from './canvas-context.jsx';
 import { shallowEqual, nodeStarting } from './canvas-store.mjs';
 import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { lodHandleProps } from './canvas.mjs';
 import { Port } from './port.jsx';
-import { resolveModel3d, model3dCounts, model3dVersions, meshViews, meshPoses, meshyDetails, meshyTextureResolutions, model3dVersionSpecs, modelers, rodinFaceOptions } from './model3d-generation.mjs';
+import { resolveModel3d, maxMeshyPrompt, model3dCounts, model3dVersions, meshViews, meshPoses, meshyDetails, meshyTextureResolutions, model3dVersionSpecs, modelers, rodinFaceOptions } from './model3d-generation.mjs';
 import { formatDuration, runElapsed } from '../timing.mjs';
 import { language, plural, t } from './i18n.mjs';
 import { FacesField } from './FacesField.jsx';
@@ -62,6 +62,18 @@ function Segments({ label, value, options, disabled, onChange, hint }) {
   </div>{hint && <small>{hint}</small>}</div>;
 }
 
+// Meshy's text, typed into the card like ControlNet's prompt (src/ExtractNode.jsx): kept as a draft while the field has
+// focus, so a teammate's edit cannot move the cursor, and saved as the person types. Without images it describes the
+// model (Text to 3D); with images, its texture.
+function MeshyPrompt({ id, text, images, disabled, canvas }) {
+  const [draft, setDraft] = useState(text), focused = useRef(false);
+  useLayoutEffect(() => { if (!focused.current) setDraft(text); }, [text]);
+  const label = images ? t('Texture prompt') : t('Model prompt');
+  return <div className="controlnet-prompt mesh-prompt" data-text={draft}><textarea className="extract-what nowheel" rows={1} maxLength={maxMeshyPrompt} value={draft} disabled={disabled} aria-label={label} placeholder={label}
+    onFocus={() => { focused.current = true; }} onBlur={() => { focused.current = false; }} onKeyDown={event => event.stopPropagation()}
+    onChange={event => { setDraft(event.target.value); canvas.editText(id, event.target.value); }}/></div>;
+}
+
 // Rodin takes only fixed counts, so it gets a list; the others a slider (src/FacesField.jsx).
 function Polycount({ resolved, disabled, set, name }) {
   const { requested, applied, spec } = resolved, [low, high] = resolved.faceRange || [1, 1];
@@ -88,7 +100,8 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
     <i {...lodHandleProps('target')}/><Icon name="cube" size={26}/>{pending && <span className="collapsed-run-dot"/>}
     {!light && <button type="button" className="collapsed-node-expand nodrag" aria-label={t('Expand node')} data-tooltip={t('Expand node')} onClick={() => canvas.toggleNodeCollapsed(id)}><Icon name="expand" size={15}/></button>}<i {...lodHandleProps('source')}/>
   </article></NodeContextMenu>;
-  const unset = resolved.provider === 'fal' && !state.falReady, blocked = unset || !state.ready || resolved.blocked, remesh = applied.meshOptimize !== false;
+  const meshyText = (modeler === modelers.meshy || modeler === modelers.meshySmart) && (resolved.provider === 'meshy' || !state.images.length);
+  const unset = resolved.provider === 'fal' && !state.falReady && !resolved.text, blocked = unset || !state.ready || resolved.blocked, remesh = applied.meshOptimize !== false;
   const runTip = unset ? t('3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.') : !state.ready ? state.note : resolved.blocked ? t(resolved.issues[0].reason)
     : t('Generate {models} with {model} · about ${price}', { models: plural(models, '{count} model', '{count} models'), model: version, price });
   const canCancel = state.starting || state.byName === state.userName, views = resolved.views, versions = model3dVersions(modeler);
@@ -111,8 +124,8 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
       options={types.map(key => [key, typeLabels[key], t(modelerTips[key]), `3D generator: ${modelerAnalytics[key]}`])}/>}
     {versions.length > 0 && <Segments label={t('Model')} value={applied.meshVersion} disabled={disabled} onChange={value => set({ meshVersion: value })} options={versions.map(key => [key, model3dVersionSpecs[key].name, model3dVersionSpecs[key].tip && t(model3dVersionSpecs[key].tip)])}/>}
     <section className="mesh-inputs" aria-label={t('Inputs')}>
-      <Segments label={t('Images')} value={views ? 'views' : 'separate'} disabled={disabled} onChange={value => set({ meshInputs: value === 'views' ? 'views' : undefined })}
-        options={[['separate', t('Each image'), t('Every image becomes its own model.')], ...spec.views ? [['views', t('Multiview'), t('2–4 images of the same object from different sides make one model.')]] : []]}/>
+      {!resolved.text && <Segments label={t('Images')} value={views ? 'views' : 'separate'} disabled={disabled} onChange={value => set({ meshInputs: value === 'views' ? 'views' : undefined })}
+        options={[['separate', t('Each image'), t('Every image becomes its own model.')], ...spec.views ? [['views', t('Multiview'), t('2–4 images of the same object from different sides make one model.')]] : []]}/>}
       {state.images.length ? state.images.map(image => {
         const input = resolved.inputs.find(item => item.nodeId === image.nodeId) || image, reasons = resolved.issues.filter(issue => issue.nodeIds.includes(image.nodeId)).map(issue => t(issue.reason));
         return <div key={image.nodeId} className={`mesh-input${views ? ' with-view' : ''}${reasons.length ? ' unsupported' : ''}`}>
@@ -127,6 +140,8 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
       }) : <p className="mesh-empty">{t('Connect 1–4 images.')}</p>}
       {/* Meshy and Rodin take several pictures of one object without saying which side each is. */}
       {views && spec.views === 'images' && state.images.length > 1 && <small className="mesh-note">{t('{model} works out which side each image shows.', { model: modelerLabels[modeler] })}</small>}
+      {/* Meshy's own API takes a texture prompt with images; without images Meshy can make the model from text. */}
+      {meshyText && <MeshyPrompt id={id} text={data.text || ''} images={state.images.length > 0} disabled={disabled} canvas={canvas}/>}
     </section>
     <div className="mesh-settings">
       {applied.meshDetail && <Segments label={t('Detail')} value={applied.meshDetail} disabled={disabled} onChange={value => set({ meshDetail: value === 'standard' ? undefined : value })}

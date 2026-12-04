@@ -68,3 +68,5 @@
 .tool-icon.describe.mesh{color:var(--upscale);background:color-mix(in srgb,var(--upscale) 14%,transparent)}
 .model-node>header>svg{color:var(--upscale)}
 .model3d-prompt-collapsed .collapsed-node-expand{position:absolute;right:4px;top:4px}
+/* Meshy's prompt grows with its text, like ControlNet's (split-node.css), up to a few lines. */
+.mesh-prompt.controlnet-prompt{flex:none;max-height:120px}.mesh-prompt textarea{max-height:120px}

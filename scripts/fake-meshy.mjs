@@ -1,5 +1,5 @@
 // Local stand-in for Meshy's API v2 (https://docs.meshy.ai/en/api/v2, read 2026-12-04): Image to 3D, Multi-Image to 3D,
-// Remesh and the task routes, checked as strictly as the real API so a wrong body fails here first.
+// Text to 3D, Remesh and the task routes, checked as strictly as the real API so a wrong body fails here first.
 // node scripts/fake-meshy.mjs (PORT changes the port, FAKE_DELAY_MS how long a task runs, FAKE_MESHY_CREDITS the balance),
 // then set MESHY_API_KEY to anything and MESHY_ENDPOINT=http://127.0.0.1:8791.
 import { createServer } from 'node:http';
@@ -19,6 +19,8 @@ const imageFields = ['image_url', 'input_task_id', 'ai_model', 'geometry_resolut
   'auto_size', 'origin_at', 'multi_view_thumbnails', 'thumbnail_resolution'];
 const multiFields = [...imageFields.filter(key => !['image_url', 'input_task_id', 'auto_polycount'].includes(key)), 'image_urls'];
 const remeshFields = ['input_task_id', 'model_url', 'topology', 'target_polycount', 'decimation_mode', 'target_formats', 'thumbnail_resolution'];
+const textFields = ['prompt', 'ai_model', 'geometry_resolution', 'should_texture', 'texture_model', 'texture_prompt', 'texture_image_url', 'enable_pbr', 'texture_resolution', 'remove_lighting',
+  'target_formats', 'should_remesh', 'topology', 'decimation_mode', 'target_polycount', 'pose_mode', 'alpha_thumbnail', 'thumbnail_resolution', 'moderation', 'auto_size', 'origin_at'];
 
 async function readJson(request) {
   const parts = [];
@@ -31,7 +33,7 @@ const logged = input => JSON.stringify(input, (key, value) => typeof value === '
 
 // What a create body breaks, as Meshy's { code, message }, or null.
 function problem(kind, input, tasks) {
-  const allowed = kind === 'remesh' ? remeshFields : kind === 'multi-image-to-3d' ? multiFields : imageFields;
+  const allowed = kind === 'remesh' ? remeshFields : kind === 'text-to-3d' ? textFields : kind === 'multi-image-to-3d' ? multiFields : imageFields;
   const unknown = Object.keys(input).find(key => !allowed.includes(key));
   if (unknown) return ['parameter_unknown', `Unknown parameter ${unknown}.`];
   const range = (key, low, high) => input[key] !== undefined && (!Number.isInteger(input[key]) || input[key] < low || input[key] > high) && ['parameter_out_of_range', `${key} must be ${low}–${high}.`];
@@ -46,8 +48,17 @@ function problem(kind, input, tasks) {
   }
   const version = aiModels[input.ai_model ?? 'latest'];
   if (!version) return ['parameter_invalid_value', 'Unknown ai_model.'];
+  if (input.texture_prompt !== undefined && (typeof input.texture_prompt !== 'string' || input.texture_prompt.length > 800)) return ['parameter_out_of_range', 'texture_prompt is at most 800 characters.'];
+  if (input.texture_prompt !== undefined && input.texture_image_url !== undefined) return ['parameters_conflict', 'Send texture_prompt or texture_image_url, not both.'];
+  if (input.texture_prompt !== undefined && input.texture_model === 'meshy-n1') return ['parameters_conflict', 'meshy-n1 takes no texture prompt.'];
+  if (kind === 'text-to-3d') {
+    if (typeof input.prompt !== 'string' || !input.prompt.trim()) return ['parameter_missing', 'Text to 3D needs a prompt.'];
+    if (input.prompt.length > 800) return ['parameter_out_of_range', 'prompt is at most 800 characters.'];
+    if (input.remove_lighting !== undefined && version === 'v6-lite') return ['parameters_conflict', 'meshy-6-lite takes no remove_lighting.'];
+    if (input.should_texture !== false && input.texture_model === 'meshy-n1' && ['v6', 'v6-lite'].includes(version) && input.texture_image_url === undefined) return ['parameter_missing', 'meshy-n1 with Meshy 6 needs texture_image_url.'];
+  }
   const images = kind === 'multi-image-to-3d' ? input.image_urls : [input.image_url];
-  if (!Array.isArray(images) || !images.length || images.length > 4 || images.some(image => typeof image !== 'string' || !/^(data:image\/(png|jpeg|webp);base64,|https?:\/\/)/.test(image))) return ['parameter_invalid_value', 'Expected 1–4 image URLs or data URIs.'];
+  if (kind !== 'text-to-3d' && (!Array.isArray(images) || !images.length || images.length > 4 || images.some(image => typeof image !== 'string' || !/^(data:image\/(png|jpeg|webp);base64,|https?:\/\/)/.test(image)))) return ['parameter_invalid_value', 'Expected 1–4 image URLs or data URIs.'];
   if (kind === 'multi-image-to-3d' && smart(version)) return ['model_not_available', 'Smart Topology models do not take several images.'];
   if (input.geometry_resolution !== undefined) {
     if (!['standard', '2k', '4k'].includes(input.geometry_resolution) || (kind === 'multi-image-to-3d' && input.geometry_resolution === '4k')) return ['parameter_invalid_value', 'Unsupported geometry_resolution.'];
@@ -79,7 +90,7 @@ export function fakeMeshyHandler({ delay = 2000, credits = Infinity } = {}) {
     }
     if (!path.startsWith('/openapi/v2/')) return error(404, 'not_found', 'route_not_found', 'No such route.');
     if (!request.headers.authorization?.startsWith('Bearer ') || request.headers.authorization.length < 8) return error(401, 'authentication_error', 'api_key_invalid', 'Invalid API key.');
-    const kind = /^\/openapi\/v2\/(image-to-3d|multi-image-to-3d|remesh)$/.exec(path)?.[1];
+    const kind = /^\/openapi\/v2\/(image-to-3d|multi-image-to-3d|text-to-3d|remesh)$/.exec(path)?.[1];
     if (request.method === 'POST' && kind) {
       const input = await readJson(request);
       if (!input) return error(400, 'invalid_input', 'request_body_invalid', 'Send a JSON object.');

@@ -921,9 +921,10 @@ export class BoardRoom extends YServer {
       const meshy = meshyClient({ key: this.env.MESHY_API_KEY, endpoint: this.env.MESHY_ENDPOINT, signal }), slot = await job.model3dWaits.acquire(1, signal);
       try {
         const id = await this.withModel3dLane(signal, model3dMemoryBytes(bytes), async () => {
-          const input = model3dInput(resolved, (await prepare()).map(item => `data:${item.mimeType};base64,${item.data}`));
+          // Text to 3D sends only the node's prompt.
+          const urls = resolved.text ? (begin(), []) : (await prepare()).map(item => `data:${item.mimeType};base64,${item.data}`), input = model3dInput(resolved, urls);
           started();
-          return meshy.create(resolved.views ? 'multi-image-to-3d' : 'image-to-3d', input);
+          return meshy.create(resolved.text ? 'text-to-3d' : resolved.views ? 'multi-image-to-3d' : 'image-to-3d', input);
         });
         result.usd = job.estimates[index];
         model = await meshy.wait(id, usd => { result.usd = usd; }, { format: resolved.applied.meshQuad ? 'fbx' : 'glb' });
@@ -938,10 +939,11 @@ export class BoardRoom extends YServer {
           return send(input);
         }) });
     }
-    const label = (image.label || 'Image').slice(0, 120), repeat = Math.floor(index / (resolved.views ? 1 : resolved.inputs.length)) + 1;
+    // A model made from text is named by the start of its prompt and has no source image.
+    const label = (resolved.text ? resolved.prompt.slice(0, 60).trim() : image.label || 'Image').slice(0, 120), repeat = Math.floor(index / (resolved.views || resolved.text ? 1 : resolved.inputs.length)) + 1;
     const suffix = repeat === 1 ? ' 3D' : ` 3D ${repeat}`;
-    return this.saveModelResult(job, index, result, signal, model, url => getFile(url, options), image.asset, {
-      name: label.slice(0, 120 - suffix.length) + suffix, modeler: resolved.modeler, meshSettings: model3dOutputSettings(resolved, seed), source: { nodeId: image.nodeId, name: label },
+    return this.saveModelResult(job, index, result, signal, model, url => getFile(url, options), image?.asset, {
+      name: label.slice(0, 120 - suffix.length) + suffix, modeler: resolved.modeler, meshSettings: model3dOutputSettings(resolved, seed), ...(image ? { source: { nodeId: image.nodeId, name: label } } : {}),
     });
   }
 

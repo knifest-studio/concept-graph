@@ -32,6 +32,8 @@ const meshRows = mesh => [
   mesh.detail && { key: 'detail', label: t('Detail'), value: mesh.detail === 'standard' ? t('Standard') : `Ultra ${mesh.detail.toUpperCase()}` },
   typeof mesh.optimize === 'boolean' && { key: 'optimize', label: t('Optimize'), value: mesh.optimize ? t('On') : t('Off') },
   mesh.textureResolution && { key: 'textureResolution', label: t('Texture resolution'), value: mesh.textureResolution.toUpperCase() },
+  mesh.prompt && { key: 'prompt', label: t('Prompt'), value: mesh.prompt },
+  mesh.texturePrompt && { key: 'texturePrompt', label: t('Texture prompt'), value: mesh.texturePrompt },
   mesh.seed !== undefined && { key: 'seed', label: t('Seed'), value: String(mesh.seed) },
 ].filter(Boolean);
 
@@ -51,7 +53,7 @@ export function modelInfo(node, run, { stats, formatDate = value => new Date(val
   const data = node.data, mesh = data.meshSettings || {}, retopo = data.retopoSettings, modelId = value => Object.hasOwn(model3dModels, value) ? model3dModels[value] : undefined;
   const version = Object.hasOwn(model3dVersionSpecs, mesh.version) ? model3dVersionSpecs[mesh.version] : undefined;
   // A model from Meshy's own API keeps its task (cloud/meshy.mjs); the same Meshy model on fal has none.
-  const model = data.meshyTask && version?.meshyModel ? meshyApiEndpoint(mesh.version, !!mesh.views) : version?.endpoint ? (mesh.views && version.viewsEndpoint) || version.endpoint : version ? mesh.views && version.tripoModel ? `tripo/${version.tripoModel}/multiview-to-model` : `${version.path}/${mesh.views ? 'multiview' : 'image'}-to-3d`
+  const model = data.meshyTask && version?.meshyModel ? meshyApiEndpoint(mesh.version, !!mesh.views, !!mesh.prompt) : version?.endpoint ? (mesh.views && version.viewsEndpoint) || version.endpoint : version ? mesh.views && version.tripoModel ? `tripo/${version.tripoModel}/multiview-to-model` : `${version.path}/${mesh.views ? 'multiview' : 'image'}-to-3d`
     : (retopo && retopoEndpoints[retopo.retopo]) || modelId(data.modeler) || run?.model || modelId(run?.modeler);
   const created = data.createdAt || run?.finishedAt || run?.startedAt, author = boardAuthor(data.author) || boardAuthor(run?.by);
   const duration = run?.startedAt && run?.finishedAt ? formatDuration(Date.parse(run.finishedAt) - Date.parse(run.startedAt)) : undefined;
