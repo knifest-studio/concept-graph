@@ -1,8 +1,8 @@
-import { codexGenerator, describeTask, generators, isSiteGenerator, referenceCapOf, upscaleTask, model3dTask, retopoTask, mocapTask, poseTask, controlnetTask } from '../graph.mjs';
+import { codexGenerator, describeTask, generators, isSiteGenerator, referenceCapOf, upscaleTask, model3dTask, retopoTask, mocapTask, meshyToolTask, poseTask, controlnetTask } from '../graph.mjs';
 import { t } from './i18n.mjs';
 
 // Upscaling always runs on the site, whatever the node's generator says.
-export const usesSiteGenerator = data => isSiteGenerator(data?.generator) || [upscaleTask, model3dTask, retopoTask, mocapTask, 'video', 'extract', poseTask, controlnetTask].includes(data?.task);
+export const usesSiteGenerator = data => isSiteGenerator(data?.generator) || [upscaleTask, model3dTask, retopoTask, mocapTask, meshyToolTask, 'video', 'extract', poseTask, controlnetTask].includes(data?.task);
 export const dollars = value => `$${value.toFixed(2).replace(/\.00$/, '')}`;
 
 // Exhausted site models stay visible, so limits never masquerade as a missing model. Codex is also the setup fallback.

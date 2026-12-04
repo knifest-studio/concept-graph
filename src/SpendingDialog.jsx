@@ -24,6 +24,14 @@ const kindLabel = (item, splitSince) => {
   if (item.kind === 'pose') return plural(count, 'Pose: {count} image', 'Pose: {count} images');
   if (item.kind === 'controlnet') return plural(count, 'ControlNet: {count} image', 'ControlNet: {count} images');
   if (item.kind === 'mocap') return plural(count, 'Mocap: {count} clip', 'Mocap: {count} clips');
+  if (item.kind === 'edit3d') return plural(count, '{count} 3D edit', '{count} 3D edits');
+  if (item.kind === 'retexture') return plural(count, '{count} retexture', '{count} retextures');
+  if (item.kind === 'rig') return plural(item.made, '{count} rig', '{count} rigs');
+  if (item.kind === 'animate') return plural(count, '{count} animation', '{count} animations');
+  if (item.kind === 'uvunwrap') return plural(count, '{count} UV unwrap', '{count} UV unwraps');
+  if (item.kind === 'print3d') return plural(item.made, '{count} print preparation', '{count} print preparations');
+  if (item.kind === 'relief') return plural(count, '{count} relief', '{count} reliefs');
+  if (item.kind === 'convert3d') return plural(item.made, '{count} 3D conversion', '{count} 3D conversions');
   if (item.kind === 'earlier') return splitSince ? plural(item.made, '{count} generation before {date}', '{count} generations before {date}', { date: dayName(splitSince) })
     : plural(item.made, '{count} generation, not split by type', '{count} generations, not split by type');
   return item.kind;
@@ -31,7 +39,7 @@ const kindLabel = (item, splitSince) => {
 const percent = share => `${share > 0 && share < 0.01 ? '<1' : Math.round(share * 100)}%`;
 // The chart's series names: what was made, or whose key paid for it (its bill is at that provider).
 const seriesLabels = {
-  nano: 'Nano Banana', gpt: 'GPT Image', describe: 'Descriptions', upscale: 'Upscales', model3d: '3D models', video: 'Videos', extract: 'Extract', pose: 'Pose', controlnet: 'ControlNet', mocap: 'Mocap', earlier: 'Not split by type',
+  nano: 'Nano Banana', gpt: 'GPT Image', describe: 'Descriptions', upscale: 'Upscales', model3d: '3D models', video: 'Videos', extract: 'Extract', pose: 'Pose', controlnet: 'ControlNet', mocap: 'Mocap', edit3d: '3D edits', retexture: 'Retextures', rig: 'Rigs', animate: 'Animations', uvunwrap: 'UV unwraps', print3d: '3D print prep', relief: 'Reliefs', convert3d: '3D conversions', earlier: 'Not split by type',
   google: 'Google (Gemini)', openai: 'OpenAI', fal: 'fal.ai', tripo: 'Tripo', meshy: 'Meshy', aimocap: 'AIMoCap', unknown: 'Provider not recorded',
 };
 const seriesNotes = {

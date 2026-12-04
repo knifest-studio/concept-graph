@@ -1,7 +1,7 @@
 // The Spending window's chart: the month day by day, split by what was made or by whose key paid for it.
 // Series are in a fixed order, so a colour always means the same thing however the view is filtered.
 export const spendingGroups = Object.freeze({
-  kind: Object.freeze(['nano', 'gpt', 'describe', 'upscale', 'model3d', 'video', 'extract', 'pose', 'controlnet', 'mocap', 'earlier']),
+  kind: Object.freeze(['nano', 'gpt', 'describe', 'upscale', 'model3d', 'video', 'extract', 'pose', 'controlnet', 'mocap', 'edit3d', 'retexture', 'rig', 'animate', 'uvunwrap', 'print3d', 'relief', 'convert3d', 'earlier']),
   provider: Object.freeze(['google', 'openai', 'fal', 'tripo', 'meshy', 'aimocap', 'unknown']),
 });
 

@@ -1,6 +1,7 @@
 import { connectionProblem, isDescribe, isGptImage, isModel3d, isUpscale, isSplit, isExtract, isImageControl, maxModel3dImages, maxUpscaleImages, maxSplitImages, maxExtractImages, referenceCap } from '../graph.mjs';
 import { isRetopo, maxRetopoModels } from './retopo-generation.mjs';
 import { isMocap } from './mocap-generation.mjs';
+import { isMeshyTool, maxMeshyEditImages } from './meshy-tools.mjs';
 import { isVideo } from './video-generation.mjs';
 
 // Kinds that join a drag from one selected node into a port: several selected images, videos or 3D models.
@@ -27,6 +28,7 @@ const one = kind => node => node?.type === kind ? 1 : 0;
 export function inputLimits(target) {
   if (isRetopo(target)) return [{ max: maxRetopoModels, kind: 'model', cost: one('model') }];
   if (isMocap(target)) return [{ max: 1, kind: 'video', cost: one('video') }];
+  if (isMeshyTool(target)) return [{ max: 1, kind: 'model', cost: one('model') }, { max: maxMeshyEditImages, kind: 'image', cost: one('image') }];
   if (isModel3d(target)) return [{ max: maxModel3dImages, kind: 'image', cost: one('image') }];
   if (isUpscale(target)) return [{ max: maxUpscaleImages, kind: 'image', cost: one('image') }];
   if (isExtract(target) || isImageControl(target)) return [{ max: maxExtractImages, kind: 'image', cost: one('image') }];

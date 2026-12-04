@@ -12,7 +12,7 @@ import { signVideoInput } from './auth.mjs';
 import { YServer } from 'y-partyserver';
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, getState } from 'yjs';
 import { boardStats } from './board-stats.mjs';
-import { assetPattern, imageFormat, imageTypes } from './assets.mjs';
+import { assetPattern, imageFormat, imageTypes, readBody } from './assets.mjs';
 import { base64, stopsKey, describeCost, describeEstimate, describeModel, describeResult, NanoError, nanoCost, nanoEstimate, nanoModel, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, readImageResponse, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from './nano-banana.mjs';
 import { gptDescribeCost, gptDescribeEstimate, gptDescribeModel, gptDescribeRequest, gptDescribeResult } from './gpt-describe.mjs';
 import { forbiddenRetryDelays, gptImageCost, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, providerFailure, retriesForbidden, serverPlace } from './gpt-image.mjs';
@@ -31,6 +31,9 @@ import { couldNotReduce, derivedKey, fallbackSides, fitsLimits, headerBytes, ins
 import { falModel3d, model3dFile, model3dPoster, model3dRequest, storeGeneratedModel } from './model3d.mjs';
 import { tripoClient } from './tripo.mjs';
 import { meshyClient, meshyTooLarge } from './meshy.mjs';
+import { meshyToolRequest, meshyToolSourceProblem, runMeshyTool } from './meshy-tools.mjs';
+import { splitGlbParts } from '../src/glb-parts.mjs';
+import { isMeshyTool, meshyToolTask, meshyToolOutputSettings } from '../src/meshy-tools.mjs';
 import { falInput, falUpscale, nanoContent, nanoFrame, nanoUpscaleFormat, nanoUpscalePrompt, upscaleCost, upscaleEstimate, upscaleFactor, upscaleModels, upscaleRequest, upscaleSettings } from './upscale.mjs';
 import { backupKey, expiredVersions, keyOf, listAll, pack, removedMany, restoreDocument, shownVersion, unpack, versionEvery, versionKey, versionMetadata, versionPrefixes } from './versions.mjs';
 import { base64Bytes, callMemoryBytes, expectedOutputBytes, extractCallBytes, imageControlDownloadBytes, videoMemoryBytes, MemoryBudget, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomBusy, upscaleOutputBytes } from './room-memory.mjs';
@@ -425,7 +428,7 @@ export class BoardRoom extends YServer {
     if (!await this.caughtUp(client, clock)) return { error: 'Your latest edits have not reached the board yet. Try again in a moment.', status: 409 };
     const saved = readCloudGraph(this.document), target = saved.nodes.find(item => item.id === nodeId);
     if (isPose(target)) return { error: browserPreprocessorMessage, status: 400 };
-    const retopo = isRetopo(target), mocap = isMocap(target), model3d = isModel3d(target) || retopo, video = isVideo(target), extract = isExtract(target), control = isImageControl(target), special = isUpscale(target) || model3d || mocap || video || extract || control;
+    const retopo = isRetopo(target), tool = isMeshyTool(target), mocap = isMocap(target), model3d = isModel3d(target) || retopo || tool, video = isVideo(target), extract = isExtract(target), control = isImageControl(target), special = isUpscale(target) || model3d || mocap || video || extract || control;
     const graph = generator === undefined || special ? saved : withGenerator(saved, nodeId, generator), node = graph.nodes.find(item => item.id === nodeId);
     const gpt = !special && node?.data.generator === generators.gptImage, name = mocap ? 'Mocap' : video ? 'Video generation' : model3d ? '3D generation' : extract ? 'Extract' : control ? 'ControlNet' : gpt ? isDescribe(node) ? 'GPT' : 'GPT Image' : isDescribe(node) ? 'Gemini' : 'Nano Banana';
     const settings = gpt ? gptImageSettings(this.env) : nanoSettings(this.env);
@@ -436,14 +439,14 @@ export class BoardRoom extends YServer {
     if (!model3d && !mocap && (fal ? !upscaleSettings(this.env).fal : !settings.configured)) return { error: video || extract || control ? `${name} isn’t set up on this site. Ask the site owner to add a fal.ai key.` : fal ? 'Topaz and SeedVR2 aren’t set up on this site yet. Choose Nano Banana, or ask the site owner to add a fal.ai key.' : `${name} isn’t set up on this site.`, status: 503 };
     if (video ? !await this.directory().videoAllowed(requester.email) : model3d || mocap ? !await this.directory().model3dAllowed(requester.email) : !await this.directory().nanoAllowed(requester.email)) return { error: video ? 'Video generation isn’t available for your account. Ask a site admin for access.' : mocap ? 'Mocap uses 3D access, which your account doesn’t have yet. Ask a site admin for access.' : model3d ? '3D generation isn’t available for your account. Ask a site admin for access.' : `${name} is not available for your account. Ask a site admin for access.`, status: 403 };
     const provider = gpt ? generators.gptImage : generators.nanoBanana, key = JSON.stringify([nodeId, special ? null : provider]);
-    const busy = () => this.nanoStarting.has(key) || [...this.document.getMap('runs').values()].some(run => run?.nodeId === nodeId && active(run) && (special || ['upscale', 'model3d', retopoTask, mocapTask, 'video', 'extract', poseTask, controlnetTask].includes(run.task) || run.provider === provider));
+    const busy = () => this.nanoStarting.has(key) || [...this.document.getMap('runs').values()].some(run => run?.nodeId === nodeId && active(run) && (special || ['upscale', 'model3d', retopoTask, meshyToolTask, mocapTask, 'video', 'extract', poseTask, controlnetTask].includes(run.task) || run.provider === provider));
     if (busy()) return { error: 'This prompt is already generating.', status: 409 };
     this.nanoStarting.add(key);
     try {
       // Freeze the input assets for run history before reserving anything.
       let request, inputs;
       try {
-        request = mocap ? mocapRequest(graph, nodeId) : video ? videoRequest(graph, nodeId) : retopo ? retopoRequest(graph, nodeId, this.model3dApis()) : model3d ? model3dRequest(graph, nodeId, this.model3dApis())
+        request = mocap ? mocapRequest(graph, nodeId) : video ? videoRequest(graph, nodeId) : retopo ? retopoRequest(graph, nodeId, this.model3dApis()) : tool ? meshyToolRequest(graph, nodeId, this.model3dApis()) : model3d ? model3dRequest(graph, nodeId, this.model3dApis())
           : isUpscale(node) ? upscaleRequest(graph, nodeId) : extract ? extractRequest(graph, nodeId) : control ? imageControlRequest(graph, nodeId) : !isDescribe(node) && gpt ? gptImagePrompt(graph, nodeId) : nanoPrompt(graph, nodeId);
         inputs = runInputRecord(graph, nodeId);
       }
@@ -451,7 +454,7 @@ export class BoardRoom extends YServer {
       // Rodin uses the fal key. Spending and key pauses follow the key, not the model name.
       const payer = mocap ? 'aimocap' : model3d && ['tripo', 'meshy'].includes(request.resolved.provider) ? request.resolved.provider : model3d || fal ? 'fal' : gpt ? 'openai' : 'google';
       if (model3d && payer === 'fal' && !upscaleSettings(this.env).fal) return { error: '3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.', status: 503 };
-      if (retopo && (!siteOrigin || !this.env.SESSION_SECRET)) return { error: 'The model input link could not be created. Reload the site and try again.', status: 503 };
+      if ((retopo || tool) && (!siteOrigin || !this.env.SESSION_SECRET)) return { error: 'The model input link could not be created. Reload the site and try again.', status: 503 };
       // A describe node gets one written description; it costs the team's budget but no daily images. An upscale makes one
       // image per connected image, each reserved at the largest size it could come out.
       const describe = !!request.describe, variants = variantRun(request), batched = variants || model3d || control;
@@ -465,9 +468,9 @@ export class BoardRoom extends YServer {
       const measure = { promptLength: request.prompt?.length || 0, references: request.images.length + (request.mask ? 1 : 0),
         ...(generation ? gpt ? { quality: generation.gpt.quality, megapixels: generation.gpt.megapixels } : { imageSize: generation.applied.imageSize, thinking: generation.applied.nanoThinking } : {}) };
       // Fail before reserving if an input is missing or too large for its provider.
-      const problem = mocap ? await mocapSourceProblem(request, this.env.FILES) : retopo ? await retopoSourceProblem(request.resolved, this.env.FILES) : await this.referencesProblem(request, gpt, name);
+      const problem = mocap ? await mocapSourceProblem(request, this.env.FILES) : retopo ? await retopoSourceProblem(request.resolved, this.env.FILES) : tool ? await meshyToolSourceProblem(request.resolved, this.env.FILES) : await this.referencesProblem(request, gpt, name);
       if (problem) {
-        const resizeAssets = retopo || mocap ? [] : resizeRecovery(referenceInputs(request), request.inspected || [], problem);
+        const resizeAssets = retopo || mocap || tool ? [] : resizeRecovery(referenceInputs(request), request.inspected || [], problem);
         return { error: problem, status: 400, ...(resizeAssets.length ? { resizeAssets } : {}) };
       }
       if (video) request.generation = resolveVideo(request.target, request.images);
@@ -475,7 +478,7 @@ export class BoardRoom extends YServer {
       const resolved = request.resolved, calls = model3d ? resolved.calls.length : control ? request.groups.length : request.upscale || request.extract ? request.images.length : describe || video || mocap ? 1 : promptVariants(request.target);
       const estimates = Array.from({ length: calls }, (_, index) => mocap ? resolved.usd : video ? request.generation.usd : model3d ? resolved.callUsd : request.extract ? extractUsd : control ? imageControlEstimate(request, index) : request.upscale ? upscaleEstimate(request.upscaler, request.scale, sources[index]) : describe ? (gpt ? gptDescribeEstimate : describeEstimate)(measure) : gpt ? gptImageEstimate(measure) : nanoEstimate(measure));
       // What the calls make, for the owner's Spending window.
-      const kind = mocap ? 'mocap' : video ? 'video' : model3d ? 'model3d' : request.upscale ? 'upscale' : request.extract ? 'extract' : control ? node.data.task : describe ? 'describe' : gpt ? 'gpt' : 'nano';
+      const kind = mocap ? 'mocap' : video ? 'video' : tool ? resolved.kind : model3d ? 'model3d' : request.upscale ? 'upscale' : request.extract ? 'extract' : control ? node.data.task : describe ? 'describe' : gpt ? 'gpt' : 'nano';
       const reservations = [], release = async () => {
         if (batched) await this.directory().settleNanoMany(reservations.map(id => ({ id, images: 0, usd: 0 })));
         else for (const id of reservations) await this.directory().settleNano(id, { images: 0, usd: 0 });
@@ -498,7 +501,7 @@ export class BoardRoom extends YServer {
       }
       const task = mocap ? { task: mocapTask, outputCount: 1, settings: { requested: resolved.requested, applied: resolved.applied }, usd: resolved.usd }
         : video ? { task: 'video', videoModel: request.generation.model, settings: { requested: request.generation.requested, applied: request.generation.applied, unsupported: request.generation.unsupported }, usd: request.generation.usd }
-        : model3d ? { ...(retopo ? { task: retopoTask, retopoProvider: resolved.provider } : { task: 'model3d', modeler: resolved.modeler }), outputCount: calls, settings: { requested: resolved.requested, applied: resolved.applied, unsupported: resolved.unsupported } }
+        : model3d ? { ...(retopo ? { task: retopoTask, retopoProvider: resolved.provider } : tool ? { task: meshyToolTask, meshyOp: resolved.op } : { task: 'model3d', modeler: resolved.modeler }), outputCount: calls * (resolved.outputs || 1), settings: { requested: resolved.requested, applied: resolved.applied, unsupported: resolved.unsupported } }
         : describe ? { task: 'describe' } : request.upscale ? { task: 'upscale', scale: request.scale } : request.extract ? { task: 'extract', ...(request.mode === 'box' ? { extractMode: 'box' } : {}) }
         : control ? { task: node.data.task, outputCount: calls * request.count, controlMode: request.mode, controlMap: request.map, controlStrength: request.strength, controlCount: request.count, ...(node.data.controlSeed !== undefined ? {controlSeed:node.data.controlSeed} : {}), ...(node.data.controlRoles ? { controlRoles:node.data.controlRoles } : {}), ...(request.combined ? {controlCombine:true} : {}), ...(request.combined || request.sources.some(source => source.mode === 'reference') ? { controlWeights:Object.fromEntries(request.images.map((image, i) => [image.nodeId,request.sources[i].strength])) } : {}) } : {};
       const run = { id: crypto.randomUUID(), nodeId, ...runSummary(graph, request.target), inputs, provider: gpt ? generators.gptImage : generators.nanoBanana, model: mocap ? mocapModel : video ? request.generation.endpoint : model3d ? resolved.endpoint : request.extract ? extractModel : control ? request.model : request.upscale ? upscaleModels[request.upscaler] : describe ? gpt ? gptDescribeModel : describeModel : gpt ? gptImageModel : nanoModel, ...(startView(view) ? { view: startView(view) } : {}), status: 'queued', by: boardAuthor(requester) || { name: 'Teammate' }, startedAt: timestamp(), ...(calls > 1 && variants ? { variants: calls } : {}), variantsStarted: 0,
@@ -581,7 +584,7 @@ export class BoardRoom extends YServer {
     if (!node) return { error: `Node not found: ${nodeId}` };
     if (node.type !== 'text') return { error: 'Generate from a prompt (a text node).' };
     if (isSplit(node)) return { error: 'This Split grid node changed while starting. Try again.' };
-    if (!isSiteGenerator(node.data.generator) && !isUpscale(node) && !isModel3d(node) && !isRetopo(node) && !isMocap(node) && !isVideo(node) && !isExtract(node) && !isImageControl(node)) {
+    if (!isSiteGenerator(node.data.generator) && !isUpscale(node) && !isModel3d(node) && !isRetopo(node) && !isMeshyTool(node) && !isMocap(node) && !isVideo(node) && !isExtract(node) && !isImageControl(node)) {
       const answer = await this.askTabs(user, { type: 'agent-generate', nodeId });
       if (answer.error) return { error: answer.error };
       return answer.runId ? { value: { runId: answer.runId, generator: 'codex', status: 'started' } } : { error: 'This prompt is already generating.' };
@@ -589,7 +592,7 @@ export class BoardRoom extends YServer {
     const result = await this.startNano({ nodeId, requester: user, settings: true, siteOrigin, via: 'agent' });
     if (result.error) return { error: result.error };
     const run = this.document.getMap('runs').get(result.run.id);
-    const generator = isImageControl(node) ? 'fal' : run.task === mocapTask ? 'aimocap' : run.task === retopoTask ? ['tripo', 'meshy'].includes(run.retopoProvider) ? run.retopoProvider : 'fal' : run.provider;
+    const generator = isImageControl(node) ? 'fal' : run.task === mocapTask ? 'aimocap' : run.task === meshyToolTask ? 'meshy' : run.task === retopoTask ? ['tripo', 'meshy'].includes(run.retopoProvider) ? run.retopoProvider : 'fal' : run.provider;
     return { value: { runId: run.id, generator, status: 'running' } };
   }
 
@@ -868,6 +871,12 @@ export class BoardRoom extends YServer {
     }
   }
 
+  // What Meshy's Convert needs from a model card (cloud/meshy-tools.mjs meshyConvert).
+  modelCard(nodeId) {
+    const node = readCloudGraph(this.document).nodes.find(item => item.id === nodeId && item.type === 'model');
+    return node ? { asset: node.data.asset, name: node.data.name, ...(node.data.meshyTask ? { meshyTask: node.data.meshyTask } : {}) } : null;
+  }
+
   // Which direct 3D APIs the site has keys for; the rest of 3D runs on fal.
   model3dApis() { return { tripoApi: !!this.env.TRIPO_API_KEY, meshyApi: !!this.env.MESHY_API_KEY }; }
 
@@ -958,6 +967,52 @@ export class BoardRoom extends YServer {
     return this.saveModelResult(job, index, result, signal, model, model.getFile, source.poster, {
       name: source.label.slice(0, 120 - suffix.length) + suffix, retopoSettings: retopoOutputSettings(resolved), source: { nodeId: source.nodeId, name: source.label },
     });
+  }
+
+  // One Meshy tools operation on one model card (cloud/meshy-tools.mjs). A rig places its rigged model and the walking
+  // and running clips Meshy makes with it; rigged and animated cards also keep Meshy's FBX, whose skin and animation the
+  // browser's FBX export would lose.
+  async callMeshyTool(job, index, result, begin) {
+    const { request: { resolved }, siteOrigin, controller: { signal } } = job, [source] = resolved.calls[index];
+    const made = await runMeshyTool({ env: this.env, resolved, siteOrigin, signal,
+      started: () => { this.startedModelCall(job, index, signal); begin(); },
+      onQueued: () => { result.usd = Math.max(result.usd, job.estimates[index]); }, onCost: usd => { result.usd = usd; } });
+    if (made.report) job.report = made.report;
+    let slot = index * resolved.outputs;
+    for (const output of made.outputs) {
+      if (output.split && await this.placeMeshyParts(job, index, result, signal, made, output, source)) continue;
+      let fbx;
+      if (output.fbx) {
+        try { fbx = (await this.withModel3dLane(signal, model3dMemoryBytes(0), async () => storeGeneratedModel(await made.getFile(output.fbx), this.env.FILES, crypto.randomUUID(), signal))).asset; }
+        catch (cause) { if (signal.aborted) throw cause; console.error('Could not store the Meshy FBX:', cause); }
+      }
+      const suffix = output.suffix, label = source.label || 'Image';
+      await this.saveModelResult(job, slot++, result, signal, output, made.getFile, source.poster || (source.kind === 'model' ? undefined : source.asset), {
+        name: label.slice(0, 120 - suffix.length) + suffix, toolSettings: { ...meshyToolOutputSettings(resolved), ...(output.report ? { report: output.report } : {}) },
+        source: { nodeId: source.nodeId, name: label },
+        ...(fbx?.endsWith('.fbx') ? { fbx } : {}), ...(output.animated ? { animated: true } : {}), ...(output.meshyRig ? { meshyRig: output.meshyRig } : {}),
+      });
+    }
+  }
+
+  // Auto Split's one file of parts becomes a card per part (src/glb-parts.mjs). The file is read whole, so only one up to
+  // 24 MB is cut; a larger or unsplittable one stays a single card, which the caller places.
+  async placeMeshyParts(job, index, result, signal, made, output, source) {
+    const limit = 24 * 1024 * 1024, parts = await this.withModel3dLane(signal, 2 * limit, async () => {
+      try { return splitGlbParts(await readBody(await made.getFile(output.url), limit)); }
+      catch (cause) { if (signal.aborted) throw cause; return null; }
+    });
+    if (!parts) return false;
+    const runs = this.document.getMap('runs'), run = runs.get(job.run.id);
+    if (run) this.document.transact(() => runs.set(run.id, { ...run, outputCount: parts.length }), origin);
+    const { resolved } = job.request, settings = meshyToolOutputSettings(resolved);
+    for (const [number, part] of parts.entries()) {
+      const suffix = ` ${part.name}`, label = source.label;
+      await this.saveModelResult(job, number, result, signal, { url: `part:${number}`, ...(output.thumbnail ? { thumbnail: output.thumbnail } : {}), meshyTask: output.meshyTask },
+        url => url === `part:${number}` ? new Response(part.bytes) : made.getFile(url), source.poster, {
+          name: label.slice(0, 120 - suffix.length) + suffix, toolSettings: { ...settings, part: number + 1 }, source: { nodeId: source.nodeId, name: label } });
+    }
+    return true;
   }
 
   async saveModelResult(job, index, result, signal, model, getFile, poster, fields) {
@@ -1261,7 +1316,7 @@ export class BoardRoom extends YServer {
     if (job.request.video) return this.runVideo(job);
     if (job.request.mocap) return this.runMocap(job);
     const { run, request, controller } = job, fallback = job.measure || { promptLength: request.prompt?.length || 0, references: request.images.length + (request.mask ? 1 : 0) };
-    const name = request.retopo ? 'Retopology' : request.model3d ? '3D generation' : request.upscale ? 'The upscale' : request.extract ? 'Extract' : request.imageControl ? 'ControlNet' : run.provider === generators.gptImage ? request.describe ? 'GPT' : 'GPT Image' : request.describe ? 'Gemini' : 'Nano Banana';
+    const name = request.retopo ? 'Retopology' : request.tool ? 'Meshy tools' : request.model3d ? '3D generation' : request.upscale ? 'The upscale' : request.extract ? 'Extract' : request.imageControl ? 'ControlNet' : run.provider === generators.gptImage ? request.describe ? 'GPT' : 'GPT Image' : request.describe ? 'Gemini' : 'Nano Banana';
     const variants = variantRun(request), limit = request.model3d ? 14 * 60 * 1000 : variants || request.imageControl ? variantRunTimeout(job.reservations.length, job.lanes) : nanoTimeout;
     const late = `${name} took longer than ${Math.round(limit / 60000)} minutes. Try again.`;
     const results = job.reservations.map(() => ({ placed: 0, usd: 0 }));
@@ -1276,7 +1331,7 @@ export class BoardRoom extends YServer {
     };
     try {
       const gpt = run.provider === generators.gptImage, purpose = referencePurpose(request, gpt);
-      const infos = request.retopo ? [] : (request.inspected ||= await this.inspectReferences(referenceInputs(request)));
+      const infos = request.retopo || request.tool ? [] : (request.inspected ||= await this.inspectReferences(referenceInputs(request)));
       timer = setTimeout(() => { job.queueTimedOut = true; controller.abort(); }, queueWaitTimeout(limit));
       let calls;
       if (request.model3d) {
@@ -1284,7 +1339,7 @@ export class BoardRoom extends YServer {
         job.model3dWaits = new MemoryBudget(4);
         job.seeds = new Set();
         job.sent = [];
-        calls = await Promise.allSettled(results.map((result, index) => request.retopo ? this.callRetopo(job, index, result, begin) : this.callModel3d(job, index, result, begin)));
+        calls = await Promise.allSettled(results.map((result, index) => request.retopo ? this.callRetopo(job, index, result, begin) : request.tool ? this.callMeshyTool(job, index, result, begin) : this.callModel3d(job, index, result, begin)));
       } else {
         const rawBytes = Math.min(infos.reduce((sum, info) => sum + (info?.bytes || 0), 0), referenceLimits[purpose].totalBytes ?? Infinity);
         const encoded = base64Bytes(rawBytes), output = expectedOutputBytes({ gpt, imageSize: run.settings?.applied.imageSize, describe: request.describe });
@@ -1343,10 +1398,10 @@ export class BoardRoom extends YServer {
       primary?.release();
       this.nanoJobs.delete(run.id);
       const current = this.document.getMap('runs').get(run.id);
-      this.writeRun(run.id, { ...(job.cancelled ? { status: 'cancelled' } : outcome), count: current?.outputIds?.length || 0 });
+      this.writeRun(run.id, { ...(job.cancelled ? { status: 'cancelled' } : outcome), count: current?.outputIds?.length || 0, ...(job.report ? { report: job.report } : {}) });
       this.foldRun(run.id);
       // An extract counts one daily image per image it cut something out of, however many things it found there.
-      const settled = job.reservations.map((id, index) => ({ id, images: request.extract ? Math.min(1, results[index].placed) : results[index].placed, usd: results[index].usd }));
+      const settled = job.reservations.map((id, index) => ({ id, images: request.extract || request.tool ? Math.min(1, results[index].placed) : results[index].placed, usd: results[index].usd }));
       const failed = cause => console.error(`Could not record ${name} usage:`, cause);
       // If settling fails, the stored reservations let a restarted room still refund the calls that were never sent.
       if (variants || request.model3d || request.imageControl) { try { await this.directory().settleNanoMany(settled); this.trackVariants(run.id, null); } catch (cause) { failed(cause); } }

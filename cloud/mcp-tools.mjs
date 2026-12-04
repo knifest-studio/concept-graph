@@ -1,6 +1,7 @@
 import { isVideo, videoTask, videoModels, videoRoles, clipRoles, videoAspects, videoResolutions, videoSpeeds, rolesForVideoInput, roleVideoInputs, resolveVideo } from '../src/video-generation.mjs';
 import { maxMeshyPrompt, meshInputModes, meshPoses, meshResolutions, meshTextures, meshViews, meshyDetails, meshyTextureResolutions, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, modelerOf, modelSpecs, newModeler, resolveModel3d, rodinTiers, model3dVersionSpecs } from '../src/model3d-generation.mjs';
 import { isRetopo, retopoTask, retopoDefaults, retopoPresets, retopoProviders, retopoVersions, retopoTopologies, retopoResolutions, maxRetopoModels, resolveRetopo } from '../src/retopo-generation.mjs';
+import { isMeshyTool, maxMeshyActions, maxMeshyEditImages, meshyBends, meshyBodies, meshyCarvings, meshyLayouts, meshyPrinters, meshyReliefs, meshySplitModes, meshyFpsOptions, meshyMotionModes, meshyMotionSources, meshyOpOf, meshyOps, meshySkeletons, meshyTextureModels, meshyToolDefaults, meshyToolTask, meshyUvModes, resolveMeshyTool } from '../src/meshy-tools.mjs';
 import { isMocap, mocapDefaults, mocapFpsOptions, mocapTask, mocapTypes, resolveMocap } from '../src/mocap-generation.mjs';
 import { connectionProblem, connectedSources, imageWidths, modelSource, nameImageConnections, videoConnectionInputs, videoSource, isSplit, maxSplitImages, splitGrid, splitTask, extractModes, extractTask, extractUsd, isExtract, maxExtractImages, extractModeOf } from '../graph.mjs';
 import { controlModels, controlModes, controlRoles, controlSettings, controlnetTask, controlnetUsdPerMegapixel, isControlNet, isImageControl, isPose, maxControlCount, poseTask, poseUsd, poseDetectors, poseDetectorOf, preprocessMaps } from '../graph.mjs';
@@ -129,6 +130,38 @@ function setRetopo(data, { provider, settings, settingsHidden }) {
   return data;
 }
 // A Mocap node stores only what differs from Full body at 30 fps.
+// Meshy tools (src/meshy-tools.mjs): one operation on one connected model card, on the site's Meshy key.
+const meshyOperation = choice('Meshy operation: edit (reshape from text, untextured model), retexture, rig, animate (a card Meshy rigged), uv (unwrap), split (a card per part), repair (for printing), analyze (printability, free), or relief (one image, no model)', meshyOps);
+const meshyToolSettings = object({
+  textureModel: nullable(choice('Retexture: meshy-7 (default), meshy-6-lite (2K) or meshy-n1 (images only, 2K, no PBR)', meshyTextureModels)),
+  textureResolution: nullable(choice('Retexture: 2k (default), 4k or 8k (meshy-7 only)', ['2k', '4k', '8k'])), pbr: nullable(boolean('Retexture: PBR maps (default true)')),
+  uv: nullable(choice('Retexture: auto (default), preserve or regenerate the UVs', meshyUvModes)),
+  body: nullable(choice('Rig: biped (default) or quadruped', meshyBodies)), skeleton: nullable(choice('Rig: biped skeleton template (default mixamo)', meshySkeletons)),
+  height: nullable(number('Rig: height in meters; null keeps the model’s size', { minimum: .01, maximum: 1000 })), fingers: nullable(boolean('Rig: finger bones (biped, triangle mesh)')),
+  motion: nullable(choice('Animate: library moves (default) or text (Text to Motion, biped)', meshyMotionSources)),
+  actions: nullable(array(`Animate: 1–${maxMeshyActions} library action IDs from list_meshy_animations, joined in order`, integer('Action ID', { minimum: 0 }), { minItems: 1, maxItems: maxMeshyActions, uniqueItems: true })),
+  duration: nullable(number('Animate from text: seconds, 2–10 in 0.5 steps (default 4)', { minimum: 2, maximum: 10 })), motionMode: nullable(choice('Animate from text: prime (default, 10 credits) or swift (3)', meshyMotionModes)),
+  fps: nullable(integer('Animate from the library: frame rate of the FBX (24, 25, 30 or 60; null keeps Meshy’s)', { enum: [...meshyFpsOptions] })),
+  splitMode: nullable(choice('Split: auto (default) or by_parts (text names 1–10 parts)', meshySplitModes)), keepTexture: nullable(boolean('Split: keep the texture on the parts (default true)')),
+  layout: nullable(choice('Split: assembled (default) or on_plate', meshyLayouts)), connectors: nullable(boolean('Split: mortise-and-tenon connectors at the cuts')),
+  printer: nullable(choice('Repair or check for printing: fdm (default), sla or full_color', meshyPrinters)), printHeight: nullable(number('Repair or check: print height in mm, 1–1000', { minimum: 1, maximum: 1000 })),
+  relief: nullable(choice('Relief: low (default, shallow) or high (deep)', meshyReliefs)), reliefSize: nullable(number('Relief: longer side in mm, 20–250 (default 60)', { minimum: 20, maximum: 250 })),
+  carving: nullable(choice('Relief: emboss (default) or engrave', meshyCarvings)), bend: nullable(choice('Relief: off (default), convex or concave', meshyBends)), color: nullable(boolean('Relief: color it from the image')),
+}, [], { description: 'Meshy tool settings to change. A default value or null resets that setting.' });
+function setMeshyTool(data, { operation, toolSettings, settingsHidden }) {
+  if (operation !== undefined) { if (operation === meshyOpOf({ data: {} })) delete data.meshyOp; else data.meshyOp = operation; }
+  if (settingsHidden === true) data.settingsHidden = true;
+  if (settingsHidden === false) delete data.settingsHidden;
+  for (const [key, value] of Object.entries(toolSettings || {})) {
+    const property = `tool${key[0].toUpperCase()}${key.slice(1)}`;
+    if (value === null || JSON.stringify(value) === JSON.stringify(meshyToolDefaults[property])) delete data[property]; else data[property] = value;
+  }
+  return data;
+}
+const meshyToolSources = (graph, item) => {
+  const byId = new Map(graph.nodes.map(node => [node.id, node])), sources = connectedSources(graph.edges, item.id).map(id => byId.get(id));
+  return [sources.filter(node => node?.type === 'model').map(modelSource), sources.filter(node => node?.type === 'image').map(node => ({ nodeId: node.id, asset: node.data.asset, label: node.data.caption || 'Image' }))];
+};
 const mocapBody = choice('Body to track: full_body (default) or upper_body', mocapTypes);
 const mocapFps = integer('Frame rate of the FBX animation (default 30)', { enum: [...mocapFpsOptions] });
 function setMocap(data, { body, fps }) {
@@ -258,7 +291,7 @@ define('get_file_links', `Get hour-long download links for files used on a board
   { boardId, assets: array('Asset IDs used on that board (from get_board, get_run or list_templates)', fileAssetId, { minItems: 1, maxItems: 20, uniqueItems: true }), format: choice('Convert stored GLB models to FBX', ['fbx']) }, ['boardId', 'assets'], { access: 'view', account: true, writes: false });
 define('get_image', 'Look at images on a board you can open: returns each as image content. Pass boardId with nodeId, or with asset IDs used on that board (image nodes, model or video posters, custom-node references). Uses the board preview (at most 1024 px) when one exists; pass original for full size.', { boardId, nodeId: itemId, assets: array('Image asset IDs from image nodes or poster IDs from model nodes', assetId, { minItems: 1, maxItems: 6, uniqueItems: true }), original: boolean('Return the original files instead of previews') }, ['boardId'], { access: 'view', account: true });
 
-define('get_board', 'Read a board as it is now: pages, nodes (each with its page and estimated size on the canvas), connections, groups, sections, custom nodes and recent generations, plus the revision apply_graph needs. Prompts are text nodes; their generation settings may be per generator (nanoImageSize, gptAspectRatio and the like) over the shared aspectRatio, imageSize and background. Images are image nodes whose asset get_image shows. An editable skeleton stores its normalized body/hand/face coordinates in data.poseMap.parts and its PNG in data.asset. Preprocessed image cards can have data.mapKind depth, canny or normal. Video nodes have an MP4 asset, optional poster, duration and optional width/height/fps. Uploaded videos have uploaded:true and fileName; generated videos have videoModel, videoResolution, endpoint and approximate usd. Connect either to a Video prompt; #n numbers images and videos together. A 3D prompt has a modeler (hunyuan/trellis/rodin/tripo/tripoSmart/meshy/meshySmart) and any requested mesh settings and views; a Meshy one’s text is its Text to 3D prompt when no image is connected, else its texture prompt. A Retopology node has task retopo and its requested retopo settings. A Mocap node has task mocap, one connected video and optional mocapType (upper_body) and mocapFps (24/60/120). Models have a GLB or FBX asset, name, optional poster, applied meshSettings or retopoSettings, uploaded (boolean), fileName (original upload name), source {nodeId, name}, bytes (file size), usd (per-model charge), createdAt and author. A Mocap result is an FBX with animated:true, mocapSettings {mocapType, fps, durationSec}, preview (AIMoCap’s MP4, previewBytes) and source naming its video; get_file_links downloads both. Older models may lack these facts; recent runs can supply generator and timing. get_image with boardId and nodeId shows their poster. A section holds whatever lies inside it and stores no member list.',
+define('get_board', 'Read a board as it is now: pages, nodes (each with its page and estimated size on the canvas), connections, groups, sections, custom nodes and recent generations, plus the revision apply_graph needs. Prompts are text nodes; their generation settings may be per generator (nanoImageSize, gptAspectRatio and the like) over the shared aspectRatio, imageSize and background. Images are image nodes whose asset get_image shows. An editable skeleton stores its normalized body/hand/face coordinates in data.poseMap.parts and its PNG in data.asset. Preprocessed image cards can have data.mapKind depth, canny or normal. Video nodes have an MP4 asset, optional poster, duration and optional width/height/fps. Uploaded videos have uploaded:true and fileName; generated videos have videoModel, videoResolution, endpoint and approximate usd. Connect either to a Video prompt; #n numbers images and videos together. A 3D prompt has a modeler (hunyuan/trellis/rodin/tripo/tripoSmart/meshy/meshySmart) and any requested mesh settings and views; a Meshy one’s text is its Text to 3D prompt when no image is connected, else its texture prompt. A Retopology node has task retopo and its requested retopo settings. A Meshy tools node has task meshyTool, meshyOp (edit, retexture, rig, animate; retexture when absent), its text and tool* settings, one connected model card and optional image cards; its model cards keep meshyTask (and meshyRig on clips), toolSettings, animated:true on clips that play, and fbx for Meshy’s own FBX. A Mocap node has task mocap, one connected video and optional mocapType (upper_body) and mocapFps (24/60/120). Models have a GLB or FBX asset, name, optional poster, applied meshSettings or retopoSettings, uploaded (boolean), fileName (original upload name), source {nodeId, name}, bytes (file size), usd (per-model charge), createdAt and author. A Mocap result is an FBX with animated:true, mocapSettings {mocapType, fps, durationSec}, preview (AIMoCap’s MP4, previewBytes) and source naming its video; get_file_links downloads both. Older models may lack these facts; recent runs can supply generator and timing. get_image with boardId and nodeId shows their poster. A section holds whatever lies inside it and stores no member list.',
   { pageId: text('Only this page', { minLength: 1, maxLength: 120 }), runs: integer('How many recent generations to include (default 20)', { minimum: 0, maximum: 500 }) }, [], { access: 'view', run: ctx => {
     const { graph, args } = ctx, pages = boardPages(graph);
     if (args.pageId !== undefined && !pages.some(page => page.id === args.pageId)) fail(`Page not found: ${args.pageId}.`);
@@ -338,6 +371,21 @@ define('add_mocap_node', 'Add a Mocap node fed by one video node (an uploaded cl
     for (const nodeId of videoIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
     return { ...added, generation: resolveMocap({ data }, videoIds.map(nodeId => videoSource(found.get(nodeId)))) };
   } });
+define('add_meshy_tool_node', 'Add a Meshy tools node fed by one model card (and image cards where an operation takes them), on the site’s Meshy key with the shared 3D access; run it with start_run. Operations and prices: edit ($0.40: text says the change of shape, ≤600 characters, up to 5 reference images; the model must be untextured and watertight, and the result is untextured); retexture ($0.20, $0.30 at 8K: text ≤800 or 1 image or 2–4 views of one object); rig ($0.10, +$0.02 for Meshy’s rigging check when the card has a Meshy task: places the rigged model and walking and running clips, which play on their cards); animate ($0.06 a library move, up to 10 joined, or $0.26 prime / $0.12 swift from text ≤400 characters; needs a card Meshy rigged in the last 3 days); uv ($0.10: unwrapped untextured GLB); split ($0.20: a Meshy 6/7 model made in the last 3 days, auto or by parts named in text, one card per part); repair ($0.20: watertight, printable, untextured model for an fdm, sla or full_color printer, optional height in mm); analyze (free: the run’s report says if it is ready to print); relief ($0.40: one connected image and no model, low or high carving, size in mm). Outputs keep their Meshy task, so they chain: Edit → Retexture → Rig → Animate, and Remesh by task.',
+  { modelId: itemId, imageIds: array('Connected image cards in order', itemId, { maxItems: maxMeshyEditImages, uniqueItems: true }), operation: meshyOperation,
+    text: text('Edit: the change; Retexture: the texture; Animate from text: the motion', { maxLength: 800 }), settings: meshyToolSettings, settingsHidden: model3dArgs.settingsHidden, position: at, pageId }, [], { prepare: model3dSetup, run: ctx => {
+    const { args, graph } = ctx, ids = [args.modelId, ...args.imageIds || []].filter(Boolean), found = ensure(graph.nodes, ids, 'Node');
+    if (args.modelId && found.get(args.modelId).type !== 'model') fail('modelId must be a 3D model card.');
+    if ((args.imageIds || []).some(nodeId => found.get(nodeId).type !== 'image')) fail('imageIds must be image cards.');
+    const page = targetPage(graph, args.pageId, ids), source = args.modelId && found.get(args.modelId);
+    const data = setMeshyTool({ text: args.text || '', task: meshyToolTask }, { operation: args.operation, toolSettings: args.settings, settingsHidden: args.settingsHidden });
+    const added = addNode(ctx, 'text', data, page, args.position || (source && { x: Math.round(source.position.x + sizeOf(source).width + 90), y: Math.round(source.position.y) }), { author: false });
+    for (const nodeId of ids) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
+    const [models, images] = meshyToolSources(graph, { id: added.nodeId });
+    return { ...added, generation: resolveMeshyTool({ data }, models, images, { meshyApi: !!ctx.prepared.meshy }) };
+  } });
+define('list_meshy_animations', 'Search Meshy’s animation library (free) for the action IDs a Meshy tools node animates with. search matches names and categories; rig is biped or quadruped (a rig takes only its own kind). Each result has id, name, category, subCategory, rig and a preview GIF URL.',
+  { search: text('Words to find, such as walk, wave or dance', { maxLength: 100 }), rig: choice('Rig type', meshyBodies) }, [], { access: 'view', account: true });
 define('add_model_node', 'Place an uploaded GLB on a cloud board. No generator access or cost. Optional poster must be an image asset from upload_image.',
   { asset: modelAssetId, poster: assetId, name: text('Visible model name; made unique', { minLength: 1, maxLength: 120 }), fileName: text('Original GLB file name', { minLength: 1, maxLength: 1000 }), position: at, pageId }, ['asset'], {
     prepare: async (args, env) => {
@@ -499,7 +547,7 @@ define('add_drawing', 'Draw a freehand line through points on the canvas.', { po
 
 define('update_node', 'Edit, move, restack or fold a node. Set controlMode and controlMap on ControlNet nodes, mocapBody and mocapFps on Mocap nodes. For 3D, Retopology, Mocap and Video nodes, generation shows the resolved run, including prices and issues.',
   { nodeId: itemId, pageId, position, z: layer, collapsed: boolean('Folded'), text: text('Prompt, sticky, shape or text box text; on a Meshy 3D node, its Text to 3D or texture prompt (at most 800 characters)', { maxLength: 100000 }), generator, variants, ...generationArgs, describe: boolean('Prompt describes its images instead of making new ones'),
-    ...model3dArgs, ...splitArgs, extractMode, ...preprocessArgs, ...controlArgs, provider: retopoProvider, retopoSettings, mocapBody, mocapFps, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
+    ...model3dArgs, ...splitArgs, extractMode, ...preprocessArgs, ...controlArgs, provider: retopoProvider, retopoSettings, operation: meshyOperation, toolSettings: meshyToolSettings, mocapBody, mocapFps, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
     playbackRate: number('On-board video speed; 1 clears the override', { enum: videoSpeeds }),
     caption: text('Image caption; empty clears it', { maxLength: 120 }), label: text('Image label', { maxLength: 100000 }), color: hex('Sticky, shape, arrow, drawing or text box colour'), size: number(`Text box font size: ${textboxSizes.join(', ')}`, { enum: [...textboxSizes] }), shape: choice('Shape', shapeKinds),
     width: number(`Shape width; text box width (${textboxWidths.min}–${textboxWidths.max}, then it wraps); image card width (${imageWidths.min}–${imageWidths.max}, default ${imageWidths.standard}, height follows)`, { minimum: 20, maximum: 4000 }), fitWidth: boolean('Text box grows with its text again; image card back to its default width'), height: number('Shape height', { minimum: 20, maximum: 4000 }), dashed: boolean('Dashed arrow'), startArrow: boolean('Arrowhead at the start'), endArrow: boolean('Arrowhead at the end'), kind: choice('Stamp', Object.keys(stamps)) }, ['nodeId'], { prepare: model3dSetup, run: ctx => {
@@ -508,7 +556,9 @@ define('update_node', 'Edit, move, restack or fold a node. Set controlMode and c
     const only = (key, types) => { if (args[key] !== undefined && !types.includes(type)) fail(`${key} does not apply to a ${type} node.`); return args[key] !== undefined; };
     const mesh = isModel3d(item), retopo = isRetopo(item), video = isVideo(item), split = isSplit(item);
     if (!mesh && (args.modeler !== undefined || args.settings !== undefined)) fail('modeler and settings apply to 3D generator nodes only.');
-    if (!mesh && !retopo && args.settingsHidden !== undefined) fail('settingsHidden applies to 3D generator and Retopology nodes only.');
+    const tool = isMeshyTool(item);
+    if (!mesh && !retopo && !tool && args.settingsHidden !== undefined) fail('settingsHidden applies to 3D generator, Retopology and Meshy tools nodes only.');
+    if (!tool && (args.operation !== undefined || args.toolSettings !== undefined)) fail('operation and toolSettings apply to Meshy tools nodes only.');
     if (!retopo && (args.provider !== undefined || args.retopoSettings !== undefined)) fail('provider and retopoSettings apply to Retopology nodes only.');
     if (!isMocap(item) && (args.mocapBody !== undefined || args.mocapFps !== undefined)) fail('mocapBody and mocapFps apply to Mocap nodes only.');
     if (!split && Object.keys(splitArgs).some(key => args[key] !== undefined)) fail('rows, columns and trim apply to Split grid nodes only.');
@@ -569,6 +619,11 @@ define('update_node', 'Edit, move, restack or fold a node. Set controlMode and c
       return { nodeId: item.id, generation: resolveModel3d(item, sources.map(nodeId => ({ nodeId })), model3dApis(ctx.prepared)) };
     }
     if (isMocap(item)) { setMocap(data, { body: args.mocapBody, fps: args.mocapFps }); return { nodeId: item.id, generation: resolveMocap(item, mocapSources(graph, item)) }; }
+    if (tool) {
+      setMeshyTool(data, args);
+      const [models, images] = meshyToolSources(graph, item);
+      return { nodeId: item.id, generation: resolveMeshyTool(item, models, images, { meshyApi: !!ctx.prepared?.meshy }) };
+    }
     if (retopo) {
       setRetopo(data, { ...args, settings: args.retopoSettings });
       const models = new Map(graph.nodes.filter(node => node.type === 'model').map(node => [node.id, node]));
@@ -756,7 +811,7 @@ define('clear_node_template', 'Turn a prompt made from a custom node back into a
   ctx.graph.nodes = ctx.graph.nodes.map(value => value.id === item.id ? switchNodeTemplate(value, null) : value);
   return { nodeId: item.id };
 } });
-define('start_run', 'Generate as the person’s Generate button would. Video nodes use fal.ai with separate Video access. 3D and Retopology nodes use fal.ai, the Tripo API or the Meshy API with shared per-person 3D access; Mocap nodes use the site’s AIMoCap key with that same 3D access and make one animated FBX model. Each video or model uses one daily image and counts toward the team budget. Nano Banana and GPT Image use the team’s API keys and the same daily and monthly limits. Codex runs through the person’s open board with their helper and Codex, or a teammate’s Codex they can use. Results appear beside the node. Poll get_run for status. To run a Preprocessor, choose Create maps on the board. Extract and ControlNet use the team’s fal.ai key. ControlNet can preprocess each input before generating up to four outputs from it. A Split grid node instead cuts its connected images at once, free, and returns the panels it placed (per image: its slideshow group and each panel’s node, file and size) with no runId.', { nodeId: itemId }, ['nodeId'], {
+define('start_run', 'Generate as the person’s Generate button would. Video nodes use fal.ai with separate Video access. 3D, Retopology and Meshy tools nodes use fal.ai, the Tripo API or the Meshy API with shared per-person 3D access; Mocap nodes use the site’s AIMoCap key with that same 3D access and make one animated FBX model. Each video or model uses one daily image and counts toward the team budget. Nano Banana and GPT Image use the team’s API keys and the same daily and monthly limits. Codex runs through the person’s open board with their helper and Codex, or a teammate’s Codex they can use. Results appear beside the node. Poll get_run for status. To run a Preprocessor, choose Create maps on the board. Extract and ControlNet use the team’s fal.ai key. ControlNet can preprocess each input before generating up to four outputs from it. A Split grid node instead cuts its connected images at once, free, and returns the panels it placed (per image: its slideshow group and each panel’s node, file and size) with no runId.', { nodeId: itemId }, ['nodeId'], {
   // Only a split node has work here: its images are cut in the Worker before the room places them. Other nodes start a run.
   work: async (env, args, target, room) => {
     if (!isSplit(target)) return undefined;

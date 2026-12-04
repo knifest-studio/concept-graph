@@ -5,7 +5,7 @@ import { writeFile, stat, mkdtemp, copyFile, open, rm } from 'node:fs/promises';
 import path from 'node:path';
 import yauzl from 'yauzl';
 import yazl from 'yazl';
-import { isMocap, isRetopo, validateGraph, validateRunInputs, imageFormat } from './graph.mjs';
+import { isMeshyTool, isMocap, isRetopo, validateGraph, validateRunInputs, imageFormat } from './graph.mjs';
 import { boardName } from './workspace.mjs';
 import { hasPageData, validPageId } from './src/pages.mjs';
 import { maxModelBytes, modelHeaderBytes, validateFbx, validateGlb } from './src/model-assets.mjs';
@@ -121,7 +121,7 @@ function hasVideos(graph) {
 
 function hasModels(graph) {
   let found = false;
-  visitNodes(graph, node => { if (node?.type === 'model' || node?.data?.task === 'model3d' || isRetopo(node) || isMocap(node)) found = true; });
+  visitNodes(graph, node => { if (node?.type === 'model' || node?.data?.task === 'model3d' || isRetopo(node) || isMocap(node) || isMeshyTool(node)) found = true; });
   return found;
 }
 
@@ -255,7 +255,7 @@ export async function importBoardArchive(bytes, assetsDir) {
         if (node.data.mask) for (const key of ['asset', 'marked', 'base', 'source']) node.data.mask[key] = remap.get(node.data.mask[key]);
         if (node.data.unresized) { node.data.unresized.asset = remap.get(node.data.unresized.asset); if (node.data.unresized.uncropped) node.data.unresized.uncropped.asset = remap.get(node.data.unresized.uncropped.asset); }
       }
-      if (['model', 'video'].includes(node?.type)) { node.data.asset = remap.get(node.data.asset); if (node.data.poster) node.data.poster = remap.get(node.data.poster); if (node.type === 'model' && node.data.preview) node.data.preview = remap.get(node.data.preview); }
+      if (['model', 'video'].includes(node?.type)) { node.data.asset = remap.get(node.data.asset); if (node.data.poster) node.data.poster = remap.get(node.data.poster); if (node.type === 'model' && node.data.preview) node.data.preview = remap.get(node.data.preview); if (node.type === 'model' && node.data.fbx) node.data.fbx = remap.get(node.data.fbx); }
       if (node?.type === 'text' && node.data.template) node.data.template.assets = node.data.template.assets.map(asset => remap.get(asset));
     };
     graph.nodes.forEach(remapNode);

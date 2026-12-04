@@ -6,9 +6,10 @@ import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
 import { devLoginEnabled, googleCallback, googleSignIn, recordLogin, sessionCookie, sessionIdentity, sessionUser, signSession, validateName } from './auth.mjs';
 import { assetPattern, imageFormat, imageTypes, assetTypes, readBody, MAX_IMAGE_BYTES } from './assets.mjs';
 import { privacyHtml } from './privacy.mjs';
-import { nanoSettings, nanoStatus, personalStatus } from './nano-banana.mjs';
+import { NanoError, nanoSettings, nanoStatus, personalStatus } from './nano-banana.mjs';
 import { gptImageStatus } from './gpt-image.mjs';
 import { model3dStatus, storeModelGlb } from './model3d.mjs';
+import { meshyAnimations, meshyConvert } from './meshy-tools.mjs';
 import { mocapStatus } from './mocap.mjs';
 import { upscaleSettings } from './upscale.mjs';
 import { canEdit } from './access.mjs';
@@ -302,6 +303,16 @@ async function route(request, env) {
     await here;
     return json(status);
   }
+  // The Meshy tools card's move picker: Meshy's free animation library, for people with 3D access (cloud/meshy-tools.mjs).
+  if (path === '/api/meshy/animations') {
+    if (method !== 'GET') return error('Method not allowed.', 405);
+    if (!env.MESHY_API_KEY) return error('Meshy tools run on Meshy’s own API, and this site has no Meshy API key yet.', 503);
+    if (!await directory(env).model3dAllowed(user.email)) return error('3D generation isn’t available for your account. Ask a site admin for access.', 403);
+    try {
+      const rig = url.searchParams.get('rig'), found = await meshyAnimations(env, { search: url.searchParams.get('search') || '', rig: ['biped', 'quadruped'].includes(rig) ? rig : undefined });
+      return json({ count: found.length, animations: found.slice(0, 200) });
+    } catch (cause) { return error(cause instanceof NanoError ? cause.message : 'Could not load Meshy’s animation library. Try again.', 502); }
+  }
   if (path === '/api/nano/request') {
     if (method !== 'POST') return error('Method not allowed.', 405);
     const origin = request.headers.get('Origin');
@@ -318,6 +329,23 @@ async function route(request, env) {
     if (!board.role) return error('You don’t have access to this board.', 403);
     try { return json(await voiceIce(env)); }
     catch { return error('Voice credentials are unavailable. Try again.', 503); }
+  }
+  // A model card's OBJ/STL/USDZ/3MF/Blend download, converted by Meshy (cloud/meshy-tools.mjs meshyConvert).
+  const convertMatch = path.match(/^\/api\/boards\/([\da-f-]{36})\/meshy-convert$/);
+  if (convertMatch) {
+    if (method !== 'POST') return error('Method not allowed.', 405);
+    const origin = request.headers.get('Origin');
+    if (origin && origin !== url.origin) return error('Invalid origin.', 403);
+    const store = directory(env), board = await store.boardFor(convertMatch[1], user.email);
+    if (!board?.role) return error(board ? 'You don’t have access to this board.' : 'Board not found.', board ? 403 : 404);
+    if (!await store.model3dAllowed(user.email)) return error('3D generation isn’t available for your account. Ask a site admin for access.', 403);
+    const input = await body(request), model = typeof input.nodeId === 'string' && await (await getServerByName(env.BoardRoom, board.id)).modelCard(input.nodeId);
+    if (!model) return error('Model not found.', 404);
+    try { const { dailyImages, monthlyUsd } = nanoSettings(env); return await meshyConvert({ env, user, model, format: input.format, siteOrigin: url.origin, directory: store, limits: { dailyImages, monthlyUsd } }); }
+    catch (cause) {
+      if (!(cause instanceof NanoError)) console.error('Meshy conversion failed:', cause);
+      return error(cause instanceof NanoError ? cause.message : 'Meshy could not convert this model. Try again.', cause instanceof NanoError && ['bad_request', 'quota'].includes(cause.kind) ? 400 : 502);
+    }
   }
   const nanoMatch = path.match(/^\/api\/boards\/([^/]+)\/nano(?:\/([^/]+)\/cancel)?$/);
   if (nanoMatch) return nanoRoute(request, env, user, url, nanoMatch[1], nanoMatch[2]);

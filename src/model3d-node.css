@@ -70,3 +70,26 @@
 .model3d-prompt-collapsed .collapsed-node-expand{position:absolute;right:4px;top:4px}
 /* Meshy's prompt grows with its text, like ControlNet's (split-node.css), up to a few lines. */
 .mesh-prompt.controlnet-prompt{flex:none;max-height:120px}.mesh-prompt textarea{max-height:120px}
+
+/* The Animate move picker (src/MeshyToolPrompt.jsx): chosen moves as numbered chips in play order, a search field like
+   the card's other inputs, and the library as a short scrolling list of one-line names with a GIF preview on hover. */
+.meshy-moves{display:flex;flex-direction:column;gap:6px;min-width:0}
+.meshy-chosen{display:flex;flex-wrap:wrap;gap:4px;margin:0;padding:0;list-style:none}
+.meshy-chosen li{display:inline-flex;align-items:center;gap:4px;max-width:100%;height:22px;padding:0 2px 0 3px;border:1px solid var(--border);border-radius:6px;background:var(--card);font-size:11px;color:var(--text)}
+.meshy-chosen-number{display:grid;place-items:center;min-width:16px;height:16px;padding:0 3px;border-radius:4px;background:var(--upscale);color:#fff;font-size:10px;font-weight:600;font-variant-numeric:tabular-nums}
+:root[data-theme=dark] .meshy-chosen-number{color:#0f1a12}
+.meshy-chosen-name{min-width:0;max-width:170px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.meshy-chosen button{display:grid;place-items:center;width:16px;height:16px;border-radius:4px;color:var(--muted);font-size:13px;line-height:1}
+.meshy-chosen button:hover:not(:disabled){background:var(--bg);color:var(--error)}
+.meshy-search{box-sizing:border-box;width:100%;height:26px;padding:0 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit;font-size:11px}
+.meshy-search:focus{outline:0;border-color:var(--upscale)}
+.meshy-search::placeholder{color:var(--muted)}
+.meshy-library{position:relative;min-width:0}
+.meshy-found{display:flex;flex-direction:column;gap:1px;max-height:132px;margin:0;padding:3px;overflow-y:auto;list-style:none;border:1px solid var(--border);border-radius:7px;background:var(--bg);scrollbar-width:thin}
+.meshy-found li{min-width:0}
+.meshy-found button{display:block;width:100%;height:22px;padding:0 7px;border-radius:5px;font-size:11px;text-align:left;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meshy-found button:hover:not(:disabled){background:var(--card)}
+.meshy-found button[aria-pressed=true]{background:color-mix(in srgb,var(--upscale) 18%,transparent);color:var(--text);font-weight:600}
+.meshy-found button:disabled:not([aria-pressed=true]){color:var(--muted);cursor:default}
+.meshy-move-preview{position:absolute;top:4px;right:8px;width:76px;height:76px;object-fit:cover;border:1px solid var(--border);border-radius:6px;background:var(--card);box-shadow:0 4px 12px #00000026;pointer-events:none}
+.mesh-field>input[type=number]{box-sizing:border-box;min-width:0;width:100%;height:26px;padding:0 6px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit;font-size:11px}
