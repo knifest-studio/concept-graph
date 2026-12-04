@@ -60,13 +60,18 @@ function MovePicker({ chosen, rig, disabled, onChange }) {
     return () => { live = false; clearTimeout(timer); };
   }, [search, rig]);
   const toggle = move => onChange(chosen.includes(move.id) ? chosen.filter(item => item !== move.id) : chosen.length < maxMeshyActions ? [...chosen, move.id] : chosen);
+  // Chosen moves play in this order, so each chip shows its place; the library is a short scrolling list of names.
   return <div className="meshy-moves">
-    {chosen.length > 0 && <ol className="meshy-chosen">{chosen.map(id => <li key={id}><span>{names.get(id)?.name || `#${id}`}</span>
+    {chosen.length > 0 && <ol className="meshy-chosen" aria-label={t('Chosen moves')}>{chosen.map((id, index) => <li key={id} title={names.get(id)?.name}><span className="meshy-chosen-number">{index + 1}</span>
+      <span className="meshy-chosen-name">{names.get(id)?.name || `#${id}`}</span>
       <button type="button" disabled={disabled} aria-label={t('Remove move')} onClick={() => onChange(chosen.filter(item => item !== id))}>×</button></li>)}</ol>}
     <input className="meshy-search" type="search" value={search} disabled={disabled} placeholder={t('Search moves')} aria-label={t('Search moves')} onChange={event => setSearch(event.target.value)} onKeyDown={event => event.stopPropagation()}/>
-    {error ? <small className="mesh-issue">{error}</small> : <ul className="meshy-found nowheel" onPointerLeave={() => setPreview(null)}>{(found || []).slice(0, 60).map(move =>
-      <li key={move.id}><button type="button" aria-pressed={chosen.includes(move.id)} disabled={disabled || (!chosen.includes(move.id) && chosen.length >= maxMeshyActions)} onPointerEnter={() => setPreview(move)} onClick={() => toggle(move)}>{move.name}</button></li>)}</ul>}
-    {preview?.preview && <img className="meshy-move-preview" src={preview.preview} alt="" referrerPolicy="no-referrer"/>}
+    {error ? <small className="mesh-issue">{error}</small> : <div className="meshy-library">
+      <ul className="meshy-found nowheel" aria-label={t('Moves')} onPointerLeave={() => setPreview(null)} onWheel={event => event.stopPropagation()}>{(found || []).slice(0, 80).map(move =>
+        <li key={move.id}><button type="button" aria-pressed={chosen.includes(move.id)} title={move.name} disabled={disabled || (!chosen.includes(move.id) && chosen.length >= maxMeshyActions)}
+          onPointerEnter={() => setPreview(move)} onFocus={() => setPreview(move)} onClick={() => toggle(move)}>{move.name}</button></li>)}</ul>
+      {preview?.preview && <img className="meshy-move-preview" src={preview.preview} alt="" referrerPolicy="no-referrer"/>}
+    </div>}
   </div>;
 }
 

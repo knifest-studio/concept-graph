@@ -2346,6 +2346,7 @@ export default {
   "Meshy sees a humanoid. Choose Biped.": "Meshy бачить людиноподібного персонажа. Виберіть «Двоногий».",
   "Meshy sees a four-legged animal. Choose Quadruped.": "Meshy бачить чотирилапу тварину. Виберіть «Чотирилапий».",
   // Meshy tools, phase 2.
+  "Chosen moves": "Вибрані рухи",
   "{count} error": ["{count} помилка", "{count} помилки", "{count} помилок", "{count} помилки"],
   "{count} warning": ["{count} попередження", "{count} попередження", "{count} попереджень", "{count} попередження"],
   "watertight": "замкнена",
