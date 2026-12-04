@@ -22,7 +22,11 @@ test('the chart gets every day of the month, split by kind or by provider, for e
   assert.deepEqual(spendingDays(rows, { month: '2026-11', email: 'a@studio.example' }).filter(day => day.usd).map(day => day.day), ['2026-11-02', '2026-11-17', '2026-11-22']);
   assert.equal(spendingDays(rows, { month: '2024-02' }).length, 29);
   assert.equal(spendingDays(undefined, { month: '2026-11' }).reduce((sum, day) => sum + day.usd, 0), 0);
-  assert.deepEqual(spendingGroups.provider, ['google', 'openai', 'fal', 'unknown']);
+  // Tripo and AIMoCap bill on their own keys, so they get their own series rather than "not recorded".
+  assert.deepEqual(spendingGroups.provider, ['google', 'openai', 'fal', 'tripo', 'aimocap', 'unknown']);
+  assert.ok(spendingGroups.kind.includes('mocap'));
+  assert.deepEqual(spendingDays([{ day: '2026-12-04', email: 'a@studio.example', kind: 'mocap', provider: 'aimocap', usd: .5 }], { month: '2026-12', group: 'provider' })[3].parts, { aimocap: .5 });
+  assert.deepEqual(spendingDays([{ day: '2026-12-04', email: 'a@studio.example', kind: 'mocap', provider: 'aimocap', usd: .5 }], { month: '2026-12' })[3].parts, { mocap: .5 });
 });
 
 test('the active-day average leaves out days under the threshold and days still to come', () => {

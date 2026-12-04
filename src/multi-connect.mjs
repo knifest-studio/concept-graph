@@ -1,5 +1,6 @@
 import { isDescribe, isGptImage, isModel3d, isUpscale, isSplit, isExtract, isImageControl, maxModel3dImages, maxUpscaleImages, maxSplitImages, maxExtractImages, referenceCap } from '../graph.mjs';
 import { isRetopo, maxRetopoModels } from './retopo-generation.mjs';
+import { isMocap } from './mocap-generation.mjs';
 import { isVideo } from './video-generation.mjs';
 
 // Kinds that join a drag from one selected node into a port: several selected images, videos or 3D models.
@@ -18,10 +19,11 @@ export function readingOrder(boxes) {
 }
 
 // What a port takes, as one dragged connection always did: prompts and images into prompts, videos into a Video node,
-// 3D models into Retopology only.
+// 3D models into Retopology only, and one video into a Mocap node.
 export function accepts(source, target) {
   if (!source || target?.type !== 'text' || source.id === target.id) return false;
   if (isRetopo(target)) return source.type === 'model';
+  if (isMocap(target)) return source.type === 'video';
   return ['text', 'image'].includes(source.type) || (source.type === 'video' && isVideo(target));
 }
 
@@ -31,6 +33,7 @@ const one = kind => node => node?.type === kind ? 1 : 0;
 // own references. A Video node takes 30 images and 50 inputs in all (video-generation.mjs).
 export function inputLimits(target) {
   if (isRetopo(target)) return [{ max: maxRetopoModels, kind: 'model', cost: one('model') }];
+  if (isMocap(target)) return [{ max: 1, kind: 'video', cost: one('video') }];
   if (isModel3d(target)) return [{ max: maxModel3dImages, kind: 'image', cost: one('image') }];
   if (isUpscale(target)) return [{ max: maxUpscaleImages, kind: 'image', cost: one('image') }];
   if (isExtract(target) || isImageControl(target)) return [{ max: maxExtractImages, kind: 'image', cost: one('image') }];

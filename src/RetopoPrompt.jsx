@@ -23,7 +23,7 @@ const providerTips = {
 const versionLabels = { 'v3.0': 'v3.0', 'v2.0': 'v2.0 Smart', 'v1.0': 'v1.0 Basic' };
 const topologyLabels = { triangle: 'Triangles', quad: 'Quads', ngon: 'N-gons' };
 
-function Segments({ label, value, options, disabled, onChange }) {
+export function Segments({ label, value, options, disabled, onChange }) {
   if (options.length === 1) return <div className="mesh-field mesh-fixed"><span>{label}</span><strong>{options[0][1]}</strong></div>;
   return <div className="mesh-field"><span>{label}</span><div className="mesh-segments" role="radiogroup" aria-label={label}>
     {options.map(([key, text, tip]) => <button key={String(key)} type="button" role="radio" aria-checked={value === key} disabled={disabled} data-tooltip={tip} onClick={() => onChange(key)}>{text}</button>)}

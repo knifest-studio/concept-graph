@@ -1,4 +1,4 @@
-import { captionHeight, controlnetTask, maxControlCount, maxExtractImages, poseTask, isSiteGenerator, maxDescription, model3dTask, retopoTask, nodeSize, ratioAspect, runOutputPage, textNodeSize } from '../graph.mjs';
+import { captionHeight, controlnetTask, maxControlCount, maxExtractImages, poseTask, isSiteGenerator, maxDescription, model3dTask, retopoTask, mocapTask, nodeSize, ratioAspect, runOutputPage, textNodeSize } from '../graph.mjs';
 import { canAttachStamp } from './annotations.mjs';
 import { frameBox, groupBounds } from './canvas.mjs';
 import { nextLayer } from './layers.mjs';
@@ -33,11 +33,11 @@ const runOrder = (a, b) => runKey(a) < runKey(b) ? -1 : runKey(a) > runKey(b) ? 
  * carries the shape it is expected to have.
  */
 export function expectedOutputs(graph, run, prompt = graph.nodes.find(node => node.id === run.nodeId)) {
-  const task = run.task || prompt?.data?.task, describe = task === 'describe', video = task === 'video', model3d = task === model3dTask || task === retopoTask;
+  const task = run.task || prompt?.data?.task, describe = task === 'describe', video = task === 'video', model3d = task === model3dTask || task === retopoTask || task === mocapTask;
   const control = task === controlnetTask, upscale = task === 'upscale' || task === 'extract' || task === poseTask || control || model3d, outputIds = run.outputIds || [];
   let connected;
   const sources = () => connected ||= [...new Set(graph.edges.filter(edge => edge.target === run.nodeId).map(edge => edge.source))]
-    .map(id => graph.nodes.find(node => node.id === id)).filter(node => node?.type === (task === retopoTask ? 'model' : 'image'));
+    .map(id => graph.nodes.find(node => node.id === id)).filter(node => node?.type === (task === retopoTask ? 'model' : task === mocapTask ? 'video' : 'image'));
   const modelCount = model3d && Number.isSafeInteger(run.outputCount) && run.outputCount >= 1 && run.outputCount <= 16 && run.outputCount;
   const perInput = control && Number.isInteger(run.controlCount) && run.controlCount >= 1 && run.controlCount <= maxControlCount ? run.controlCount : 1;
   const imageCount = () => run.inputs?.length || run.images?.length || run.snapshot?.filter(node => node.type === 'image').length || sources().length || 1;

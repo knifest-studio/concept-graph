@@ -8,7 +8,7 @@ import path from 'node:path';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { Codex, CodexInstaller, generatedImageCaption } from './codex.mjs';
-import { collectInputs, localEdges, maxVariants, foldRunGroup, describeTask, upscaleTask, model3dTask, retopoTask, descriptionNode, maxDescription, imageNode, imageSize, imageFormat, validateGraph, validateTemplate, groupRunOutputs, commitGraph, generationSettings, nextTemplateColor, codexGenerator, resolveGeneration, runSettings, uniqueImageName } from './graph.mjs';
+import { collectInputs, localEdges, maxVariants, foldRunGroup, describeTask, upscaleTask, model3dTask, retopoTask, mocapTask, descriptionNode, maxDescription, imageNode, imageSize, imageFormat, validateGraph, validateTemplate, groupRunOutputs, commitGraph, generationSettings, nextTemplateColor, codexGenerator, resolveGeneration, runSettings, uniqueImageName } from './graph.mjs';
 import { positionRunOutput, startView } from './src/output-placement.mjs';
 import { loadWorkspace, writeWorkspace, createBoard, boardName } from './workspace.mjs';
 import { authorizeHelper, helperOrigins } from './helper-auth.mjs';
@@ -515,6 +515,7 @@ async function startRun(board, { nodeId, revision, view }, ensureConnected = () 
   const inputs = collectInputs(graph, nodeId);
   if (inputs.task === 'video') throw Object.assign(new Error('Video generation runs on Concept Graph Cloud, not on this computer.'), { status: 400 });
   if (inputs.task === model3dTask || inputs.task === retopoTask) throw Object.assign(new Error('3D generation runs on Concept Graph Cloud, not on this computer.'), { status: 400 });
+  if (inputs.task === mocapTask) throw Object.assign(new Error('Mocap runs on Concept Graph Cloud, not on this computer.'), { status: 400 });
   if (inputs.task === upscaleTask) throw Object.assign(new Error('Upscaling runs on Concept Graph Cloud, not on this computer.'), { status: 400 });
   for (const asset of inputs.images) await stat(path.join(assetsDir, asset));
   ensureConnected();

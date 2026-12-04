@@ -1,14 +1,15 @@
 import { resolveVideo } from './video-generation.mjs';
 import { resolveModel3d } from './model3d-generation.mjs';
 import { resolveRetopo, retopoTask } from './retopo-generation.mjs';
+import { mocapModel, mocapTask } from './mocap-generation.mjs';
 import { poseTask, poseModel, controlnetTask, controlnetModel, controlSettings, extractModel, extractTask, codexGenerator, describeModel, gptDescribeModel, describeTask, generationSettings, generatorOf, generators, gptImageModel, isSiteGenerator, model3dTask, nanoModel, promptVariants, runInputList, runInputs, seedvrModel, topazModel, upscalerOf, upscalers, upscaleTask, withGenerator } from '../graph.mjs';
 
 // What usage analytics records about a generation: the service and model that ran it, the kind of run, how many images
 // it asked for and how many went in. Never the prompt, names, files or the room's wording of a failure.
-// fal.ai runs 3D models and the Topaz and SeedVR2 upscales; a Nano Banana upscale stays with Gemini; descriptions use Gemini or GPT.
+// AIMoCap runs Mocap; fal.ai runs 3D models and the Topaz and SeedVR2 upscales; a Nano Banana upscale stays with Gemini; descriptions use Gemini or GPT.
 export const falGenerator = 'fal';
-const modelTask = task => task === model3dTask || task === retopoTask;
-const tasks = [describeTask, upscaleTask, model3dTask, retopoTask, 'video', extractTask, poseTask, controlnetTask];
+const modelTask = task => task === model3dTask || task === retopoTask || task === mocapTask;
+const tasks = [describeTask, upscaleTask, model3dTask, retopoTask, mocapTask, 'video', extractTask, poseTask, controlnetTask];
 const upscaleModels = { [upscalers.topaz]: topazModel, [upscalers.seedvr]: seedvrModel, [upscalers.nanoBanana]: nanoModel };
 const terminal = status => ['completed', 'failed', 'cancelled'].includes(status);
 
@@ -17,7 +18,7 @@ const terminal = status => ['completed', 'failed', 'cancelled'].includes(status)
 export function recordedKind(run) {
   const task = tasks.includes(run.task) ? run.task : 'image';
   const model = typeof run.model === 'string' ? run.model : undefined;
-  const generator = modelTask(task) && model?.startsWith('tripo/') ? 'tripo' : task === 'video' || task === extractTask || task === poseTask || task === controlnetTask || modelTask(task) ? falGenerator : task === upscaleTask ? model === nanoModel ? generators.nanoBanana : falGenerator
+  const generator = task === mocapTask ? 'aimocap' : modelTask(task) && model?.startsWith('tripo/') ? 'tripo' : task === 'video' || task === extractTask || task === poseTask || task === controlnetTask || modelTask(task) ? falGenerator : task === upscaleTask ? model === nanoModel ? generators.nanoBanana : falGenerator
     : isSiteGenerator(run.provider) ? run.provider : codexGenerator;
   const count = modelTask(task) || task === poseTask || task === controlnetTask ? run.outputCount : task === 'image' ? run.variants : undefined;
   return { generator, model, task, variants: Number.isInteger(count) && count > 1 ? count : 1 };
@@ -31,6 +32,7 @@ export function siteKind(node, inputs = []) {
     const resolved = resolveModel3d(node, inputs);
     return { generator: resolved.provider, model: resolved.endpoint, task, variants: resolved.blocked ? 1 : resolved.calls.length };
   }
+  if (task === mocapTask) return { generator: 'aimocap', model: mocapModel, task, variants: 1 };
   if (task === retopoTask) {
     const resolved = resolveRetopo(node, inputs);
     return { generator: resolved.provider === 'tripo' ? 'tripo' : falGenerator, model: resolved.endpoint, task, variants: resolved.blocked ? 1 : resolved.calls.length };
@@ -43,7 +45,7 @@ export function siteKind(node, inputs = []) {
 }
 
 // The images a prompt would send, and whether one carries a mask (describe, upscale and 3D send none).
-function sent(graph, nodeId) { try { const { models, images } = runInputs(graph, nodeId); return models || images; } catch { return []; } }
+function sent(graph, nodeId) { try { const { models, videos, images } = runInputs(graph, nodeId); return models || videos || images; } catch { return []; } }
 const images = list => ({ references: list.length, masked: list.some(image => !!image.mask) });
 // A prompt as Generate would run it now, on the site route or in Codex, for a start that never became a run (blocked by
 // the helper or site access, or refused at the start).

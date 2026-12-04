@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { transformWithEsbuild } from 'vite';
 import * as graph from '../graph.mjs';
 import { nameImageConnections } from '../graph.mjs';
-import { isRetopo } from '../graph.mjs';
+import { isMocap, isRetopo } from '../graph.mjs';
 import { isVideo } from '../src/video-generation.mjs';
 import { connectionPlan } from '../src/multi-connect.mjs';
 import { captureHistory } from '../src/history.mjs';
@@ -38,8 +38,8 @@ function connectHandler(handler, nodeRef, edgeRef, batch = null) {
   const checkpoints = [], notifications = [], leftOut = [];
   let next = 0;
   const checkpoint = () => checkpoints.push(captureHistory({ nodes: nodeRef.current, edges: edgeRef.current, groups: [] }));
-  const connect = new Function('mcpLocked', 'slideSource', 'nodeRef', 'edgeRef', 'notify', 't', 'isRetopo', 'isVideo', 'checkpoint', 'connectionPlan', 'batchFor', 'leftOut', 'id', 'cloud', 'track', 'effects', 'putNodes', 'nameImageConnections', 'putEdges', 'markDirty', `${handler}; return connect;`)(
-    { current: false }, id => id, nodeRef, edgeRef, message => notifications.push(message), t, isRetopo, isVideo, checkpoint, connectionPlan, source => batch?.includes(source) ? batch : [source], plan => leftOut.push(plan),
+  const connect = new Function('mcpLocked', 'slideSource', 'nodeRef', 'edgeRef', 'notify', 't', 'isRetopo', 'isMocap', 'isVideo', 'checkpoint', 'connectionPlan', 'batchFor', 'leftOut', 'id', 'cloud', 'track', 'effects', 'putNodes', 'nameImageConnections', 'putEdges', 'markDirty', `${handler}; return connect;`)(
+    { current: false }, id => id, nodeRef, edgeRef, message => notifications.push(message), t, isRetopo, isMocap, isVideo, checkpoint, connectionPlan, source => batch?.includes(source) ? batch : [source], plan => leftOut.push(plan),
     () => `e${++next}`, false, () => {}, { createEdges() {} }, update => { nodeRef.current = update(nodeRef.current); }, nameImageConnections, update => { edgeRef.current = update(edgeRef.current); }, () => {});
   return { connect, checkpoints, notifications, leftOut };
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Handle, Position } from '@xyflow/react';
 import { useCanvas, useCanvasValue, useDetail } from './canvas-context.jsx';
@@ -20,6 +20,25 @@ const shots = new Map();
 // session (src/model-convert.mjs, three.js FBXLoader). The FBX itself stays the download, so its quads survive.
 const fbxPreviews = new Map();
 export const modelFormat = data => /\.fbx$/i.test(data.asset || '') ? 'fbx' : 'glb';
+// A mocap result plays its FBX in a three.js view (src/MocapViewer.jsx), fetched only when a board shows one.
+export const isAnimatedModel = data => data?.animated === true && modelFormat(data) === 'fbx';
+const MocapViewer = lazy(() => import('./MocapViewer.jsx'));
+// disable-zoom leaves the wheel alone (https://modelviewer.dev/docs/#entrydocs-stagingandcameras-attributes-disable-zoom, read 2026-11-14). Forward past React Flow's nowheel area
+// to its pane, so the same scroll/zoom gesture keeps working over a card as everywhere else on the canvas.
+function useCanvasWheel(area, modal) {
+  useEffect(() => {
+    const element = area.current;
+    if (modal || !element) return;
+    const wheel = event => {
+      if (event.target.closest?.('.model-info')) return;
+      const pane = event.currentTarget.closest('.react-flow')?.querySelector('.react-flow__pane');
+      if (!pane) return;
+      event.preventDefault(); event.stopPropagation();
+      pane.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: event.deltaX, deltaY: event.deltaY, deltaZ: event.deltaZ, deltaMode: event.deltaMode, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, clientX: event.clientX, clientY: event.clientY }));
+    };
+    element.addEventListener('wheel', wheel, { passive: false }); return () => element.removeEventListener('wheel', wheel);
+  }, [modal]);
+}
 function previewSource(asset, assetUrl) {
   if (!/\.fbx$/i.test(asset)) return Promise.resolve(assetUrl(asset));
   let preview = fbxPreviews.get(asset);
@@ -63,16 +82,7 @@ function ModelViewer({ data, assetUrl, viewer, onReady, onError, modal = false, 
     element.addEventListener('camera-change', changed);
     return () => { clearTimeout(timer); element.removeEventListener('camera-change', changed); };
   }, [ready, src, modal]);
-  // disable-zoom leaves the wheel alone (https://modelviewer.dev/docs/#entrydocs-stagingandcameras-attributes-disable-zoom, read 2026-11-14). Forward past React Flow's nowheel area
-  // to its pane, so the same scroll/zoom gesture keeps working over a card as everywhere else on the canvas.
-  const wheel = event => {
-    if (modal || event.target.closest?.('.model-info')) return;
-    const pane = event.currentTarget.closest('.react-flow')?.querySelector('.react-flow__pane');
-    if (!pane) return;
-    event.preventDefault(); event.stopPropagation();
-    pane.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: event.deltaX, deltaY: event.deltaY, deltaZ: event.deltaZ, deltaMode: event.deltaMode, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, clientX: event.clientX, clientY: event.clientY }));
-  };
-  useEffect(() => { const element = area.current; if (modal || !element) return; element.addEventListener('wheel', wheel, { passive: false }); return () => element.removeEventListener('wheel', wheel); }, [modal]);
+  useCanvasWheel(area, modal);
   return <div ref={area} className="model-viewer-area nodrag nowheel nopan" onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
     {ready && src ? <model-viewer ref={viewer} src={src} poster={data.poster ? assetUrl(data.poster) : undefined} alt={data.name} camera-controls="" disable-zoom={modal ? undefined : ''} camera-orbit={orbit || data.view?.orbit} camera-target={data.view?.target} loading="lazy" interaction-prompt="none"/> : data.poster ? <img src={assetUrl(data.poster)} alt={data.name} loading="lazy" draggable="false"/> : <span>{t('Loading 3D viewer…')}</span>}
     {children}
@@ -122,7 +132,8 @@ function ModelActions({ data, assetUrl, viewer, loaded, readOnly, save, open, Ic
 }
 
 function ModelSource({ nodeId, name }) {
-  const canvas = useCanvas(), exists = useCanvasValue(state => state.imageIds.has(nodeId));
+  // An image for generated and retopologized models, a video for a mocap take.
+  const canvas = useCanvas(), exists = useCanvasValue(state => state.imageIds.has(nodeId) || !!state.videoIds?.has(nodeId));
   return exists ? <button type="button" onClick={() => canvas.focusModelSource(nodeId)}>{name}</button> : name;
 }
 
@@ -132,7 +143,49 @@ function ModelInfo({ node, run, stats, id }) {
   </aside>;
 }
 
+// The mocap card: the FBX's take looping in 3D (a stick figure when it holds bones only), AIMoCap's preview MP4 behind a
+// Video toggle, and the FBX and MP4 as downloads. Neither the GLB conversion nor saved views apply to an animated rig.
+function MocapContent({ node, assetUrl, open, Icon, modal = false }) {
+  const data = node.data, area = useRef(null), infoButton = useRef(null), infoId = useId();
+  const [playing, setPlaying] = useState(true), [video, setVideo] = useState(false), [info, setInfo] = useState(false), [error, setError] = useState(''), [rig, setRig] = useState(null);
+  const run = useCanvasValue(state => state.runById.get(data.runId));
+  useCanvasWheel(area, modal);
+  useEffect(() => {
+    if (!info || modal) return;
+    const escape = event => { if (event.key === 'Escape' && !event.target.closest?.('.board-modal')) { event.stopPropagation(); setInfo(false); infoButton.current?.focus(); } };
+    document.addEventListener('keydown', escape, true); return () => document.removeEventListener('keydown', escape, true);
+  }, [info, modal]);
+  const poster = data.poster ? <img src={assetUrl(data.poster)} alt={data.name} loading="lazy" draggable="false"/> : <span>{t('Loading 3D viewer…')}</span>;
+  const panel = info && <ModelInfo node={node} run={run} stats={rig} id={infoId}/>, showVideo = video && !!data.preview, label = playing ? t('Pause') : t('Play');
+  return <>
+    <div className={`model-content${info ? ' has-info' : ''}`}>
+      <div ref={area} className="model-viewer-area mocap-area nodrag nowheel nopan" onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
+        {showVideo && <video className="mocap-preview" src={assetUrl(data.preview)} poster={data.poster ? assetUrl(data.poster) : undefined} autoPlay loop muted playsInline onError={() => setError(t('Could not play the preview video. Download the MP4 to inspect it.'))}/>}
+        {/* The poster stays under the transparent view until the FBX has loaded and been framed. */}
+        {!rig && !showVideo && poster}
+        <Suspense fallback={null}><MocapViewer url={assetUrl(data.asset)} playing={playing} hidden={showVideo} modal={modal} onReady={setRig} onError={setError}/></Suspense>
+        {!modal && panel}
+      </div>
+      {modal && panel}
+    </div>
+    <div className="model-actions nodrag nopan">
+      <button type="button" aria-pressed={playing} aria-label={label} title={label} disabled={showVideo || rig?.animated === false} onClick={() => setPlaying(value => !value)}><Icon name={playing ? 'pause' : 'play'} size={14}/>{modal && label}</button>
+      {data.preview && <button type="button" aria-pressed={showVideo} onClick={() => setVideo(value => !value)}>{t('Video')}</button>}
+      <a className="model-download" href={assetUrl(data.asset)} download={`${data.name}.fbx`} title={t('Download FBX')} aria-label={t('Download FBX')}><Icon name="download" size={14}/>{modal ? t('Download FBX') : 'FBX'}</a>
+      {data.preview && <a className="model-download" href={assetUrl(data.preview)} download={`${data.name}.mp4`} title={t('Download MP4')} aria-label={t('Download MP4')}><Icon name="download" size={14}/>{modal ? t('Download MP4') : 'MP4'}</a>}
+      <button ref={infoButton} type="button" aria-expanded={info} aria-controls={infoId} onClick={() => setInfo(value => !value)}><Icon name="info" size={14}/>{t('Info')}</button>
+      {open && <button type="button" onClick={open}>{t('Open')}</button>}
+    </div>
+    {error && <div className="node-error" role="alert">{error}</div>}
+  </>;
+}
+
 function ModelContent({ node, assetUrl, viewer, readOnly, save, open, Icon, modal = false, orbit, setView }) {
+  if (isAnimatedModel(node.data)) return <MocapContent node={node} assetUrl={assetUrl} open={open} Icon={Icon} modal={modal}/>;
+  return <StillModelContent node={node} assetUrl={assetUrl} viewer={viewer} readOnly={readOnly} save={save} open={open} Icon={Icon} modal={modal} orbit={orbit} setView={setView}/>;
+}
+
+function StillModelContent({ node, assetUrl, viewer, readOnly, save, open, Icon, modal = false, orbit, setView }) {
   const [loaded, setLoaded] = useState(false), [error, setError] = useState(''), [info, setInfo] = useState(false);
   const [scene, setScene] = useState(null), [stats, setStats] = useState(null), [wireframe, setWireframe] = useState(false);
   const restore = useRef(null), infoButton = useRef(null), infoId = useId();
@@ -201,7 +254,7 @@ export function ModelNode({ id, data, assetUrl, Icon }) {
   const readOnly = useCanvasValue(state => state.readOnly);
   if (detail !== 'full' || data.collapsed) return <NodeContextMenu id={id} type="model" actions={canvas}><ModelPoster id={id} data={data} assetUrl={assetUrl} canvas={canvas} Icon={Icon} expandable={detail === 'full'}/></NodeContextMenu>;
   return <NodeFeedback id={id}><NodeContextMenu id={id} type="model" actions={canvas}><article className="node-card model-node">
-    {/* Only a model a run made has a link coming in (canvasView lists the same handle); an uploaded one shows no input dot. */}{data.runId && <Handle type="target" position={Position.Left} isConnectable={false}/>}<Handle type="source" position={Position.Right} aria-label={t('Connect to a Retopology node')}/><header className="node-drag"><Icon name="cube" size={16}/><span className="model-name">{data.name}</span></header>
+    {/* Only a model a run made has a link coming in (canvasView lists the same handle); an uploaded one shows no input dot. */}{data.runId && <Handle type="target" position={Position.Left} isConnectable={false}/>}<Handle type="source" position={Position.Right} aria-label={t('Connect to a Retopology node')}/><header className="node-drag"><Icon name={isAnimatedModel(data) ? 'mocap' : 'cube'} size={16}/><span className="model-name">{data.name}</span></header>
     <ModelContent node={{ id, data }} assetUrl={assetUrl} viewer={viewer} readOnly={readOnly} save={blob => canvas.saveModelView(id, blob)} open={() => canvas.openModel(id, viewer.current?.getCameraOrbit?.().toString())} Icon={Icon} setView={canvas.turnModel}/>
   </article></NodeContextMenu></NodeFeedback>;
 }
