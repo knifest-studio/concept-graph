@@ -262,6 +262,29 @@ MCP uses `add_retopo_node` with `modelIds`, `provider` (`tripo` by default, `rod
 
 For the local stand, run `PORT=8840 node scripts/fake-fal.mjs` with both local endpoint overrides pointing to `http://127.0.0.1:8840` and dummy provider keys. Both retopology endpoints log the input with its token redacted and return a cube GLB or quad FBX fixture.
 
+## Mocap
+
+A **Mocap** node turns one connected video, an uploaded MP4 or a Video node's result, into an animated FBX through [AIMoCap](https://aimocap.net/docs/api-reference). Set the Worker secret once:
+
+```sh
+npx wrangler secret put AIMOCAP_API_KEY -c cloud/wrangler.jsonc
+```
+
+Without it the node says Mocap isn't set up. Running it needs board edit access and the same per-person **3D** grant as image-to-3D and Retopology (**Team access**). Each clip reserves one daily image and its estimate against the team's monthly budget; Spending shows it as **Mocap** on the **AIMoCap** key.
+
+| | |
+| --- | --- |
+| Settings | **Body**: Full body (default) or Upper body. **Frame rate**: 24, 30 (default), 60 or 120 fps. The skeleton is AIMoCap's default MetaHuman-style target. |
+| Price | AIMoCap bills 1 v-credit per second of processed clip, rounded up; the site's plan is $1 = 60 v-credits, so a clip costs `ceil(seconds) / 60` dollars, $0.50 at most. A clip of unknown length is reserved at $0.50. |
+| Limits | Clips up to 50 MB (refused before anything is reserved) and 30 seconds: a longer clip is sent with `trimEndSec: 30` and charged for 30 seconds. AIMoCap runs at most 5 clips at once for the account; more are refused as busy. The run gives up after 14 minutes. |
+| Results | One 3D model card per run: the FBX (up to 80 MB, the board's model limit) with `animated: true`, `mocapSettings` (`mocapType`, `fps`, `durationSec`) and the source video, plus AIMoCap's preview MP4 (up to 50 MB) as `preview`. Both stream from AIMoCap into R2. The card plays the take in a three.js view loaded only for boards that show one; an FBX with bones and no mesh is drawn as a stick figure. |
+
+The Worker creates the job, streams the stored clip from R2 to AIMoCap's presigned upload link with a fixed length, completes the upload, then polls every 5 seconds (every 10 after two minutes). AIMoCap checks the file, trim, limits and credit when the upload completes; a refusal there costs nothing and settles to $0. AIMoCap documents no cancel endpoint, so **Cancel** stops polling and placement, and a clip it already admitted stays charged at its estimate. Out-of-credit, inactive-plan and key errors pause the AIMoCap key for everyone for 3 minutes, like other providers.
+
+MCP uses `add_mocap_node` with an optional `videoId`, `body` (`full_body` or `upper_body`) and `fps`; `update_node` takes `mocapBody` and `mocapFps`, `connect_nodes` connects one video, and `start_run` runs it. `GET /api/nano` and MCP `whoami` report `mocap` (configured, allowed and the shared allowance; team budget figures only for site admins).
+
+For a local stand, run `PORT=8850 node scripts/fake-aimocap.mjs`, set `AIMOCAP_ENDPOINT=http://127.0.0.1:8850` and any nonempty `AIMOCAP_API_KEY`. The fake accepts the upload, admits the job, completes it after `FAKE_DELAY_MS` and returns an FBX fixture and a small MP4. The endpoint override only accepts loopback addresses.
+
 ## Sharing boards
 
 Sign-in stays open to any verified Google account. Each board has an owner, the person who created it, and one of three general access settings, chosen in the board's **Share** dialog (top bar):

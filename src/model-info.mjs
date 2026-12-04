@@ -2,6 +2,7 @@ import { LineBasicMaterial, LineSegments, WireframeGeometry } from 'three';
 import { imageName, modelNames } from '../graph.mjs';
 import { meshyApiEndpoint, model3dModels, model3dVersionSpecs } from './model3d-generation.mjs';
 import { retopoEndpoints } from './retopo-generation.mjs';
+import { mocapModel } from './mocap-generation.mjs';
 import { boardAuthor } from './annotations.mjs';
 import { formatDuration } from './image-info.mjs';
 import { language, plural, t } from './i18n.mjs';
@@ -59,6 +60,20 @@ export function modelInfo(node, run, { stats, formatDate = value => new Date(val
   const usd = data.usd ?? (run?.outputIds?.length === 1 ? run?.usd : undefined);
   const textures = stats ? plural(stats.textures, '{count} texture', '{count} textures') + (stats.textureSize ? t(', up to {size} px', { size: formatCount(stats.textureSize) }) : '') : '—';
   const extension = /\.([^.]+)$/.exec(data.fileName || '')?.[1].toUpperCase();
+  const common = [{ key: 'created', label: t('Created'), value: created && Number.isFinite(Date.parse(created)) ? formatDate(created) : '—' }, { key: 'author', label: t('By'), value: author?.name || '—' },
+    { key: 'duration', label: t('Generation time'), value: duration || '—' }, { key: 'cost', label: t('Cost'), value: Number.isFinite(usd) && usd >= 0 ? `$${usd.toFixed(3).replace(/(\.\d\d)0$/, '$1')}` : '—' }];
+  // A mocap result is an animation, not a mesh to measure: what made it, from which clip, and the take it holds.
+  const mocap = data.mocapSettings;
+  if (mocap) return [
+    { key: 'model', label: t('Generator'), value: modelNames[mocapModel] }, ...common,
+    { key: 'source', label: t('Source video'), value: source?.name || '—', nodeId: source?.nodeId },
+    { key: 'body', label: t('Body'), value: mocap.mocapType === 'upper_body' ? t('Upper body') : t('Full body') },
+    { key: 'fps', label: t('Frame rate'), value: t('{fps} fps', { fps: mocap.fps }) },
+    { key: 'length', label: t('Clip length'), value: mocap.durationSec ? t('{seconds} s', { seconds: mocap.durationSec.toLocaleString(language(), { maximumFractionDigits: 1 }) }) : '—' },
+    { key: 'file', label: t('File'), value: `FBX · ${formatBytes(data.bytes)}` },
+    ...(data.preview ? [{ key: 'preview', label: t('Preview video'), value: `MP4 · ${formatBytes(data.previewBytes)}` }] : []),
+    ...(Number.isSafeInteger(stats?.bones) ? [{ key: 'bones', label: t('Bones'), value: formatCount(stats.bones) }] : []),
+  ];
   return [
     ...(data.uploaded ? [{ key: 'model', label: t('Source'), value: extension && extension !== 'GLB' ? t('Uploaded · converted from {format}', { format: extension }) : t('Uploaded') }, { key: 'fileName', label: t('Original file name'), value: data.fileName || `${data.name}.glb` }]
       : [{ key: 'model', label: t('Generator'), value: Object.hasOwn(modelNames, model) ? modelNames[model] : model || '—' }]),

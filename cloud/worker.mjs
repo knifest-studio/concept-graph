@@ -9,6 +9,7 @@ import { privacyHtml } from './privacy.mjs';
 import { nanoSettings, nanoStatus, personalStatus } from './nano-banana.mjs';
 import { gptImageStatus } from './gpt-image.mjs';
 import { model3dStatus, storeModelGlb } from './model3d.mjs';
+import { mocapStatus } from './mocap.mjs';
 import { upscaleSettings } from './upscale.mjs';
 import { canEdit } from './access.mjs';
 import { imageSize, isSiteGenerator, validateTemplate } from '../graph.mjs';
@@ -294,10 +295,10 @@ async function route(request, env) {
     // A board's tab polls this every minute while visible, which tells the admin panel who is on which board.
     const store = directory(env), here = noteSeen(store, user.email, url.searchParams.get('board')), role = await store.siteRole(user.email), own = value => personalStatus(value, role);
     const fal = upscaleSettings(env).fal;
-    const status = { ...own(await nanoStatus(user, env, store)), gptImage: own(await gptImageStatus(user, env, store)), fal, model3d: own(await model3dStatus(user, env, store)), video: own(await videoStatus(user, env, store)) };
+    const status = { ...own(await nanoStatus(user, env, store)), gptImage: own(await gptImageStatus(user, env, store)), fal, model3d: own(await model3dStatus(user, env, store)), video: own(await videoStatus(user, env, store)), mocap: own(await mocapStatus(user, env, store)) };
     if (fal) status.falImages = own(await nanoStatus(user, env, store, { ...nanoSettings(env), configured: true, provider: 'fal' }));
     // Someone without access learns whom to ask, and whether they already asked.
-    if (((status.configured || fal) && !status.allowed) || (status.model3d.configured && !status.model3d.allowed) || (status.video.configured && !status.video.allowed)) Object.assign(status, await store.accessHelp(user.email));
+    if (((status.configured || fal) && !status.allowed) || (status.model3d.configured && !status.model3d.allowed) || (status.video.configured && !status.video.allowed) || (status.mocap.configured && !status.mocap.allowed)) Object.assign(status, await store.accessHelp(user.email));
     await here;
     return json(status);
   }

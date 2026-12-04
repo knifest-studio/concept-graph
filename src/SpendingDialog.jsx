@@ -23,6 +23,7 @@ const kindLabel = (item, splitSince) => {
   if (item.kind === 'extract') return plural(item.made, '{count} image cut up', '{count} images cut up');
   if (item.kind === 'pose') return plural(count, 'Pose: {count} image', 'Pose: {count} images');
   if (item.kind === 'controlnet') return plural(count, 'ControlNet: {count} image', 'ControlNet: {count} images');
+  if (item.kind === 'mocap') return plural(count, 'Mocap: {count} clip', 'Mocap: {count} clips');
   if (item.kind === 'earlier') return splitSince ? plural(item.made, '{count} generation before {date}', '{count} generations before {date}', { date: dayName(splitSince) })
     : plural(item.made, '{count} generation, not split by type', '{count} generations, not split by type');
   return item.kind;
@@ -30,9 +31,8 @@ const kindLabel = (item, splitSince) => {
 const percent = share => `${share > 0 && share < 0.01 ? '<1' : Math.round(share * 100)}%`;
 // The chart's series names: what was made, or whose key paid for it (its bill is at that provider).
 const seriesLabels = {
-  nano: 'Nano Banana', gpt: 'GPT Image', describe: 'Descriptions', upscale: 'Upscales', model3d: '3D models', video: 'Videos', extract: 'Extract', pose: 'Pose', controlnet: 'ControlNet', earlier: 'Not split by type',
-  google: 'Google (Gemini)', openai: 'OpenAI', fal: 'fal.ai', unknown: 'Provider not recorded',
-  tripo: 'Tripo', meshy: 'Meshy',
+  nano: 'Nano Banana', gpt: 'GPT Image', describe: 'Descriptions', upscale: 'Upscales', model3d: '3D models', video: 'Videos', extract: 'Extract', pose: 'Pose', controlnet: 'ControlNet', mocap: 'Mocap', earlier: 'Not split by type',
+  google: 'Google (Gemini)', openai: 'OpenAI', fal: 'fal.ai', tripo: 'Tripo', meshy: 'Meshy', aimocap: 'AIMoCap', unknown: 'Provider not recorded',
 };
 const seriesNotes = {
   earlier: 'Made before the site recorded what each generation was.',

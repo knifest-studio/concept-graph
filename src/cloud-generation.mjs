@@ -1,5 +1,5 @@
 import { getState } from 'yjs';
-import { foldRunGroup, codexGenerator, collectInputs, generationSettings, generatorOf, imageSize, isSiteGenerator, retopoTask, resolveGeneration, runInputRecord, runSettings, withGenerator } from '../graph.mjs';
+import { foldRunGroup, codexGenerator, collectInputs, generationSettings, generatorOf, imageSize, isSiteGenerator, retopoTask, mocapTask, resolveGeneration, runInputRecord, runSettings, withGenerator } from '../graph.mjs';
 import { applyLocalGraph, CloudGraphReader } from './cloud-sync.mjs';
 import { boardAuthor } from './annotations.mjs';
 import { t } from './i18n.mjs';
@@ -10,7 +10,7 @@ import { referenceCopy } from './image-resize.mjs';
 
 const timestamp = () => new Date().toISOString();
 const outdatedHelper = 'Update the Concept Graph helper to describe images.';
-const specialTask = task => ['upscale', 'model3d', retopoTask, 'video'].includes(task);
+const specialTask = task => ['upscale', 'model3d', retopoTask, mocapTask, 'video'].includes(task);
 // The helper reports the settings it used; older helpers do not, so the submitted defaults stay.
 const jobSettings = job => ({ ...(typeof job.model === 'string' && /^[\w.\/:+-]{1,128}$/.test(job.model) ? { model: job.model } : {}),
   ...(typeof job.effort === 'string' && /^[a-z0-9_-]{1,32}$/.test(job.effort) ? { effort: job.effort } : {}) });
@@ -66,6 +66,7 @@ export class CloudGeneration {
       const { prompt, images, target, task, variants } = collectInputs(graph, nodeId);
       if (task === 'video') throw new Error('Video generation runs on the site, not in Codex.');
       if (task === 'model3d' || task === retopoTask) throw new Error('3D generation runs on the site, not in Codex.');
+      if (task === mocapTask) throw new Error('Mocap runs on the site, not in Codex.');
       if (task === 'upscale') throw new Error('Upscaling runs on the site, not in Codex.');
       if (task && owner === undefined && !this.can(task)) throw new Error(t(outdatedHelper));
       // The images the run is given, for its results' details (a teammate's helper refreshes them when it takes the run).

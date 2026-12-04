@@ -73,10 +73,12 @@ async function storeKnownVideo(file, files, asset, declared, signal, metadata) {
   } finally { signal?.removeEventListener('abort', stop); }
 }
 
-export async function storeVideoMp4(file, files, asset, signal) {
+// `limit` caps a result smaller than the board's own video limit (a mocap preview: 50 MB).
+export async function storeVideoMp4(file, files, asset, signal, limit = maxVideoBytes) {
+  const tooLarge = `Videos can be at most ${Math.round(limit / 1024 / 1024)} MB.`;
   const length = file.headers.get('Content-Length'), declared = length === null ? undefined : Number(length);
   if (declared !== undefined && (!/^\d+$/.test(length) || !Number.isSafeInteger(declared) || declared < 12)) { await file.body?.cancel(); throw new Error('The MP4 is empty or its length does not match the file.'); }
-  if (declared > maxVideoBytes) { await file.body?.cancel(); throw new Error('Videos can be at most 128 MB.'); }
+  if (declared > limit) { await file.body?.cancel(); throw new Error(tooLarge); }
   if (!file.body) throw new Error('The video is empty.');
   const metadata = { httpMetadata: { contentType: 'video/mp4' } };
   if (declared !== undefined) return storeKnownVideo(file, files, asset, declared, signal, metadata);
@@ -89,7 +91,7 @@ export async function storeVideoMp4(file, files, asset, signal) {
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > maxVideoBytes) throw new Error('Videos can be at most 128 MB.');
+      if (total > limit) throw new Error(tooLarge);
       let offset = 0;
       while (offset < value.byteLength) {
         const count = Math.min(partSize - filled, value.byteLength - offset);

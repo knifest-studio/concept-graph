@@ -1,6 +1,7 @@
 import { isVideo, videoTask, videoModels, videoRoles, clipRoles, videoAspects, videoResolutions, videoSpeeds, rolesForVideoInput, roleVideoInputs, resolveVideo } from '../src/video-generation.mjs';
 import { meshInputModes, meshPoses, meshResolutions, meshTextures, meshViews, meshyDetails, meshyTextureResolutions, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, modelerOf, modelSpecs, newModeler, resolveModel3d, rodinTiers, model3dVersionSpecs } from '../src/model3d-generation.mjs';
 import { isRetopo, retopoTask, retopoDefaults, retopoPresets, retopoProviders, retopoVersions, retopoTopologies, retopoResolutions, maxRetopoModels, resolveRetopo } from '../src/retopo-generation.mjs';
+import { isMocap, mocapDefaults, mocapFpsOptions, mocapTask, mocapTypes, resolveMocap } from '../src/mocap-generation.mjs';
 import { connectionProblem, connectedSources, imageWidths, modelSource, nameImageConnections, videoConnectionInputs, videoSource, isSplit, maxSplitImages, splitGrid, splitTask, extractModes, extractTask, extractUsd, isExtract, maxExtractImages, extractModeOf } from '../graph.mjs';
 import { controlModels, controlModes, controlRoles, controlSettings, controlnetTask, controlnetUsdPerMegapixel, isControlNet, isImageControl, isPose, maxControlCount, poseTask, poseUsd, poseDetectors, poseDetectorOf, preprocessMaps } from '../graph.mjs';
 // What an agent connected over MCP may do. It acts as the person who connected it, with that person's role on each
@@ -127,6 +128,17 @@ function setRetopo(data, { provider, settings, settingsHidden }) {
   }
   return data;
 }
+// A Mocap node stores only what differs from Full body at 30 fps.
+const mocapBody = choice('Body to track: full_body (default) or upper_body', mocapTypes);
+const mocapFps = integer('Frame rate of the FBX animation (default 30)', { enum: [...mocapFpsOptions] });
+function setMocap(data, { body, fps }) {
+  for (const [value, key] of [[body, 'mocapType'], [fps, 'mocapFps']]) if (value !== undefined) { if (value === mocapDefaults[key]) delete data[key]; else data[key] = value; }
+  return data;
+}
+const mocapSources = (graph, item) => {
+  const videos = new Map(graph.nodes.filter(node => node.type === 'video').map(node => [node.id, node]));
+  return connectedSources(graph.edges, item.id).filter(source => videos.has(source)).map(source => videoSource(videos.get(source)));
+};
 const videoModel = choice('Video model', Object.keys(videoModels));
 const videoSettings = object({ duration: integer('Requested seconds (kept when clamped)', { minimum: 1, maximum: 120 }), resolution: choice('Requested resolution', videoResolutions),
   aspectRatio: choice('Requested shape; auto (default) follows the inputs', ['auto', ...videoAspects]), audio: boolean('Generate audio where supported; otherwise the soundtrack is unchanged') });
@@ -233,7 +245,7 @@ async function assetsExist(env, assets = []) {
 }
 const templateOf = (ctx, value) => ctx.templates.find(item => item.id === value) || fail('Custom node not found. Use list_templates.');
 
-define('whoami', 'Show who this agent is signed in as, generator setup and access, and the shared allowance left today. model3d.tripo says whether Tripo Retopology and Smart Mesh multiview are configured; model3d.meshy whether Meshy runs on Meshy’s own API (Ultra detail, Optimize, texture sizes, Meshy 6, Meshy Remesh).', {}, [], { access: 'view', account: true });
+define('whoami', 'Show who this agent is signed in as, generator setup and access, and the shared allowance left today. model3d.tripo says whether Tripo Retopology and Smart Mesh multiview are configured; model3d.meshy whether Meshy runs on Meshy’s own API (Ultra detail, Optimize, texture sizes, Meshy 6, Meshy Remesh); mocap says whether Mocap (AIMoCap) is, and follows the 3D access.', {}, [], { access: 'view', account: true });
 define('list_boards', 'List the cloud boards this person can open, newest first, with their role on each (owner, edit or view).', {}, [], { access: 'view', account: true });
 define('create_board', 'Create an empty private board owned by this person.', { name: text('Board name', { minLength: 1, maxLength: 80 }) }, ['name'], { account: true });
 define('rename_board', 'Rename a board. Only its owner can.', { boardId, name: text('New board name', { minLength: 1, maxLength: 80 }) }, ['boardId', 'name'], { account: true });
@@ -246,7 +258,7 @@ define('get_file_links', `Get hour-long download links for files used on a board
   { boardId, assets: array('Asset IDs used on that board (from get_board, get_run or list_templates)', fileAssetId, { minItems: 1, maxItems: 20, uniqueItems: true }), format: choice('Convert stored GLB models to FBX', ['fbx']) }, ['boardId', 'assets'], { access: 'view', account: true, writes: false });
 define('get_image', 'Look at images on a board you can open: returns each as image content. Pass boardId with nodeId, or with asset IDs used on that board (image nodes, model or video posters, custom-node references). Uses the board preview (at most 1024 px) when one exists; pass original for full size.', { boardId, nodeId: itemId, assets: array('Image asset IDs from image nodes or poster IDs from model nodes', assetId, { minItems: 1, maxItems: 6, uniqueItems: true }), original: boolean('Return the original files instead of previews') }, ['boardId'], { access: 'view', account: true });
 
-define('get_board', 'Read a board as it is now: pages, nodes (each with its page and estimated size on the canvas), connections, groups, sections, custom nodes and recent generations, plus the revision apply_graph needs. Prompts are text nodes; their generation settings may be per generator (nanoImageSize, gptAspectRatio and the like) over the shared aspectRatio, imageSize and background. Images are image nodes whose asset get_image shows. An editable skeleton stores its normalized body/hand/face coordinates in data.poseMap.parts and its PNG in data.asset. Preprocessed image cards can have data.mapKind depth, canny or normal. Video nodes have an MP4 asset, optional poster, duration and optional width/height/fps. Uploaded videos have uploaded:true and fileName; generated videos have videoModel, videoResolution, endpoint and approximate usd. Connect either to a Video prompt; #n numbers images and videos together. A 3D prompt has a modeler (hunyuan/trellis/rodin/tripo/tripoSmart) and any requested mesh settings and views. A Retopology node has task retopo and its requested retopo settings. Models have a GLB or FBX asset, name, optional poster, applied meshSettings or retopoSettings, uploaded (boolean), fileName (original upload name), source {nodeId, name}, bytes (file size), usd (per-model charge), createdAt and author. Older models may lack these facts; recent runs can supply generator and timing. get_image with boardId and nodeId shows their poster. A section holds whatever lies inside it and stores no member list.',
+define('get_board', 'Read a board as it is now: pages, nodes (each with its page and estimated size on the canvas), connections, groups, sections, custom nodes and recent generations, plus the revision apply_graph needs. Prompts are text nodes; their generation settings may be per generator (nanoImageSize, gptAspectRatio and the like) over the shared aspectRatio, imageSize and background. Images are image nodes whose asset get_image shows. An editable skeleton stores its normalized body/hand/face coordinates in data.poseMap.parts and its PNG in data.asset. Preprocessed image cards can have data.mapKind depth, canny or normal. Video nodes have an MP4 asset, optional poster, duration and optional width/height/fps. Uploaded videos have uploaded:true and fileName; generated videos have videoModel, videoResolution, endpoint and approximate usd. Connect either to a Video prompt; #n numbers images and videos together. A 3D prompt has a modeler (hunyuan/trellis/rodin/tripo/tripoSmart) and any requested mesh settings and views. A Retopology node has task retopo and its requested retopo settings. A Mocap node has task mocap, one connected video and optional mocapType (upper_body) and mocapFps (24/60/120). Models have a GLB or FBX asset, name, optional poster, applied meshSettings or retopoSettings, uploaded (boolean), fileName (original upload name), source {nodeId, name}, bytes (file size), usd (per-model charge), createdAt and author. A Mocap result is an FBX with animated:true, mocapSettings {mocapType, fps, durationSec}, preview (AIMoCap’s MP4, previewBytes) and source naming its video; get_file_links downloads both. Older models may lack these facts; recent runs can supply generator and timing. get_image with boardId and nodeId shows their poster. A section holds whatever lies inside it and stores no member list.',
   { pageId: text('Only this page', { minLength: 1, maxLength: 120 }), runs: integer('How many recent generations to include (default 20)', { minimum: 0, maximum: 500 }) }, [], { access: 'view', run: ctx => {
     const { graph, args } = ctx, pages = boardPages(graph);
     if (args.pageId !== undefined && !pages.some(page => page.id === args.pageId)) fail(`Page not found: ${args.pageId}.`);
@@ -313,6 +325,16 @@ define('add_retopo_node', 'Add a Retopology node fed by up to four GLB or FBX mo
     const added = addNode(ctx, 'text', data, page, args.position || (source && { x: Math.round(source.position.x + sizeOf(source).width + 90), y: Math.round(source.position.y) }), { author: false });
     for (const nodeId of modelIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
     return { ...added, generation: resolveRetopo({ data }, modelIds.map(nodeId => modelSource(found.get(nodeId))), model3dApis(ctx.prepared)) };
+  } });
+define('add_mocap_node', 'Add a Mocap node fed by one video node (an uploaded clip or a Video node’s result) on one page. Leave out videoId to connect a video later. start_run turns the clip into one animated 3D model card: an FBX of AIMoCap’s default MetaHuman-style skeleton (it may hold bones only, no mesh), plus AIMoCap’s preview MP4. It runs on the site’s AIMoCap key under the shared per-person 3D access; each run uses one daily image and counts toward the team budget. It costs $1 per 60 seconds of clip, rounded up to whole seconds ($0.50 for 30 seconds). Clips can be up to 50 MB; a clip longer than 30 seconds is cut to its first 30.',
+  { videoId: itemId, body: mocapBody, fps: mocapFps, position: at, pageId }, [], { prepare: async (args, env) => ({ mocap: !!env.AIMOCAP_API_KEY?.trim?.() }), run: ctx => {
+    const { args, graph } = ctx, videoIds = args.videoId ? [args.videoId] : [], found = ensure(graph.nodes, videoIds, 'Node');
+    if (!ctx.prepared.mocap) fail('Mocap isn’t set up on this site. Ask the site owner to add an AIMoCap key.');
+    if (videoIds.some(nodeId => found.get(nodeId).type !== 'video')) fail('Mocap inputs must be videos.');
+    const page = targetPage(graph, args.pageId, videoIds), source = found.get(videoIds[0]), data = setMocap({ text: '', task: mocapTask }, args);
+    const added = addNode(ctx, 'text', data, page, args.position || (source && { x: Math.round(source.position.x + sizeOf(source).width + 90), y: Math.round(source.position.y) }), { author: false });
+    for (const nodeId of videoIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
+    return { ...added, generation: resolveMocap({ data }, videoIds.map(nodeId => videoSource(found.get(nodeId)))) };
   } });
 define('add_model_node', 'Place an uploaded GLB on a cloud board. No generator access or cost. Optional poster must be an image asset from upload_image.',
   { asset: modelAssetId, poster: assetId, name: text('Visible model name; made unique', { minLength: 1, maxLength: 120 }), fileName: text('Original GLB file name', { minLength: 1, maxLength: 1000 }), position: at, pageId }, ['asset'], {
@@ -473,9 +495,9 @@ define('add_drawing', 'Draw a freehand line through points on the canvas.', { po
   return addNode(ctx, 'drawing', drawing.data, targetPage(ctx.graph, args.pageId), drawing.position, { author: false });
 } });
 
-define('update_node', 'Edit, move, restack or fold a node. Set controlMode and controlMap on ControlNet nodes. For 3D, Retopology and Video nodes, generation shows the resolved run, including prices and issues.',
+define('update_node', 'Edit, move, restack or fold a node. Set controlMode and controlMap on ControlNet nodes, mocapBody and mocapFps on Mocap nodes. For 3D, Retopology, Mocap and Video nodes, generation shows the resolved run, including prices and issues.',
   { nodeId: itemId, pageId, position, z: layer, collapsed: boolean('Folded'), text: text('Prompt, sticky, shape or text box text', { maxLength: 100000 }), generator, variants, ...generationArgs, describe: boolean('Prompt describes its images instead of making new ones'),
-    ...model3dArgs, ...splitArgs, extractMode, ...preprocessArgs, ...controlArgs, provider: retopoProvider, retopoSettings, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
+    ...model3dArgs, ...splitArgs, extractMode, ...preprocessArgs, ...controlArgs, provider: retopoProvider, retopoSettings, mocapBody, mocapFps, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
     playbackRate: number('On-board video speed; 1 clears the override', { enum: videoSpeeds }),
     caption: text('Image caption; empty clears it', { maxLength: 120 }), label: text('Image label', { maxLength: 100000 }), color: hex('Sticky, shape, arrow, drawing or text box colour'), size: number(`Text box font size: ${textboxSizes.join(', ')}`, { enum: [...textboxSizes] }), shape: choice('Shape', shapeKinds),
     width: number(`Shape width; text box width (${textboxWidths.min}–${textboxWidths.max}, then it wraps); image card width (${imageWidths.min}–${imageWidths.max}, default ${imageWidths.standard}, height follows)`, { minimum: 20, maximum: 4000 }), fitWidth: boolean('Text box grows with its text again; image card back to its default width'), height: number('Shape height', { minimum: 20, maximum: 4000 }), dashed: boolean('Dashed arrow'), startArrow: boolean('Arrowhead at the start'), endArrow: boolean('Arrowhead at the end'), kind: choice('Stamp', Object.keys(stamps)) }, ['nodeId'], { prepare: model3dSetup, run: ctx => {
@@ -486,6 +508,7 @@ define('update_node', 'Edit, move, restack or fold a node. Set controlMode and c
     if (!mesh && (args.modeler !== undefined || args.settings !== undefined)) fail('modeler and settings apply to 3D generator nodes only.');
     if (!mesh && !retopo && args.settingsHidden !== undefined) fail('settingsHidden applies to 3D generator and Retopology nodes only.');
     if (!retopo && (args.provider !== undefined || args.retopoSettings !== undefined)) fail('provider and retopoSettings apply to Retopology nodes only.');
+    if (!isMocap(item) && (args.mocapBody !== undefined || args.mocapFps !== undefined)) fail('mocapBody and mocapFps apply to Mocap nodes only.');
     if (!split && Object.keys(splitArgs).some(key => args[key] !== undefined)) fail('rows, columns and trim apply to Split grid nodes only.');
     if (args.extractMode !== undefined) {
       if (!isExtract(item)) fail('extractMode applies to Extract nodes only.');
@@ -543,6 +566,7 @@ define('update_node', 'Edit, move, restack or fold a node. Set controlMode and c
       setModel3d(data, args, sources);
       return { nodeId: item.id, generation: resolveModel3d(item, sources.map(nodeId => ({ nodeId })), model3dApis(ctx.prepared)) };
     }
+    if (isMocap(item)) { setMocap(data, { body: args.mocapBody, fps: args.mocapFps }); return { nodeId: item.id, generation: resolveMocap(item, mocapSources(graph, item)) }; }
     if (retopo) {
       setRetopo(data, { ...args, settings: args.retopoSettings });
       const models = new Map(graph.nodes.filter(node => node.type === 'model').map(node => [node.id, node]));
@@ -581,14 +605,15 @@ define('duplicate_nodes', 'Copy nodes from one page with their connections betwe
   graph.nodes.push(...copies.nodes.map(copy => ({ ...copy, z: z++ }))); graph.edges.push(...copies.edges);
   return { nodeIds: Object.fromEntries(newIds), edgeIds: copies.edges.map(edge => edge.id) };
 } });
-define('connect_nodes', 'Connect a prompt or image into a prompt, a video into a Video prompt, or a model into a Retopology node, on the same page, so the target uses it when it generates. A prompt numbers its images 1, 2, 3… in the order they were connected, so its text can say “image 2”. Loops are refused.', { source: itemId, target: itemId, main: boolean('Ignored. Prompts no longer have a Main image port: GPT Image edits the masked image, or the one its text names first') }, ['source', 'target'], { run: ctx => {
+define('connect_nodes', 'Connect a prompt or image into a prompt, a video into a Video prompt or a Mocap node, or a model into a Retopology node, on the same page, so the target uses it when it generates. A prompt numbers its images 1, 2, 3… in the order they were connected, so its text can say “image 2”. Loops are refused.', { source: itemId, target: itemId, main: boolean('Ignored. Prompts no longer have a Main image port: GPT Image edits the masked image, or the one its text names first') }, ['source', 'target'], { run: ctx => {
   const { args, graph } = ctx, found = ensure(graph.nodes, [args.source, args.target], 'Node');
   targetPage(graph, undefined, [args.source, args.target]);
   const existing = graph.edges.find(edge => edge.source === args.source && edge.target === args.target);
   // Agents connected before Nov 27 2026 may still send `main` to pick a Main image; it changes nothing now.
   if (existing && args.main === undefined) fail('That connection already exists.');
   if (existing) return { edgeId: existing.id };
-  const problem = connectionProblem(found.get(args.source), found.get(args.target));
+  const inputs = graph.edges.filter(edge => edge.target === args.target).map(edge => graph.nodes.find(node => node.id === edge.source));
+  const problem = connectionProblem(found.get(args.source), found.get(args.target), inputs);
   if (problem) fail(problem);
   const edgeId = id();
   graph.edges.push({ id: edgeId, source: args.source, target: args.target });
@@ -729,7 +754,7 @@ define('clear_node_template', 'Turn a prompt made from a custom node back into a
   ctx.graph.nodes = ctx.graph.nodes.map(value => value.id === item.id ? switchNodeTemplate(value, null) : value);
   return { nodeId: item.id };
 } });
-define('start_run', 'Generate as the person’s Generate button would. Video nodes use fal.ai with separate Video access. 3D and Retopology nodes use fal.ai, the Tripo API or the Meshy API with shared per-person 3D access. Each video or model uses one daily image and counts toward the team budget. Nano Banana and GPT Image use the team’s API keys and the same daily and monthly limits. Codex runs through the person’s open board with their helper and Codex, or a teammate’s Codex they can use. Results appear beside the node. Poll get_run for status. To run a Preprocessor, choose Create maps on the board. Extract and ControlNet use the team’s fal.ai key. ControlNet can preprocess each input before generating up to four outputs from it. A Split grid node instead cuts its connected images at once, free, and returns the panels it placed (per image: its slideshow group and each panel’s node, file and size) with no runId.', { nodeId: itemId }, ['nodeId'], {
+define('start_run', 'Generate as the person’s Generate button would. Video nodes use fal.ai with separate Video access. 3D and Retopology nodes use fal.ai, the Tripo API or the Meshy API with shared per-person 3D access; Mocap nodes use the site’s AIMoCap key with that same 3D access and make one animated FBX model. Each video or model uses one daily image and counts toward the team budget. Nano Banana and GPT Image use the team’s API keys and the same daily and monthly limits. Codex runs through the person’s open board with their helper and Codex, or a teammate’s Codex they can use. Results appear beside the node. Poll get_run for status. To run a Preprocessor, choose Create maps on the board. Extract and ControlNet use the team’s fal.ai key. ControlNet can preprocess each input before generating up to four outputs from it. A Split grid node instead cuts its connected images at once, free, and returns the panels it placed (per image: its slideshow group and each panel’s node, file and size) with no runId.', { nodeId: itemId }, ['nodeId'], {
   // Only a split node has work here: its images are cut in the Worker before the room places them. Other nodes start a run.
   work: async (env, args, target, room) => {
     if (!isSplit(target)) return undefined;
