@@ -18,7 +18,7 @@ import { recordedKind, siteKind } from '../src/generation-analytics.mjs';
 import { accepts, inputLimits } from '../src/multi-connect.mjs';
 import { imageAssets } from '../src/image-edits.mjs';
 import { runPlaceholders } from '../src/run-placeholders.mjs';
-import { helperBone, mocapBones, mocapBounds, mocapClip, mocapMeshes, stickFigure, webglRenderer } from '../src/mocap-scene.mjs';
+import { frameLoop, helperBone, mocapBones, mocapBounds, mocapClip, mocapMeshes, stickFigure, webglRenderer } from '../src/mocap-scene.mjs';
 import { ViewerBoundary } from '../src/viewer-boundary.mjs';
 import { setLanguage, t } from '../src/i18n.mjs';
 
@@ -122,6 +122,20 @@ test('AIMoCap error codes become short messages in any body shape, and nothing f
   assert.equal(mocapEndpoint(undefined), 'https://aimocap.net');
   for (const value of ['https://evil.example', 'http://localhost.evil.example', 'file:///etc/passwd', 'http://user:pass@127.0.0.1:9']) assert.equal(mocapEndpoint(value), 'https://aimocap.net', value);
   assert.equal(mocapEndpoint('http://127.0.0.1:8850/x'), endpoint);
+});
+
+test('dragging the camera while a take plays keeps one render loop, however often the controls wake it', () => {
+  let queue = [], steps = 0, loop;
+  const request = callback => { queue.push(callback); return queue.length; };
+  // Like OrbitControls with damping during a drag: every update fires 'change', which wakes the loop from inside a frame.
+  loop = frameLoop(() => { steps++; loop.wake(); loop.wake(); return true; }, { request, cancel: () => {} });
+  loop.wake(); loop.wake();
+  for (let frame = 0; frame < 30; frame++) { const due = queue; queue = []; assert.equal(due.length, 1, `frame ${frame}`); due.forEach(callback => callback()); }
+  assert.equal(steps, 30);
+  // A still, paused view stops asking for frames, and a later wake starts exactly one loop again.
+  loop = frameLoop(() => { steps++; return false; }, { request, cancel: () => {} });
+  queue = []; loop.wake(); queue.splice(0).forEach(callback => callback()); assert.equal(queue.length, 0);
+  loop.wake(); loop.wake(); assert.equal(queue.length, 1);
 });
 
 test('a skeleton-only FBX becomes a moving stick figure over a floor, framed for the whole take', () => {

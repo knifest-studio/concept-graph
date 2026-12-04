@@ -87,6 +87,26 @@ export const mocapClip = animations => [...(animations || [])].filter(clip => cl
 
 // `new WebGLRenderer` throws when WebGL is disabled, the GPU is blocklisted or the browser is out of contexts. The card
 // asks for one through here and falls back to the preview video or its poster instead of throwing into React.
+// One render loop per view. A step can wake the loop from inside itself: OrbitControls fires 'change' during
+// controls.update(). That must not start a second loop, because each loop schedules its own next frame; while a take played
+// and the camera was dragged they doubled every frame until the card stalled (Dec 4 2026). `step` returns whether
+// another frame is needed.
+export function frameLoop(step, { request = callback => requestAnimationFrame(callback), cancel = id => cancelAnimationFrame(id) } = {}) {
+  let frame = 0, running = false;
+  const run = () => {
+    frame = 0; running = true;
+    let again = false;
+    try { again = step(); } finally { running = false; }
+    if (again && !frame) frame = request(run);
+  };
+  return {
+    // True when a frame was already coming or this call scheduled one.
+    wake() { if (!frame && !running) frame = request(run); return !!frame || running; },
+    stop() { if (frame) cancel(frame); frame = 0; },
+    get busy() { return !!frame || running; },
+  };
+}
+
 export function webglRenderer(make) {
   try { return { renderer: make() }; }
   catch (error) { return { error }; }
