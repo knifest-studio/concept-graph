@@ -86,11 +86,12 @@ export function mocapError(status, body) {
   if (status === 429) return new NanoError(...mocapErrors.api_concurrency_limit_exceeded);
   return new NanoError(status >= 400 && status < 500 ? 'bad_request' : 'upstream', status ? 'The mocap service refused the request. Try again.' : 'The mocap service sent an unreadable answer. Try again.');
 }
-// A job that ended without a result: its own code when it has a known one.
+// A job that ended without a result: its own code when it has a known one. AIMoCap gives such a job's v-credit back
+// (its API ledger showed job_consume -3 then job_refund +3 for an untrackable clip on 2026-12-04), so it costs nothing.
 function jobError(job, status) {
   const code = mocapErrorCode(job);
-  if (code) return new NanoError(...mocapErrors[code]);
-  return new NanoError('upstream', status === 'failed' ? 'Mocap couldn’t track this clip. Try a clip with one person fully in view.' : 'The mocap job was cancelled on the mocap service.');
+  const error = code ? new NanoError(...mocapErrors[code]) : new NanoError('upstream', status === 'failed' ? 'Mocap couldn’t track this clip. Try a clip with one person fully in view.' : 'The mocap job was cancelled on the mocap service.');
+  return Object.assign(error, { refunded: true });
 }
 
 function delay(ms, signal) {

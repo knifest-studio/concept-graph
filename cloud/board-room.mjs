@@ -1242,6 +1242,7 @@ export class BoardRoom extends YServer {
       if (this.placeOutput(job, 0, fbx.asset, undefined, { name: `${label} mocap`, animated: true, ...(preview || (source.poster ? { poster: source.poster } : {})), mocapSettings: mocapOutputSettings(resolved),
         source: { nodeId: source.nodeId, name: label }, bytes: fbx.bytes, usd })) placed = 1;
     } catch (cause) {
+      if (cause?.refunded) usd = 0; // AIMoCap gave the credit back (cloud/mocap.mjs jobError).
       outcome = { status: 'failed', error: job.timedOut ? `Mocap took longer than ${mocapTimeout / 60000} minutes. Try again.` : cause instanceof NanoError ? cause.message : cause?.name === 'TypeError' ? 'Could not reach the mocap service. Try again.' : 'Mocap failed. Try again.' };
       if (!(cause instanceof NanoError) && !signal.aborted) console.error('Mocap failed:', cause);
       this.pauseKeyAfter(job, [cause]);
