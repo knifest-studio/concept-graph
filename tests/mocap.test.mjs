@@ -328,6 +328,17 @@ runtimeTest('refusals at create or admission cost nothing; credit and key errors
     assert.deepEqual([runOf(app.room, started.run.id).status, runOf(app.room, started.run.id).error], ['failed', mocapKeyError]);
     assert.match((await app.start()).error, /key is not valid/);
   });
+  await t.test('a clip AIMoCap admits but cannot track is refunded there, so it costs nothing here', async t => {
+    const inner = fakeAimocapHandler({ delay: 0 });
+    const app = await setup(t, { handler: (request, response) => {
+      if (request.method === 'GET' && /\/jobs\/[\da-f-]+$/.test(request.url)) { response.writeHead(200, { 'Content-Type': 'application/json' }); return response.end(JSON.stringify({ data: { job: { id: 'x', status: 'failed' }, events: [], result: null } })); }
+      return inner(request, response);
+    } });
+    const started = await app.start(); await app.settle();
+    const run = runOf(app.room, started.run.id);
+    assert.deepEqual([run.status, run.count, run.usd], ['failed', 0, 0]); assert.match(run.error, /couldn’t track/);
+    assert.deepEqual(app.directory.nanoUsage(lead), { usedToday: 0, teamSpentUsd: 0 });
+  });
   await t.test('cancel after admission', async t => {
     let polled;
     const polling = new Promise(resolve => { polled = resolve; }), inner = fakeAimocapHandler({ delay: 60000 });
