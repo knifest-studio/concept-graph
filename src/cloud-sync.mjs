@@ -1,5 +1,5 @@
 import * as Y from 'yjs';
-import { isMocap, isRetopo, isSplit, isImageControl, validOrder } from '../graph.mjs';
+import { isMeshyTool, isMocap, isRetopo, isSplit, isImageControl, validOrder } from '../graph.mjs';
 import { isAnnotation, canAttachStamp, reconcileStampAttachments } from './annotations.mjs';
 import { boardPages, defaultPages, maxPages, pageResolver, validPageId } from './pages.mjs';
 import { validLayer } from './layers.mjs';
@@ -164,7 +164,7 @@ function acceptedEdges(entries, nodes, samePage) {
     const source = nodes.get(edge.source), target = nodes.get(edge.target);
     // Keep prompt inputs, generated outputs and derived images from a model, Split grid, Pose or ControlNet.
     return source && target && !isAnnotation(source) && !isAnnotation(target) && (target.type === 'text' || target.data.runId || ((source.type === 'model' || isSplit(source) || isImageControl(source)) && target.type === 'image'))
-      && (!isRetopo(target) || source.type === 'model') && (!isMocap(target) || source.type === 'video') && samePage(source, target);
+      && (!isRetopo(target) || source.type === 'model') && (!isMocap(target) || source.type === 'video') && (!isMeshyTool(target) || ['model', 'image'].includes(source.type)) && samePage(source, target);
   });
   // Without a cycle every candidate survives, which is what the edge-by-edge check below would decide.
   if (acyclic(candidates)) return candidates;
@@ -278,7 +278,7 @@ export class CloudGraphReader {
         }
         const value = nodeValue(id, node);
         if (!old) { added.add(id); this.structural = true; }
-        else if (old.type !== value.type || old.page !== value.page || old.data.runId !== value.data.runId || isRetopo(old) !== isRetopo(value) || isMocap(old) !== isMocap(value)) this.structural = true;
+        else if (old.type !== value.type || old.page !== value.page || old.data.runId !== value.data.runId || isRetopo(old) !== isRetopo(value) || isMocap(old) !== isMocap(value) || isMeshyTool(old) !== isMeshyTool(value)) this.structural = true;
         this.values.set(id, value); this.anchors.set(id, node.get('stampAttachment'));
         if (value.type === 'stamp') this.stamps.set(id, value); else this.stamps.delete(id);
       }

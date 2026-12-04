@@ -10,6 +10,11 @@ import { meshyCreditUsd } from '../src/model3d-generation.mjs';
 // Errors are { type, code, message } (https://docs.meshy.ai/en/api/v2/errors). Pro allows 20 requests a second and 10
 // tasks at once.
 const defaultEndpoint = 'https://api.meshy.ai/openapi/v2', defaultPollMs = 5000, maxAttempts = 5, maxWaitMs = 14 * 60 * 1000;
+// Create routes the site uses (https://docs.meshy.ai/api/v2/llms-full.txt, read 2026-12-04).
+const meshyRoutes = ['image-to-3d', 'multi-image-to-3d', 'text-to-3d', 'remesh', 'model-edit', 'retexture', 'rigging', 'rigging/check', 'animations', 'text-to-motion'];
+// The card keeps a finished task's ID, finish time and type, so a later tool can start from it.
+export const meshyTaskOf = (task, id) => ({ id: token(task.id) && /^[\w-]{1,64}$/.test(task.id) ? task.id : id, at: Number.isSafeInteger(task.finished_at) ? task.finished_at : Date.now(),
+  ...(typeof task.type === 'string' && /^[a-z0-9-]{1,40}$/.test(task.type) ? { kind: task.type } : {}) });
 const finished = ['SUCCEEDED', 'FAILED', 'CANCELED'];
 const token = value => typeof value === 'string' && value.trim();
 
@@ -63,6 +68,10 @@ export const meshyMessages = Object.freeze({
   cancelled: 'The Meshy task was cancelled.',
   down: 'Meshy is not answering right now. Try again in a few minutes.',
   unsafe: 'Meshy returned an unsafe or missing model or poster URL.',
+  watertight: 'Edit needs a closed (watertight) model without a texture.',
+  shape: 'Meshy found no change of shape to make. Describe a part to add, remove or reshape.',
+  uv: 'Meshy can’t keep this model’s UVs. Choose UVs: Auto or New.',
+  rigFaces: 'Rigging takes up to 380,000 triangles. Optimize or Remesh the model first.',
 });
 const detail = value => typeof value === 'string' ? value.trim().replace(/\s+/g, ' ').slice(0, 200) : '';
 const meshyError = (kind, message, code) => Object.assign(new NanoError(kind, message), code ? { code } : {});
@@ -78,7 +87,8 @@ export function meshyRequestError(status, body) {
   if (code === 'rate_limit_exceeded') return meshyError('busy', meshyMessages.rate, code);
   if (status === 429) return meshyError('busy', meshyMessages.busy, code);
   if (code === 'input_download_failed') return meshyError('bad_request', meshyMessages.download, code);
-  if (code === 'input_file_invalid') return meshyError('bad_request', meshyMessages.file, code);
+  if (code === 'input_file_invalid') return meshyError('bad_request', /watertight|texture/i.test(body?.message || '') ? meshyMessages.watertight : meshyMessages.file, code);
+  if (/380,?000|too many (faces|triangles)/i.test(body?.message || '')) return meshyError('bad_request', meshyMessages.rigFaces, code);
   if (code.startsWith('moderation_blocked')) return meshyError('bad_request', meshyMessages.moderation, code);
   if (code.startsWith('input_task_')) return meshyError('bad_request', meshyMessages.task, code);
   if (status >= 500) return meshyError('upstream', meshyMessages.down, code);
@@ -93,6 +103,8 @@ export function meshyTaskError(task) {
   if (code === 'image_too_complex') return meshyError('bad_request', meshyMessages.complex, code);
   if (type === 'timeout' || ['timeout', 'queue_timeout'].includes(code)) return meshyError('busy', meshyMessages.timeout, code);
   if (code === 'format_conversion_failed') return meshyError('upstream', meshyMessages.convert, code);
+  if (code === 'model_edit_no_shape_edit') return meshyError('bad_request', meshyMessages.shape, code);
+  if (['model_missing_uv', 'model_insufficient_uv'].includes(code)) return meshyError('bad_request', meshyMessages.uv, code);
   return other(type === 'invalid_input' ? 'bad_request' : 'upstream', message || 'The task failed. Try again.', code);
 }
 
@@ -132,17 +144,16 @@ export function meshyClient({ key, endpoint: override, signal = AbortSignal.time
   }
 
   return {
-    // `kind`: image-to-3d, multi-image-to-3d, text-to-3d (https://docs.meshy.ai/en/api/v2/text-to-3d) or remesh
-    // (https://docs.meshy.ai/en/api/v2/remesh).
+    // `kind`: the create route, such as image-to-3d, text-to-3d (https://docs.meshy.ai/en/api/v2/text-to-3d), remesh
+    // (https://docs.meshy.ai/en/api/v2/remesh) or a Meshy tool's (src/meshy-tools.mjs).
     async create(kind, input) {
-      if (!['image-to-3d', 'multi-image-to-3d', 'text-to-3d', 'remesh'].includes(kind)) throw new Error('Unknown Meshy task.');
+      if (!meshyRoutes.includes(kind)) throw new Error('Unknown Meshy task.');
       const { body } = await request('/' + kind, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
       if (!token(body?.id)) throw new NanoError('upstream', 'Meshy returned no task ID.');
       return body.id;
     },
-    // The finished task's model in `format` (a GLB stores quads as triangles, so quad runs keep the FBX), its poster, and
-    // the task itself for a later Remesh. `onCost` gets the charge in dollars.
-    async wait(id, onCost, { format = 'glb' } = {}) {
+    // The task once it has succeeded, with `onCost` given its charge in dollars; a task that ended otherwise throws.
+    async task(id, onCost) {
       let status;
       try {
         for (;;) {
@@ -153,9 +164,7 @@ export function meshyClient({ key, endpoint: override, signal = AbortSignal.time
             if (Number.isFinite(credits) && credits >= 0) onCost?.(Math.round(credits * meshyCreditUsd * 10000) / 10000);
             else if (status !== 'SUCCEEDED') onCost?.(0);
             if (status !== 'SUCCEEDED') throw meshyTaskError(task);
-            const urls = task.output?.model_urls || {}, url = urls[format] || urls.glb, thumbnail = task.output?.thumbnail_url ?? undefined;
-            if (!resultUrl(url, endpoint) || (thumbnail !== undefined && !resultUrl(thumbnail, endpoint))) throw new NanoError('upstream', meshyMessages.unsafe);
-            return { url, ...(thumbnail ? { thumbnail } : {}), meshyTask: { id: token(task.id) && /^[\w-]{1,64}$/.test(task.id) ? task.id : id, at: Number.isSafeInteger(task.finished_at) ? task.finished_at : Date.now() } };
+            return task;
           }
           await delay(afterMs(after, defaultPollMs), signal);
         }
@@ -164,6 +173,22 @@ export function meshyClient({ key, endpoint: override, signal = AbortSignal.time
         if (signal.aborted && status === 'PENDING' && await cancel(id)) onCost?.(0);
         throw cause;
       }
+    },
+    // The finished task's model in `format` (a GLB stores quads as triangles, so quad runs keep the FBX), its poster, and
+    // the task itself for a later tool.
+    async wait(id, onCost, { format = 'glb' } = {}) {
+      const task = await this.task(id, onCost), urls = task.output?.model_urls || {}, url = urls[format] || urls.glb, thumbnail = task.output?.thumbnail_url ?? undefined;
+      if (!resultUrl(url, endpoint) || (thumbnail !== undefined && !resultUrl(thumbnail, endpoint))) throw new NanoError('upstream', meshyMessages.unsafe);
+      return { url, ...(thumbnail ? { thumbnail } : {}), meshyTask: meshyTaskOf(task, id) };
+    },
+    // Whether a result link may be downloaded (see resultUrl).
+    safe: url => resultUrl(url, endpoint),
+    // Meshy's animation library, free (https://docs.meshy.ai/api/v2/animation#list-animations).
+    async library({ search } = {}) {
+      const query = typeof search === 'string' && search.trim() ? '?search=' + encodeURIComponent(search.trim().slice(0, 100)) : '';
+      const { body } = await request('/animations/library' + query);
+      if (!Array.isArray(body)) throw new NanoError('upstream', 'Meshy returned no animation library.');
+      return body;
     },
     // `tooLarge` stops a model over the board's limit with that message, before or while it downloads.
     async file(url, { tooLarge } = {}) {

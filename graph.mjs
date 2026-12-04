@@ -12,6 +12,8 @@ import { isRetopo, retopoTask, retopoNames, validateMeshyTask, validateRetopo, v
 export { isRetopo, retopoTask } from './src/retopo-generation.mjs';
 import { isMocap, mocapTask, mocapNames, validateMocap, validateMocapSettings } from './src/mocap-generation.mjs';
 export { isMocap, mocapTask } from './src/mocap-generation.mjs';
+import { isMeshyTool, meshyToolTask, meshyToolNames, validateMeshyTool, validateMeshyToolSettings } from './src/meshy-tools.mjs';
+export { isMeshyTool, meshyToolTask } from './src/meshy-tools.mjs';
 import { maxSplitSide, validSplit } from './src/storyboard-split.mjs';
 export { modelers, modelerOf, maxModel3dImages, model3dModels } from './src/model3d-generation.mjs';
 
@@ -86,6 +88,8 @@ export function connectionProblem(source, target, inputs) {
   if (!source || !target || source.id === target.id) return 'Choose two different nodes.';
   if (target.type !== 'text') return 'This node cannot take an input connection.';
   if (isRetopo(target)) return source.type === 'model' ? null : 'Retopology inputs must be 3D models.';
+  if (isMeshyTool(target)) return !['model', 'image'].includes(source.type) ? 'Meshy tools take a 3D model and images.'
+    : source.type === 'model' && inputs?.some(input => input?.type === 'model' && input.id !== source.id) ? 'A Meshy tools node takes one 3D model. Disconnect the other first.' : null;
   if (isMocap(target)) return source.type !== 'video' ? 'Mocap inputs must be videos.'
     : inputs?.some(input => input?.type === 'video' && input.id !== source.id) ? 'A Mocap node takes one video. Disconnect the other first.' : null;
   if (source.type === 'image') return null;
@@ -96,7 +100,7 @@ export function connectionProblem(source, target, inputs) {
   if (source.type !== 'text') return 'Connect a prompt or image into a prompt.';
   const providesReferences = !isVideo(target) && source.data?.template?.assets?.length;
   if (isDescribe(source)) return providesReferences ? null : 'Connect the text node created by Describe image.';
-  if ((isPose(source) || isUpscale(source) || isSplit(source) || isModel3d(source) || isRetopo(source) || isMocap(source))
+  if ((isPose(source) || isUpscale(source) || isSplit(source) || isModel3d(source) || isRetopo(source) || isMocap(source) || isMeshyTool(source))
     && !source.data.text?.trim() && !source.data.template?.instructions?.trim() && !providesReferences) return 'Connect the result created by this node.';
   return null;
 }
@@ -168,7 +172,7 @@ function validateSplit(data) {
 // The card's height for a server without the browser's measurement: 347px with one 5:3 sheet, each further one 205px
 // (measured on the board, Nov 27 2026; a sheet's preview is as tall as its shape makes it, at most 200px).
 export const splitCardHeight = (data, images = 1) => 142 + 205 * Math.max(1, images);
-export const isGptImage = node => node?.type === 'text' && node.data?.generator === generators.gptImage && !isDescribe(node) && !isUpscale(node) && !isModel3d(node) && !isRetopo(node) && !isMocap(node) && !isVideo(node) && !isSplit(node) && !isExtract(node) && !isImageControl(node);
+export const isGptImage = node => node?.type === 'text' && node.data?.generator === generators.gptImage && !isDescribe(node) && !isUpscale(node) && !isModel3d(node) && !isRetopo(node) && !isMocap(node) && !isMeshyTool(node) && !isVideo(node) && !isSplit(node) && !isExtract(node) && !isImageControl(node);
 export const upscalers = Object.freeze({ topaz: 'topaz', seedvr: 'seedvr', nanoBanana: 'nano-banana' });
 export const upscalerOf = node => Object.values(upscalers).includes(node?.data?.upscaler) ? node.data.upscaler : upscalers.topaz;
 export const upscaleScale = node => node?.data?.scale === 4 ? 4 : 2;
@@ -373,7 +377,7 @@ export const codexSettingLines = applied => [
 // Describe nodes without Codex use Gemini or GPT with image input on the respective site key.
 export const describeModel = 'gemini-3.5-flash-lite', gptDescribeModel = 'gpt-6.1-terra';
 export const topazModel = 'fal-ai/topaz/upscale/image', seedvrModel = 'fal-ai/seedvr/upscale/image';
-export const modelNames = Object.freeze({ ...Object.fromEntries(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => [`${model.path}/${mode}-to-video`, model.name]))), ['minimax/h3-max/reference-to-video']: 'MiniMax H3 Max', [nanoModel]: 'Nano Banana 2.1', [gptImageModel]: 'GPT Image', [describeModel]: 'Gemini 3.5 Flash-Lite', [gptDescribeModel]: 'GPT-6.1 Terra', [topazModel]: 'Topaz', [seedvrModel]: 'SeedVR2', [extractModel]: 'SAM 3', [poseModel]: 'DWPose', ['microsoft/moge-2']: 'MoGe-2', [controlPreprocessors.depth]: 'Depth Anything V2', [controlPreprocessors.canny]: 'Line Art', 'fal-preprocessor': 'fal Preprocessor', [controlnetModel]: 'FLUX.1 [dev] ControlNet Union', [controlModels['z-image'].endpoint]: controlModels['z-image'].name, ...model3dNames, ...retopoNames, ...mocapNames });
+export const modelNames = Object.freeze({ ...Object.fromEntries(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => [`${model.path}/${mode}-to-video`, model.name]))), ['minimax/h3-max/reference-to-video']: 'MiniMax H3 Max', [nanoModel]: 'Nano Banana 2.1', [gptImageModel]: 'GPT Image', [describeModel]: 'Gemini 3.5 Flash-Lite', [gptDescribeModel]: 'GPT-6.1 Terra', [topazModel]: 'Topaz', [seedvrModel]: 'SeedVR2', [extractModel]: 'SAM 3', [poseModel]: 'DWPose', ['microsoft/moge-2']: 'MoGe-2', [controlPreprocessors.depth]: 'Depth Anything V2', [controlPreprocessors.canny]: 'Line Art', 'fal-preprocessor': 'fal Preprocessor', [controlnetModel]: 'FLUX.1 [dev] ControlNet Union', [controlModels['z-image'].endpoint]: controlModels['z-image'].name, ...model3dNames, ...retopoNames, ...mocapNames, ...meshyToolNames });
 export const templatePalette = Object.freeze(['#7c3aed', '#2563eb', '#0f766e', '#b45309', '#be185d', '#b91c1c', '#4d7c0f', '#4338ca', '#0369a1', '#9a3412']);
 
 export function templateColor(template) {
@@ -436,8 +440,8 @@ export function validateGraph(value) {
     if (node.type === 'text' && node.data.labelOutputs !== undefined && typeof node.data.labelOutputs !== 'boolean') throw new Error('Invalid image caption setting.');
     if (node.type === 'text' && node.data.generator !== undefined && !isSiteGenerator(node.data.generator)) throw new Error('Invalid image generator.');
     if (node.type === 'text' && node.data.mainImage !== undefined && (typeof node.data.mainImage !== 'string' || node.data.mainImage.length > 120)) throw new Error('Invalid main image.');
-    if (node.type === 'text' && node.data.generator === generators.gptImage && [upscaleTask, model3dTask, retopoTask, mocapTask, videoTask, splitTask, extractTask, poseTask, controlnetTask].includes(node.data.task)) throw new Error('GPT Image only generates images.');
-    if (node.type === 'text' && node.data.task !== undefined && ![describeTask, upscaleTask, model3dTask, retopoTask, mocapTask, videoTask, splitTask, extractTask, poseTask, controlnetTask].includes(node.data.task)) throw new Error('Invalid node task.');
+    if (node.type === 'text' && node.data.generator === generators.gptImage && [upscaleTask, model3dTask, retopoTask, mocapTask, meshyToolTask, videoTask, splitTask, extractTask, poseTask, controlnetTask].includes(node.data.task)) throw new Error('GPT Image only generates images.');
+    if (node.type === 'text' && node.data.task !== undefined && ![describeTask, upscaleTask, model3dTask, retopoTask, mocapTask, meshyToolTask, videoTask, splitTask, extractTask, poseTask, controlnetTask].includes(node.data.task)) throw new Error('Invalid node task.');
     if (node.type === 'text' && node.data.extractMode !== undefined && (!isExtract(node) || node.data.extractMode !== 'box')) throw new Error('Invalid extract mode.');
     if (node.data.poseMap !== undefined) {
       const map = node.data.poseMap;
@@ -470,6 +474,7 @@ export function validateGraph(value) {
     if (isModel3d(node)) validateModel3d(node.data);
     if (isRetopo(node)) validateRetopo(node.data);
     if (isMocap(node)) validateMocap(node.data);
+    if (isMeshyTool(node)) validateMeshyTool(node.data);
     if (node.type === 'video') {
       if (!/^[\da-f-]{36}\.mp4$/.test(node.data.asset || '')) throw new Error('Invalid video asset.');
       if (node.data.poster !== undefined && !assetPattern.test(node.data.poster)) throw new Error('Invalid video poster.');
@@ -489,7 +494,11 @@ export function validateGraph(value) {
     if (node.type === 'model' && node.data.meshyTask !== undefined) validateMeshyTask(node.data.meshyTask);
     // An animated mocap result: its FBX plays on the card, and AIMoCap's preview MP4 sits beside it (src/mocap-generation.mjs).
     if (node.type === 'model' && node.data.mocapSettings !== undefined) validateMocapSettings(node.data.mocapSettings);
-    if (node.type === 'model' && node.data.animated !== undefined && (node.data.animated !== true || !/\.fbx$/.test(node.data.asset))) throw new Error('Invalid animated model.');
+    // Meshy's rigged clips play as animated GLBs; their FBX (with skin and animation, which the browser's FBX export lacks) is a second asset.
+    if (node.type === 'model' && node.data.animated !== undefined && (node.data.animated !== true || (!/\.fbx$/.test(node.data.asset) && (node.data.mocapSettings || node.data.preview)))) throw new Error('Invalid animated model.');
+    if (node.type === 'model' && node.data.fbx !== undefined && (!/^[\da-f-]{36}\.fbx$/.test(node.data.fbx) || !/\.glb$/.test(node.data.asset))) throw new Error('Invalid model FBX.');
+    if (node.type === 'model' && node.data.toolSettings !== undefined) validateMeshyToolSettings(node.data.toolSettings);
+    if (node.type === 'model' && node.data.meshyRig !== undefined) validateMeshyTask(node.data.meshyRig);
     if (node.type === 'model' && node.data.preview !== undefined && !/^[\da-f-]{36}\.mp4$/.test(node.data.preview)) throw new Error('Invalid model preview video.');
     if (node.type === 'model' && node.data.previewBytes !== undefined && (node.data.preview === undefined || !Number.isSafeInteger(node.data.previewBytes) || node.data.previewBytes < 12 || node.data.previewBytes > maxVideoBytes)) throw new Error('Invalid model preview size.');
     if (node.type === 'model' && node.data.poster !== undefined && !/^[\da-f-]{36}\.(png|jpg|webp|gif)$/.test(node.data.poster)) throw new Error('Invalid model poster.');
@@ -532,6 +541,7 @@ export function validateGraph(value) {
     if (isAnnotation(byId.get(edge.source)) || isAnnotation(byId.get(edge.target))) throw new Error('Annotations cannot have connections.');
     if (isRetopo(byId.get(edge.target)) && byId.get(edge.source).type !== 'model') throw new Error('Retopology inputs must be 3D models.');
     if (isMocap(byId.get(edge.target)) && byId.get(edge.source).type !== 'video') throw new Error('Mocap inputs must be videos.');
+    if (isMeshyTool(byId.get(edge.target)) && !['model', 'image'].includes(byId.get(edge.source).type)) throw new Error('Meshy tools take a 3D model and images.');
     if (page(byId.get(edge.source).page) !== page(byId.get(edge.target).page)) throw new Error('Connections cannot span pages.');
     edgeIds.add(edge.id);
   }
@@ -690,7 +700,9 @@ export const byConnection = (a, b) => { const x = connectionOrder(a), y = connec
 export const localEdges = edges => [...edges].sort(byConnection).map(({ order, ...edge }) => edge);
 export const connectedSources = (edges, nodeId) => [...new Set(edges.filter(edge => edge.target === nodeId).sort(byConnection).map(edge => edge.source))];
 export const modelSource = node => ({ nodeId: node.id, asset: node.data.asset, label: node.data.name, kind: 'model',
-  ...(node.data.bytes !== undefined ? { bytes: node.data.bytes } : {}), ...(node.data.poster ? { poster: node.data.poster } : {}), ...(node.data.meshyTask ? { meshyTask: node.data.meshyTask } : {}) });
+  ...(node.data.bytes !== undefined ? { bytes: node.data.bytes } : {}), ...(node.data.poster ? { poster: node.data.poster } : {}),
+  // What Meshy's tools need to know about a card: its tasks and how it was made.
+  ...Object.fromEntries(['meshyTask', 'meshyRig', 'meshSettings', 'retopoSettings', 'toolSettings'].filter(key => node.data[key] !== undefined).map(key => [key, node.data[key]])) });
 // Each connected image node's number, by node ID; `isImage` tells image nodes from prompts and custom nodes.
 export function imageNumbers(edges, nodeId, isImage) {
   const numbers = new Map();
@@ -717,10 +729,12 @@ export function runInputs(graph, nodeId) {
   const target = nodes.get(nodeId);
   if (isSplit(target)) throw new Error('Press Split on the node to cut its images.');
   if (isExtract(target) && !target.data.text.trim()) throw new Error('Write what to extract, such as “characters”.');
-  if ((isControlNet(target) && !target.data.text.trim()) || target?.type !== 'text' || (!isDescribe(target) && !isUpscale(target) && !isModel3d(target) && !isRetopo(target) && !isMocap(target) && !isPose(target) && !target.data.text.trim() && !target.data.template?.instructions.trim())) throw new Error('Write an image prompt first.');
+  if ((isControlNet(target) && !target.data.text.trim()) || target?.type !== 'text' || (!isDescribe(target) && !isUpscale(target) && !isModel3d(target) && !isRetopo(target) && !isMocap(target) && !isMeshyTool(target) && !isPose(target) && !target.data.text.trim() && !target.data.template?.instructions.trim())) throw new Error('Write an image prompt first.');
   const ordered = connectedSources(graph.edges, nodeId).map(id => nodes.get(id)).concat(target);
   if (isRetopo(target)) return { target, ordered, images: [], models: ordered.filter(node => node.type === 'model').map(modelSource), context: [] };
   if (isMocap(target)) return { target, ordered, images: [], videos: ordered.filter(node => node.type === 'video').map(videoSource), context: [] };
+  if (isMeshyTool(target)) return { target, ordered, images: ordered.filter(node => node.type === 'image').map(node => { const { mask, ...image } = imageReference(node); return image; }),
+    models: ordered.filter(node => node.type === 'model').map(modelSource), context: [] };
   if (takesOnlyImages(target)) {
     const model3d = isModel3d(target), extract = isExtract(target), pose = isPose(target), controlnet = isControlNet(target);
     const limit = model3d ? maxModel3dImages : extract || pose || controlnet ? maxExtractImages : maxUpscaleImages;
@@ -777,7 +791,7 @@ const validRunInput = input => !!input && typeof input === 'object' && !Array.is
 export function runInputRecord(graph, nodeId) {
   if (isVideo(graph.nodes.find(node => node.id === nodeId))) return runInputs(graph, nodeId).images.map(input => Object.fromEntries(['nodeId', 'asset', 'label', 'number', 'role', 'kind', 'duration'].filter(key => input[key] !== undefined).map(key => [key, input[key]]))).slice(0, maxRunInputs);
   const { target, ordered, mainImage, models, videos } = runInputs(graph, nodeId), picturesOnly = isUpscale(target) || isModel3d(target) || isExtract(target) || isImageControl(target), masks = !picturesOnly && !isDescribe(target) && !isVideo(target);
-  if (models) return models.map(({ nodeId, asset, label, kind }) => ({ nodeId, asset, label, kind })).slice(0, maxRunInputs);
+  if (models) return [...models.map(({ nodeId, asset, label, kind }) => ({ nodeId, asset, label, kind })), ...isMeshyTool(target) ? runInputs(graph, nodeId).images.map(({ nodeId, asset, label }) => ({ nodeId, asset, label: label.slice(0, 120) })) : []].slice(0, maxRunInputs);
   if (videos) return videos.map(input => Object.fromEntries(['nodeId', 'asset', 'label', 'kind', 'duration'].filter(key => input[key] !== undefined).map(key => [key, input[key]]))).slice(0, maxRunInputs);
   // Mirrors runInputs: connected image nodes, with the numbers the prompt used, and, except for an upscale or 3D model,
   // the references of custom nodes.
@@ -801,6 +815,7 @@ export const promptText = node => [node.data.template?.instructions.trim() ? `Cu
 export function collectInputs(graph, nodeId, { maskInput = false } = {}) {
   const { target, ordered, images, context } = runInputs(graph, nodeId);
   if (isRetopo(target)) return { prompt: '', images: [], snapshot: structuredClone(ordered), target: structuredClone(target), task: retopoTask };
+  if (isMeshyTool(target)) return { prompt: '', images: [], snapshot: structuredClone(ordered), target: structuredClone(target), task: meshyToolTask };
   if (isMocap(target)) return { prompt: '', images: [], snapshot: structuredClone(ordered), target: structuredClone(target), task: mocapTask };
   // An upscale has no prompt; this shape only lets the editor notice changed inputs. Codex never runs it.
   if (isUpscale(target) || isModel3d(target) || isVideo(target) || isExtract(target) || isImageControl(target)) return { prompt: isControlNet(target) ? target.data.text.trim() : '', images: images.map(image => image.asset), snapshot: structuredClone(ordered), target: structuredClone(target), task: target.data.task };
@@ -942,6 +957,7 @@ export function textNodeSize(node, inputs = false) {
   if (isModel3d(node)) return { width: 310, height: model3dCardHeight(node.data) };
   if (isRetopo(node)) return { width: 310, height: node.data.settingsHidden ? 86 : 290 };
   if (isMocap(node)) return { width: 310, height: 200 };
+  if (isMeshyTool(node)) return { width: 310, height: node.data.settingsHidden ? 86 : 330 };
   if (node.data?.height) return { width: 310, height: node.data.height };
   const lines = String(node.data?.text || '').split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 44)), 0);
   return { width: 310, height: Math.min(310, Math.round(58 + 22.1 * Math.min(lines, 400) + promptRowHeight({ type: 'text', ...node }) + (inputs ? 21.4 : 0))) };

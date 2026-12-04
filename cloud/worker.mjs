@@ -6,9 +6,10 @@ import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
 import { devLoginEnabled, googleCallback, googleSignIn, recordLogin, sessionCookie, sessionIdentity, sessionUser, signSession, validateName } from './auth.mjs';
 import { assetPattern, imageFormat, imageTypes, assetTypes, readBody, MAX_IMAGE_BYTES } from './assets.mjs';
 import { privacyHtml } from './privacy.mjs';
-import { nanoSettings, nanoStatus, personalStatus } from './nano-banana.mjs';
+import { NanoError, nanoSettings, nanoStatus, personalStatus } from './nano-banana.mjs';
 import { gptImageStatus } from './gpt-image.mjs';
 import { model3dStatus, storeModelGlb } from './model3d.mjs';
+import { meshyAnimations } from './meshy-tools.mjs';
 import { mocapStatus } from './mocap.mjs';
 import { upscaleSettings } from './upscale.mjs';
 import { canEdit } from './access.mjs';
@@ -301,6 +302,16 @@ async function route(request, env) {
     if (((status.configured || fal) && !status.allowed) || (status.model3d.configured && !status.model3d.allowed) || (status.video.configured && !status.video.allowed) || (status.mocap.configured && !status.mocap.allowed)) Object.assign(status, await store.accessHelp(user.email));
     await here;
     return json(status);
+  }
+  // The Meshy tools card's move picker: Meshy's free animation library, for people with 3D access (cloud/meshy-tools.mjs).
+  if (path === '/api/meshy/animations') {
+    if (method !== 'GET') return error('Method not allowed.', 405);
+    if (!env.MESHY_API_KEY) return error('Meshy tools run on Meshy’s own API, and this site has no Meshy API key yet.', 503);
+    if (!await directory(env).model3dAllowed(user.email)) return error('3D generation isn’t available for your account. Ask a site admin for access.', 403);
+    try {
+      const rig = url.searchParams.get('rig'), found = await meshyAnimations(env, { search: url.searchParams.get('search') || '', rig: ['biped', 'quadruped'].includes(rig) ? rig : undefined });
+      return json({ count: found.length, animations: found.slice(0, 200) });
+    } catch (cause) { return error(cause instanceof NanoError ? cause.message : 'Could not load Meshy’s animation library. Try again.', 502); }
   }
   if (path === '/api/nano/request') {
     if (method !== 'POST') return error('Method not allowed.', 405);

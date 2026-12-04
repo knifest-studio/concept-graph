@@ -49,9 +49,12 @@ export function validateRetopo(data) {
 // What a Meshy-made model card keeps (cloud/meshy.mjs): its Meshy task, so Remesh can start from it while Meshy still has
 // its files (3 days from `at`, the task's finish time in ms). An hour's margin covers a run that waits in the queue.
 const meshyTaskDays = 3;
+// `kind` is the task's Meshy type (image-to-3d, rig, animate…; https://docs.meshy.ai/api/v2/tasks#task-types), which says
+// what a later tool may do with it; cards from before it was stored have none.
 export function validateMeshyTask(task) {
-  if (!task || typeof task !== 'object' || Array.isArray(task) || Object.keys(task).some(key => !['id', 'at'].includes(key))
-    || typeof task.id !== 'string' || !/^[\w-]{1,64}$/.test(task.id) || !Number.isSafeInteger(task.at) || task.at < 0) throw new Error('Invalid Meshy task.');
+  if (!task || typeof task !== 'object' || Array.isArray(task) || Object.keys(task).some(key => !['id', 'at', 'kind'].includes(key))
+    || typeof task.id !== 'string' || !/^[\w-]{1,64}$/.test(task.id) || !Number.isSafeInteger(task.at) || task.at < 0
+    || (task.kind !== undefined && (typeof task.kind !== 'string' || !/^[a-z0-9-]{1,40}$/.test(task.kind)))) throw new Error('Invalid Meshy task.');
 }
 export const meshyTaskUsable = (task, now = Date.now()) => !!task && Number.isSafeInteger(task.at) && now - task.at < meshyTaskDays * 86400000 - 3600000;
 

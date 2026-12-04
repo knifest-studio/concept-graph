@@ -6,6 +6,7 @@ import { mcpFileAge, mcpUploadAge, sessionIdentity, signMcpFile, signMcpUpload, 
 import { assetTypes, fbxExportMaxMiB, imageFormat, imageTypes, readBody } from './assets.mjs';
 import { base64, nanoStatus, personalStatus } from './nano-banana.mjs';
 import { model3dStatus, storeModelGlb } from './model3d.mjs';
+import { meshyAnimations } from './meshy-tools.mjs';
 import { mocapStatus } from './mocap.mjs';
 import { gptImageStatus } from './gpt-image.mjs';
 import { canEdit } from './access.mjs';
@@ -91,6 +92,12 @@ const account = {
     return { user: { name: user.name, email: user.email }, nanoBanana: own(await nanoStatus(user, env, store)), gptImage: own(await gptImageStatus(user, env, store)), model3d: own(await model3dStatus(user, env, store)), video: own(await videoStatus(user, env, store)), mocap: own(await mocapStatus(user, env, store)) };
   },
   list_boards: async (env, user) => ({ boards: (await directory(env).boardsFor(user.email)).map(brief) }),
+  list_meshy_animations: async (env, user, args) => {
+    if (!env.MESHY_API_KEY) fail('Meshy tools run on Meshy’s own API, and this site has no Meshy API key yet.');
+    if (!await directory(env).model3dAllowed(user.email)) fail('3D generation isn’t available for your account. Ask a site admin for access.');
+    const found = await meshyAnimations(env, { search: args.search, rig: args.rig });
+    return { count: found.length, animations: found.slice(0, 100) };
+  },
   create_board: async (env, user, args) => {
     const store = directory(env), board = await store.createBoard(boardName(args.name), user);
     return { board: brief(await store.boardFor(board.id, user.email)) };

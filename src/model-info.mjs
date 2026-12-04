@@ -2,6 +2,7 @@ import { LineBasicMaterial, LineSegments, WireframeGeometry } from 'three';
 import { imageName, modelNames } from '../graph.mjs';
 import { meshyApiEndpoint, model3dModels, model3dVersionSpecs } from './model3d-generation.mjs';
 import { retopoEndpoints } from './retopo-generation.mjs';
+import { meshyToolEndpoints } from './meshy-tools.mjs';
 import { mocapModel } from './mocap-generation.mjs';
 import { boardAuthor } from './annotations.mjs';
 import { formatDuration } from './image-info.mjs';
@@ -49,12 +50,31 @@ const retopoRows = settings => [
   settings.preset && { key: 'preset', label: t('Detail'), value: t(presetNames[settings.preset] || settings.preset) },
 ].filter(Boolean);
 
+const toolNames = { edit: 'Edit', retexture: 'Retexture', rig: 'Rig', animate: 'Animate' };
+const textureModels = { 'meshy-7': 'Meshy 7', 'meshy-6-lite': 'Meshy 6 Lite', 'meshy-n1': 'Meshy N1' };
+const uvNames = { auto: 'Auto', preserve: 'Keep', regenerate: 'New' };
+const toolRows = tool => [
+  { key: 'operation', label: t('Operation'), value: t(toolNames[tool.op] || tool.op) },
+  tool.prompt && { key: 'prompt', label: t('Prompt'), value: tool.prompt },
+  tool.textureModel && { key: 'textureModel', label: t('Texture model'), value: textureModels[tool.textureModel] || tool.textureModel },
+  tool.textureResolution && { key: 'textureResolution', label: t('Texture resolution'), value: tool.textureResolution.toUpperCase() },
+  typeof tool.pbr === 'boolean' && { key: 'pbr', label: t('PBR materials'), value: tool.pbr ? t('On') : t('Off') },
+  tool.uv && { key: 'uv', label: t('UVs'), value: t(uvNames[tool.uv]) },
+  tool.body && { key: 'body', label: t('Body'), value: tool.body === 'quadruped' ? t('Quadruped') : t('Biped') },
+  tool.skeleton && { key: 'skeleton', label: t('Skeleton'), value: tool.skeleton },
+  tool.height !== undefined && { key: 'height', label: t('Height, m'), value: String(tool.height) },
+  typeof tool.fingers === 'boolean' && { key: 'fingers', label: t('Fingers'), value: tool.fingers ? t('On') : t('Off') },
+  tool.actions && { key: 'actions', label: t('Moves'), value: formatCount(tool.actions.length) },
+  tool.duration !== undefined && { key: 'duration', label: t('Seconds'), value: String(tool.duration) },
+  tool.fps !== undefined && { key: 'fps', label: t('Frame rate'), value: String(tool.fps) },
+].filter(Boolean);
+
 export function modelInfo(node, run, { stats, formatDate = value => new Date(value).toLocaleString(language()) } = {}) {
   const data = node.data, mesh = data.meshSettings || {}, retopo = data.retopoSettings, modelId = value => Object.hasOwn(model3dModels, value) ? model3dModels[value] : undefined;
   const version = Object.hasOwn(model3dVersionSpecs, mesh.version) ? model3dVersionSpecs[mesh.version] : undefined;
   // A model from Meshy's own API keeps its task (cloud/meshy.mjs); the same Meshy model on fal has none.
   const model = data.meshyTask && version?.meshyModel ? meshyApiEndpoint(mesh.version, !!mesh.views, !!mesh.prompt) : version?.endpoint ? (mesh.views && version.viewsEndpoint) || version.endpoint : version ? mesh.views && version.tripoModel ? `tripo/${version.tripoModel}/multiview-to-model` : `${version.path}/${mesh.views ? 'multiview' : 'image'}-to-3d`
-    : (retopo && retopoEndpoints[retopo.retopo]) || modelId(data.modeler) || run?.model || modelId(run?.modeler);
+    : (retopo && retopoEndpoints[retopo.retopo]) || (data.toolSettings && meshyToolEndpoints[data.toolSettings.op]) || modelId(data.modeler) || run?.model || modelId(run?.modeler);
   const created = data.createdAt || run?.finishedAt || run?.startedAt, author = boardAuthor(data.author) || boardAuthor(run?.by);
   const duration = run?.startedAt && run?.finishedAt ? formatDuration(Date.parse(run.finishedAt) - Date.parse(run.startedAt)) : undefined;
   const oldSource = run?.snapshot?.filter(item => item.type === 'image')[run?.outputIds?.indexOf(node.id)];
@@ -83,8 +103,8 @@ export function modelInfo(node, run, { stats, formatDate = value => new Date(val
     { key: 'author', label: t('By'), value: author?.name || '—' },
     ...(!data.uploaded ? [{ key: 'duration', label: t('Generation time'), value: duration || '—', note: duration && run?.outputIds?.length > 1 ? t('Whole run') : undefined },
     { key: 'cost', label: t('Cost'), value: Number.isFinite(usd) && usd >= 0 ? `$${usd.toFixed(3).replace(/(\.\d\d)0$/, '$1')}` : '—' },
-    { key: 'source', label: retopo ? t('Source') : t('Source image'), value: source?.name || '—', nodeId: source?.nodeId }, ...(retopo ? retopoRows(retopo) : meshRows(mesh))] : []),
-    { key: 'file', label: t('File'), value: `${data.asset?.endsWith('.fbx') ? 'FBX' : 'GLB'} · ${formatBytes(data.bytes)}` },
+    { key: 'source', label: retopo || data.toolSettings ? t('Source') : t('Source image'), value: source?.name || '—', nodeId: source?.nodeId }, ...(retopo ? retopoRows(retopo) : data.toolSettings ? toolRows(data.toolSettings) : meshRows(mesh))] : []),
+    { key: 'file', label: t('File'), value: `${data.asset?.endsWith('.fbx') ? 'FBX' : 'GLB'} · ${formatBytes(data.bytes)}${data.fbx ? ` + FBX` : ''}${data.animated ? ` · ${t('Animated')}` : ''}` },
     { key: 'triangles', label: t('Triangles'), value: formatCount(stats?.triangles) },
     { key: 'vertices', label: t('Vertices'), value: formatCount(stats?.vertices) },
     { key: 'meshes', label: t('Meshes'), value: formatCount(stats?.meshes) },

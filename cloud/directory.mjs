@@ -15,7 +15,7 @@ const shown = ({ owner, invited, covers, requestCount, ...board }, role) => ({ .
 const email = value => { try { return normalizeEmail(value); } catch { return null; } };
 const callSource = value => ['agent', 'browser'].includes(value) ? value : null;
 // What a paid call made, as the Spending window groups it; anything else is stored as unknown.
-export const spendKinds = ['nano', 'gpt', 'describe', 'upscale', 'model3d', 'video', 'extract', 'pose', 'controlnet', 'mocap'];
+export const spendKinds = ['nano', 'gpt', 'describe', 'upscale', 'model3d', 'video', 'extract', 'pose', 'controlnet', 'mocap', 'edit3d', 'retexture', 'rig', 'animate'];
 const spendKind = kind => spendKinds.includes(kind) ? kind : null;
 // Whose key a paid call ran on, for the Spending chart's split by bill; rows from before Nov 23 2026 have none.
 export const spendProviders = ['google', 'openai', 'fal', 'tripo', 'meshy', 'aimocap'];
