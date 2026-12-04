@@ -252,9 +252,9 @@ runtimeTest('board links serve the app, and Google sign-in returns to the board 
   assert.equal((await request(`/api/auth/google/callback?state=wrong&code=test`, { cookie })).headers.get('Location'), '/?auth_error=failed');
 });
 
-runtimeTest('Google sign-in keeps node links through success, cancellation and failed token exchange', async t => {
+for (const kind of ['node', 'page']) runtimeTest(`Google sign-in keeps ${kind} links through success, cancellation and failed token exchange`, async t => {
   const { request, env } = setup(t, { GOOGLE_CLIENT_ID: 'client.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: 'secret' });
-  const path = '/b/0f8fad5b-d9cb-469f-a165-70867728950e', hash = '#node=%D0%BD%D0%BE%D0%B4%D0%B0%26%23';
+  const path = '/b/0f8fad5b-d9cb-469f-a165-70867728950e', hash = `#${kind}=%D0%BD%D0%BE%D0%B4%D0%B0%26%23`;
   const begin = async next => {
     const response = await request(`/api/auth/google?next=${encodeURIComponent(next)}`), cookie = response.headers.get('Set-Cookie').split(';')[0];
     const state = JSON.parse(Buffer.from(cookie.slice('cg_google='.length).split('.')[0], 'base64url').toString());

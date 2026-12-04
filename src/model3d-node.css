@@ -47,6 +47,7 @@
 .mesh-check{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text);white-space:nowrap}
 .mesh-check input{accent-color:var(--upscale);margin:0}
 .mesh-pbr{height:26px}
+.mesh-delight{grid-column:1/-1;white-space:normal}
 .mesh-faces-head{display:flex;align-items:center;justify-content:space-between}
 .mesh-faces-head>span{font-size:10px;font-weight:600;color:var(--muted)}
 .mesh-faces-row{display:grid;grid-template-columns:minmax(0,1fr) 84px;align-items:end;gap:10px}

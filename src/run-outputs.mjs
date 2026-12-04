@@ -7,7 +7,7 @@ import { boardPages, nodePage, pageField, samePage } from './pages.mjs';
 export const terminalRun = status => ['completed', 'failed', 'cancelled'].includes(status);
 export const runOutputId = (runId, index) => `${runId}-output-${index}`;
 // What history shows for a run of this prompt: its page, a short label and the custom node it used.
-export const runSummary = (graph, target) => ({ ...pageField(nodePage(target, boardPages(graph))), label: (target.data.text.trim() || target.data.template?.name || (isDescribe(target) ? 'Describe image' : isUpscale(target) ? 'Upscale image' : isExtract(target) ? 'Extract' : isPose(target) ? 'Pose' : isControlNet(target) ? 'ControlNet' : isVideo(target) ? 'Video' : isModel3d(target) ? '3D model' : isRetopo(target) ? 'Retopology' : 'Generation')).slice(0, 120), ...(target.data.template?.name ? { template: target.data.template.name } : {}) });
+export const runSummary = (graph, target) => ({ ...pageField(nodePage(target, boardPages(graph))), label: (target.data.text.trim() || target.data.template?.name || (isDescribe(target) ? 'Describe image' : isUpscale(target) ? 'Upscale image' : isExtract(target) ? 'Extract' : isPose(target) ? 'Preprocessor' : isControlNet(target) ? 'ControlNet' : isVideo(target) ? 'Video' : isModel3d(target) ? '3D model' : isRetopo(target) ? 'Retopology' : 'Generation')).slice(0, 120), ...(target.data.template?.name ? { template: target.data.template.name } : {}) });
 
 /**
  * One generated image joins a board the same way for every generator: a node beside its prompt (or below the run's
@@ -26,6 +26,8 @@ export function placeRunOutput(before, { runId, nodeId, run: current, author, fi
   let node = graph.nodes.find(node => node.id === id);
   if (!node) {
     node = imageNode({ id: runId, target, by: run.by }, asset, output.index, dimensions);
+    if (output.poseMap) node.data.poseMap = output.poseMap;
+    else if (output.mapKind) node.data.mapKind = output.mapKind;
     if (model) { node.type = 'model'; node.data = { ...model, asset, name: uniqueModelName(graph.nodes, model.name), runId, createdAt: node.data.createdAt, ...(run.by ? { author: run.by } : {}) }; }
     if (video) { node.type = 'video'; node.data = { ...video, asset, runId, createdAt: node.data.createdAt, ...(run.by ? { author: run.by } : {}) }; }
     node.id = id;

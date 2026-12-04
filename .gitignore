@@ -24,3 +24,9 @@ deliverables/
 # Hosted waiting clips: uploaded with scripts/upload-waiting-clips.mjs, never committed or packaged
 clips/
 .claude/launch.json
+
+# Pose, hand, face and depth models bundled into the cloud build (175 MB, third-party weights): kept out of the public
+# repository, they live only in the deploying checkout. See THIRD_PARTY_NOTICES.md.
+src/dwpose-model/
+src/depth-model/
+src/pose-models/

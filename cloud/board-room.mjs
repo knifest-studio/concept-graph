@@ -14,7 +14,7 @@ import { assetPattern, imageFormat, imageTypes } from './assets.mjs';
 import { base64, stopsKey, describeCost, describeEstimate, describeModel, describeResult, NanoError, nanoCost, nanoEstimate, nanoModel, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, readImageResponse, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from './nano-banana.mjs';
 import { gptDescribeCost, gptDescribeEstimate, gptDescribeModel, gptDescribeRequest, gptDescribeResult } from './gpt-describe.mjs';
 import { forbiddenRetryDelays, gptImageCost, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, providerFailure, retriesForbidden, serverPlace } from './gpt-image.mjs';
-import { extractModel, extractUsd, foldRunGroup, generators, hasModelGeneration, imageSize, isDescribe, isExtract, isImageControl, isPose, poseTask, controlnetTask, isSiteGenerator, isSplit, isUpscale, isModel3d, promptVariants, resolveGeneration, runInputRecord, runSettings, upscalerOf, upscalers, withGenerator } from '../graph.mjs';
+import { extractModel, extractUsd, browserPreprocessorMessage, foldRunGroup, generators, hasModelGeneration, imageSize, isDescribe, isExtract, isImageControl, isPose, poseTask, controlnetTask, isSiteGenerator, isSplit, isUpscale, isModel3d, promptVariants, resolveGeneration, runInputRecord, runSettings, upscalerOf, upscalers, withGenerator } from '../graph.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
 import { boardAuthor } from '../src/annotations.mjs';
 import { placeRunOutput, placeRunText, runSummary, terminalRun } from '../src/run-outputs.mjs';
@@ -419,9 +419,10 @@ export class BoardRoom extends YServer {
     if (generator !== undefined && !isSiteGenerator(generator)) return { error: 'Choose a site generator.', status: 400 };
     if (!await this.caughtUp(client, clock)) return { error: 'Your latest edits have not reached the board yet. Try again in a moment.', status: 409 };
     const saved = readCloudGraph(this.document), target = saved.nodes.find(item => item.id === nodeId);
+    if (isPose(target)) return { error: browserPreprocessorMessage, status: 400 };
     const retopo = isRetopo(target), model3d = isModel3d(target) || retopo, video = isVideo(target), extract = isExtract(target), control = isImageControl(target), special = isUpscale(target) || model3d || video || extract || control;
     const graph = generator === undefined || special ? saved : withGenerator(saved, nodeId, generator), node = graph.nodes.find(item => item.id === nodeId);
-    const gpt = !special && node?.data.generator === generators.gptImage, name = video ? 'Video generation' : model3d ? '3D generation' : extract ? 'Extract' : control ? isPose(node) ? 'Pose' : 'ControlNet' : gpt ? isDescribe(node) ? 'GPT' : 'GPT Image' : isDescribe(node) ? 'Gemini' : 'Nano Banana';
+    const gpt = !special && node?.data.generator === generators.gptImage, name = video ? 'Video generation' : model3d ? '3D generation' : extract ? 'Extract' : control ? 'ControlNet' : gpt ? isDescribe(node) ? 'GPT' : 'GPT Image' : isDescribe(node) ? 'Gemini' : 'Nano Banana';
     const settings = gpt ? gptImageSettings(this.env) : nanoSettings(this.env);
     // Older pages omit the provider; new clicks carry it independently of subsequent changes to the default.
     const fal = video || extract || control || (isUpscale(node) && upscalerOf(node) !== upscalers.nanoBanana);
@@ -464,7 +465,7 @@ export class BoardRoom extends YServer {
       }
       if (video) request.generation = resolveVideo(request.target, request.images);
       const sources = request.upscale ? await this.imageSizes(request.images) : [];
-      const resolved = request.resolved, calls = model3d ? resolved.calls.length : request.upscale || request.extract || control ? request.images.length : describe || video ? 1 : promptVariants(request.target);
+      const resolved = request.resolved, calls = model3d ? resolved.calls.length : control ? request.groups.length : request.upscale || request.extract ? request.images.length : describe || video ? 1 : promptVariants(request.target);
       const estimates = Array.from({ length: calls }, (_, index) => video ? request.generation.usd : model3d ? resolved.callUsd : request.extract ? extractUsd : control ? imageControlEstimate(request, index) : request.upscale ? upscaleEstimate(request.upscaler, request.scale, sources[index]) : describe ? (gpt ? gptDescribeEstimate : describeEstimate)(measure) : gpt ? gptImageEstimate(measure) : nanoEstimate(measure));
       // What the calls make, for the owner's Spending window.
       const kind = video ? 'video' : model3d ? 'model3d' : request.upscale ? 'upscale' : request.extract ? 'extract' : control ? node.data.task : describe ? 'describe' : gpt ? 'gpt' : 'nano';
@@ -491,7 +492,7 @@ export class BoardRoom extends YServer {
       const task = video ? { task: 'video', videoModel: request.generation.model, settings: { requested: request.generation.requested, applied: request.generation.applied, unsupported: request.generation.unsupported }, usd: request.generation.usd }
         : model3d ? { ...(retopo ? { task: retopoTask, retopoProvider: resolved.provider } : { task: 'model3d', modeler: resolved.modeler }), outputCount: calls, settings: { requested: resolved.requested, applied: resolved.applied, unsupported: resolved.unsupported } }
         : describe ? { task: 'describe' } : request.upscale ? { task: 'upscale', scale: request.scale } : request.extract ? { task: 'extract', ...(request.mode === 'box' ? { extractMode: 'box' } : {}) }
-        : control ? { task: node.data.task, outputCount: calls * request.count, ...(request.pose ? { poseHands: !!node.data.poseHands } : { controlMode: request.mode, controlMap: request.map, controlStrength: request.strength, controlCount: request.count }) } : {};
+        : control ? { task: node.data.task, outputCount: calls * request.count, controlMode: request.mode, controlMap: request.map, controlStrength: request.strength, controlCount: request.count, ...(node.data.controlSeed !== undefined ? {controlSeed:node.data.controlSeed} : {}), ...(node.data.controlRoles ? { controlRoles:node.data.controlRoles } : {}), ...(request.combined ? {controlCombine:true} : {}), ...(request.combined || request.sources.some(source => source.mode === 'reference') ? { controlWeights:Object.fromEntries(request.images.map((image, i) => [image.nodeId,request.sources[i].strength])) } : {}) } : {};
       const run = { id: crypto.randomUUID(), nodeId, ...runSummary(graph, request.target), inputs, provider: gpt ? generators.gptImage : generators.nanoBanana, model: video ? request.generation.endpoint : model3d ? resolved.endpoint : request.extract ? extractModel : control ? request.model : request.upscale ? upscaleModels[request.upscaler] : describe ? gpt ? gptDescribeModel : describeModel : gpt ? gptImageModel : nanoModel, ...(startView(view) ? { view: startView(view) } : {}), status: 'queued', by: boardAuthor(requester) || { name: 'Teammate' }, startedAt: timestamp(), ...(calls > 1 && variants ? { variants: calls } : {}), variantsStarted: 0,
         ...runSettings(generation), ...task };
       run.createdAt = run.startedAt;
@@ -750,7 +751,7 @@ export class BoardRoom extends YServer {
     try { request.inspected = await this.inspectReferences(images); }
     catch (cause) { console.error('Could not read reference images before a run:', cause); return null; }
     const infos = request.inspected, options = { binding: !!this.env.IMAGES, name, upscale: purpose === 'upscale', model3d: purpose === 'model3d' };
-    if (request.imageControl && !request.pose) {
+    if (request.imageControl) {
       // Older images can lack stored pixels, and their dimensions may be beyond the initial range read.
       for (const [index, info] of infos.entries()) {
         if (request.sources[index].pixels || !info || info.size || info.bytes <= headerBytes || info.bytes > limits.totalBytes) continue;
@@ -891,12 +892,14 @@ export class BoardRoom extends YServer {
     let model, getFile = model3dFile;
     if (resolved.provider === 'tripo') {
       const tripo = tripoClient({ key: this.env.TRIPO_API_KEY, endpoint: this.env.TRIPO_ENDPOINT, signal });
-      // All repetitions use the same ordered views. Only the upload holds the room's image memory.
-      const tokens = await (job.tripoTokens ||= this.withModel3dLane(signal, model3dMemoryBytes(bytes), async () => {
+      // Repetitions share uploads for the same input group. Separate image calls have distinct groups.
+      const uploads = job.tripoTokens ??= new Map();
+      if (!uploads.has(image.nodeId)) uploads.set(image.nodeId, this.withModel3dLane(signal, model3dMemoryBytes(bytes), async () => {
         const tokens = [];
         for (const view of await prepare(true)) tokens.push(await tripo.upload(view.bytes, view.mimeType));
         return tokens;
       }));
+      const tokens = await uploads.get(image.nodeId);
       started();
       const id = await tripo.create(model3dInput(resolved, tokens, seed));
       result.usd = job.estimates[index];
@@ -1015,7 +1018,7 @@ export class BoardRoom extends YServer {
       if (stopped()) return;
       const asset = `${crypto.randomUUID()}.${output.format}`, slot = job.next++;
       await this.env.FILES.put(`assets/${asset}`, output.bytes, { httpMetadata: { contentType: output.contentType } });
-      job.captions.set(slot, `${request.prompt.slice(0, 80)} ${++number}`);
+      job.outputLabels.set(slot, { caption:`${request.prompt.slice(0, 80)} ${++number}` });
       if (this.placeOutput(job, slot, asset, output.pixels)) result.placed++;
     };
     if (!await cutElements(this.env, image.asset, elements, request.mode, { fetchMask, place, signal })) throw none();
@@ -1030,7 +1033,7 @@ export class BoardRoom extends YServer {
     const { request } = job, signal = job.controller.signal;
     signal.throwIfAborted();
     this.startedUpscale(job, request.count);
-    await falImageControl(request, index, reference, {
+    result.seed = await falImageControl(request, index, reference, {
       key: this.env.FAL_KEY, endpoint: upscaleSettings(this.env).endpoint, signal,
       onCost: usd => { result.usd = usd; },
       place: async image => {
@@ -1038,7 +1041,7 @@ export class BoardRoom extends YServer {
         if (job.cancelled || terminalRun(this.document.getMap('runs').get(job.run.id)?.status)) return;
         const asset = `${crypto.randomUUID()}.${image.format}`, slot = job.next;
         await this.env.FILES.put(`assets/${asset}`, image.bytes, { httpMetadata: { contentType: image.contentType } });
-        job.captions.set(slot, request.pose ? `${(request.images[index].label || 'Image').slice(0, 115)} pose` : `${request.prompt.slice(0, 80)} ${slot + 1}`);
+        job.outputLabels.set(slot, { caption: `${request.prompt.slice(0, 80)} ${slot + 1}` });
         if (this.placeOutput(job, slot, asset, image.pixels)) { result.placed++; job.next++; }
       },
     });
@@ -1146,7 +1149,7 @@ export class BoardRoom extends YServer {
     let placed = false;
     this.document.transact(() => {
       const before = readCloudGraph(this.document);
-      const graph = placeRunOutput(before, { runId: job.run.id, nodeId: job.run.nodeId, run: this.document.getMap('runs').get(job.run.id), author: job.run.by, output: { index, ...(job.request.upscale ? { caption: `${job.request.images[index]?.label || 'Image'} upscaled` } : job.captions?.has(index) ? { caption: job.captions.get(index) } : {}) }, asset, dimensions, model, video });
+      const graph = placeRunOutput(before, { runId: job.run.id, nodeId: job.run.nodeId, run: this.document.getMap('runs').get(job.run.id), author: job.run.by, output: { index, ...(job.request.upscale ? { caption: `${job.request.images[index]?.label || 'Image'} upscaled` } : job.outputLabels?.get(index)) }, asset, dimensions, model, video });
       if (graph) { applyLocalGraph(this.document, graph, before, origin); placed = true; }
     }, origin);
     return placed;
@@ -1191,7 +1194,7 @@ export class BoardRoom extends YServer {
   async runNano(job) {
     if (job.request.video) return this.runVideo(job);
     const { run, request, controller } = job, fallback = job.measure || { promptLength: request.prompt?.length || 0, references: request.images.length + (request.mask ? 1 : 0) };
-    const name = request.retopo ? 'Retopology' : request.model3d ? '3D generation' : request.upscale ? 'The upscale' : request.extract ? 'Extract' : request.imageControl ? request.pose ? 'Pose' : 'ControlNet' : run.provider === generators.gptImage ? request.describe ? 'GPT' : 'GPT Image' : request.describe ? 'Gemini' : 'Nano Banana';
+    const name = request.retopo ? 'Retopology' : request.model3d ? '3D generation' : request.upscale ? 'The upscale' : request.extract ? 'Extract' : request.imageControl ? 'ControlNet' : run.provider === generators.gptImage ? request.describe ? 'GPT' : 'GPT Image' : request.describe ? 'Gemini' : 'Nano Banana';
     const variants = variantRun(request), limit = request.model3d ? 14 * 60 * 1000 : variants || request.imageControl ? variantRunTimeout(job.reservations.length, job.lanes) : nanoTimeout;
     const late = `${name} took longer than ${Math.round(limit / 60000)} minutes. Try again.`;
     const results = job.reservations.map(() => ({ placed: 0, usd: 0 }));
@@ -1225,17 +1228,17 @@ export class BoardRoom extends YServer {
         begin();
         const references = await this.prepareReferences(referenceInputs(request), purpose, { name, infos, keepBytes: !!request.upscale, pair: request.mask ? [0, request.images.length] : [] }), mask = request.mask ? references.pop() : undefined;
         controller.signal.throwIfAborted();
+        if (request.extract || request.imageControl) job.outputLabels = new Map();
         if (request.extract) {
           const weights = references.map(reference => callMemoryBytes(reference.data.length + 4096, extractCallBytes));
           primary.resize(references.reduce((sum, reference) => sum + reference.data.length, 0) + Math.max(...weights));
-          job.captions = new Map();
           calls = await this.runLanes(job, results, weights, (index, result) => this.callExtract(job, index, references[index], result));
         } else if (request.imageControl) {
           const promptBytes = requestBytes(JSON.stringify(request.prompt));
-          const weights = references.map(reference => reference.data.length + promptBytes + 4096 + imageControlDownloadBytes);
+          const groups = request.groups.map(group => group.map(i => references[i]));
+          const weights = groups.map(group => group.reduce((sum, ref) => sum + ref.data.length, promptBytes + 4096 + imageControlDownloadBytes));
           primary.resize(references.reduce((sum, reference) => sum + reference.data.length, 0) + Math.max(...weights));
-          job.captions = new Map();
-          calls = await this.runLanes(job, results, weights, (index, result) => this.callImageControl(job, index, references[index], result));
+          calls = await this.runLanes(job, results, weights, (index, result) => this.callImageControl(job, index, groups[index], result));
         } else if (request.upscale) {
           const weights = references.map(reference => callMemoryBytes(reference.data.length + 4096, upscaleOutputBytes({ nano: request.upscaler === upscalers.nanoBanana, scale: request.scale, source: reference.size })));
           primary.resize(references.reduce((sum, reference) => sum + reference.bytes.length + reference.data.length, 0) + Math.max(...weights));
@@ -1256,6 +1259,7 @@ export class BoardRoom extends YServer {
       const failures = calls.filter(call => call.status === 'rejected').map(call => call.reason);
       this.pauseKeyAfter(job, failures);
       if (failures.length === calls.length && !(request.imageControl && results.some(result => result.placed))) throw failures[0];
+      if (request.imageControl && results.length === 1 && Number.isSafeInteger(results[0].seed)) outcome.controlResultSeed = results[0].seed;
       // Some variants (or images) arrived: the run succeeds, and History says what the others ran into.
       if (failures.length) {
         const reason = job.timedOut ? late : failures[0] instanceof NanoError ? failures[0].message : `${name} failed.`;

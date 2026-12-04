@@ -8,7 +8,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { alignNodes, moveGroup, pruneGroups } from './src/canvas.mjs';
 import { switchNodeTemplate } from './src/node-template.mjs';
-import { codexGenerator, duplicateNodes, generationCapabilities, templatePalette, templateSnapshot, reconcileStampGraph, imageName, uniqueImageName } from './graph.mjs';
+import { codexGenerator, connectionProblem, duplicateNodes, generationCapabilities, templatePalette, templateSnapshot, reconcileStampGraph, imageName, uniqueImageName } from './graph.mjs';
 import { boardPages, nodePage, pageContent, pageField, targetPage } from './src/pages.mjs';
 import { maxLayer, nextLayer } from './src/layers.mjs';
 
@@ -208,7 +208,16 @@ define('duplicate_nodes', 'Duplicate nodes from one page, internal connections a
     return { nodeIds: [...newIds.values()], edgeIds: copies.edges.map(edge => edge.id) };
   });
 });
-define('connect_nodes', 'Connect a source node to a text node on the same page, such as an image to a describe node. A prompt numbers its images 1, 2, 3… in the order they were connected, so its text can say “image 2”. Cycles are rejected.', withBoard({ source: itemId, target: itemId, pageId }), ['boardId', 'source', 'target'], async (c, a) => { const id = randomUUID(); return changeGraph(c, a.boardId, g => { const found = ensureItems(g.nodes, [a.source, a.target], 'Node'); targetPage(g, a.pageId, [a.source, a.target]); if (!['text', 'image'].includes(found.get(a.source).type) || found.get(a.target).type !== 'text') fail('Connect a text or image source to a text node.'); if (g.edges.some(e => e.source === a.source && e.target === a.target)) fail('That connection already exists.'); g.edges.push({ id, source: a.source, target: a.target }); return { edgeId: id }; }); });
+define('connect_nodes', 'Connect a compatible input on the same page, such as an image to a describe node. A prompt numbers its images 1, 2, 3… in the order they were connected, so its text can say “image 2”. Cycles are rejected.', withBoard({ source: itemId, target: itemId, pageId }), ['boardId', 'source', 'target'], async (c, a) => changeGraph(c, a.boardId, g => {
+  const found = ensureItems(g.nodes, [a.source, a.target], 'Node');
+  targetPage(g, a.pageId, [a.source, a.target]);
+  const problem = connectionProblem(found.get(a.source), found.get(a.target));
+  if (problem) fail(problem);
+  if (g.edges.some(e => e.source === a.source && e.target === a.target)) fail('That connection already exists.');
+  const id = randomUUID();
+  g.edges.push({ id, source: a.source, target: a.target });
+  return { edgeId: id };
+}));
 define('delete_edges', 'Delete connections from a board.', withBoard({ edgeIds: ids }), ['boardId', 'edgeIds'], async (c, a) => changeGraph(c, a.boardId, g => { ensureItems(g.edges, a.edgeIds, 'Connection'); const selected = new Set(a.edgeIds); g.edges = g.edges.filter(e => !selected.has(e.id)); return { deleted: a.edgeIds.length }; }));
 define('create_group', 'Group two or more existing nodes on the same page.', withBoard({ name: text('Group name', { minLength: 1, maxLength: 80 }), nodeIds: array('Node IDs', itemId, { minItems: 2, maxItems: 2000, uniqueItems: true }), collapsed: boolean('Collapse the group'), slideshow: boolean('Show one image at a time while folded'), color: groupColor, pageId }), ['boardId', 'name', 'nodeIds'], async (c, a) => { const id = randomUUID(); return changeGraph(c, a.boardId, g => { ensureItems(g.nodes, a.nodeIds, 'Node'); targetPage(g, a.pageId, a.nodeIds); g.groups ||= []; g.groups.push({ id, name: a.name.trim(), nodeIds: a.nodeIds, collapsed: !!a.collapsed, ...(a.slideshow ? { slideshow: true } : {}), ...(a.color ? { color: a.color } : {}) }); return { groupId: id }; }); });
 define('update_group', 'Rename, collapse, expand, or move a group, turn it into a slideshow or back, or pick the image a folded slideshow shows, while retaining its nodes.', withBoard({ groupId: itemId, name: text('Group name', { minLength: 1, maxLength: 80 }), collapsed: boolean('Whether group is collapsed'), slideshow: boolean('Show one image at a time while folded'), slide: text('Image ID in this group for the folded slideshow to show', { minLength: 1, maxLength: 120 }), color: groupColor, position }), ['boardId', 'groupId'], async (c, a) => changeGraph(c, a.boardId, g => { const group = ensureItems(g.groups || [], [a.groupId], 'Group').get(a.groupId); if (a.slide !== undefined && (!group.nodeIds.includes(a.slide) || g.nodes.find(node => node.id === a.slide)?.type !== 'image')) fail('Pick an image from this group.'); if (a.position) g.nodes = moveGroup(g.nodes, group, a.position); if (a.name !== undefined) group.name = a.name.trim(); if (a.collapsed !== undefined) group.collapsed = a.collapsed; if (a.slideshow !== undefined) { if (a.slideshow) group.slideshow = true; else { delete group.slideshow; delete group.slide; } } if (a.slide !== undefined) group.slide = a.slide; if (a.color !== undefined) { if (a.color) group.color = a.color; else delete group.color; } return { groupId: a.groupId }; }));

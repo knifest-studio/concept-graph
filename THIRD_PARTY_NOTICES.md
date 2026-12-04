@@ -2,6 +2,12 @@
 
 Production dependencies used by Concept Graph. Copyrights and licenses belong to their respective owners. The source release does not bundle Node.js or Codex. Desktop previews include Node.js and its license; a separately installed Codex CLI is governed by its own license and notices.
 
+## MediaPipe Tasks Vision 1.2.3
+
+The pose editor uses Google's MediaPipe Tasks Vision JavaScript and WebAssembly runtime under Apache License 2.0. It loads the version 1 float16 model bundles for body, hand and face landmarks from the same origin as the board. The detector runs in a frame with a same-origin connection policy, which blocks the SDK’s usage-metrics endpoint. [MediaPipe source and license](https://github.com/google-ai-edge/mediapipe/blob/master/LICENSE)
+
+Model downloads from Google: [Pose Landmarker Lite](https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task), [Hand Landmarker](https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task), [Face Landmarker](https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task).
+
 ## @types/d3-color 3.1.3
 
 License: MIT
@@ -718,3 +724,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+DWPose-L skeleton maps use the Apache-2.0 [DWPose 384×288 ONNX weights](https://huggingface.co/yzd-v/DWPose/tree/1a7144101628d69ee7a3768d1ee3a094070dc388) and the Apache-2.0 [YOLOX-Tiny ONNX detector](https://github.com/Megvii-BaseDetection/YOLOX/releases/tag/0.1.1rc0). The bundled gzip pieces reconstruct the original ONNX files. SHA-256 for DWPose-L is `724f4ff2439ed61afb86fb8a1951ec39c6220682803b4a8bd4f598cd913b1843` and for YOLOX-Tiny is `427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7`.
+
+Depth maps use the Apache-2.0 [Depth Anything V2 Small ONNX model](https://huggingface.co/onnx-community/depth-anything-v2-small/tree/4472b7362082ad9968fee890ca0f1e5aca36b93d). The bundled gzip contains the quantized weights from that revision. Inference uses the MIT-licensed [ONNX Runtime Web](https://github.com/microsoft/onnxruntime).

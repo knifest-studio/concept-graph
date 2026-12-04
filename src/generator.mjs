@@ -79,10 +79,10 @@ export function extractState(status, access = status) {
   return nanoState({ ...status, configured: true }, generators.nanoBanana, access);
 }
 
-export function imageControlState(status, task) {
+export function imageControlState(status) {
   if (status?.fal === false) return {
     selectable: false, ready: false, budget: '', fal: false,
-    note: t(task === poseTask ? 'Pose isn’t set up on this site. Ask the site owner to add a fal.ai key.' : 'ControlNet isn’t set up on this site. Ask the site owner to add a fal.ai key.'),
+    note: t('ControlNet isn’t set up on this site. Ask the site owner to add a fal.ai key.'),
   };
   return nanoState(status?.falImages || (status && { ...status, configured: true }), generators.nanoBanana, status);
 }

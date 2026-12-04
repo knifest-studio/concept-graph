@@ -44,15 +44,59 @@ export const extractModel = 'fal-ai/sam-3/image', extractUsd = .005;
 // The card's height for a server without the browser's measurement (measured on the board, Nov 27 2026).
 export const extractCardHeight = (data, images = 1) => 214 + 48 * Math.max(0, images - 1);
 export const poseTask = 'pose', controlnetTask = 'controlnet';
+export const controlPromptPreviewHeight = 126, controlPromptMinHeight = 30;
+export const preprocessMaps = Object.freeze(['pose', 'depth', 'canny', 'normal']);
+export const mapLabels = Object.freeze({ pose:'Skeleton', depth:'Depth', canny:'Edges', normal:'Normals' });
+export const poseDetectors = Object.freeze({ dwpose:'DWPose-L', mediapipe:'MediaPipe Lite' });
+export const poseDetectorOf = data => data.poseDetector ?? 'dwpose';
+export const selectedMaps = data => data.outputMaps ?? ['pose'];
+export const preparedMapKind = data => data?.poseMap ? 'pose' : data?.mapKind;
 export const poseModel = 'fal-ai/dwpose', controlnetModel = 'fal-ai/flux-general';
-export const controlnetUnion = 'Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro';
+export const controlnetUnion = 'Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro-2.0';
+export const normalControlnet = 'jasperai/Flux.1-dev-Controlnet-Surface-Normals';
 export const controlPreprocessors = Object.freeze({ pose: poseModel, depth: 'fal-ai/image-preprocessors/depth-anything/v2', canny: 'fal-ai/image-preprocessors/lineart' });
+export const browserPreprocessorMessage = 'Open the Preprocessor on the board and choose Create maps. Maps run in your browser.';
 // DWPose is billed by compute time, which the response does not report.
 export const poseUsd = .002, controlnetUsdPerMegapixel = .075;
+export const controlModels = Object.freeze({
+  flux: { name: 'FLUX Union Pro 2.0', endpoint: controlnetModel, rate: controlnetUsdPerMegapixel, maps: preprocessMaps },
+  'z-image': { name: 'Z-Image Turbo', endpoint: 'fal-ai/z-image/turbo/controlnet', rate: .0065, maps: ['pose', 'depth', 'canny'] },
+});
+export const controlModelOf = data => controlModels[data.controlModel ?? 'flux'];
+export function controlModelProblem(model, combined, inputs) {
+  const references = inputs.filter(input => input.mode === 'reference').length;
+  if (references && model !== controlModels.flux) return 'Select FLUX to use a character reference.';
+  if (references > 1) return 'Choose one character reference. Assign a map role to the other images.';
+  if (model === controlModels['z-image']) {
+    if (inputs.some(input => !model.maps.includes(input.mode))) return 'Z-Image Turbo accepts skeletons, depth and edges. Change the map type or select FLUX.';
+    if (combined && inputs.length > 1) return 'Z-Image Turbo uses one map per image. Turn off “Combine maps in one image” or select FLUX.';
+  }
+  return '';
+}
 export const isPose = node => node?.type === 'text' && node.data?.task === poseTask;
 export const isControlNet = node => node?.type === 'text' && node.data?.task === controlnetTask;
 export const isImageControl = node => isPose(node) || isControlNet(node);
+const takesOnlyImages = node => isImageControl(node) || isExtract(node) || isUpscale(node) || isModel3d(node) || isSplit(node);
+
+// For new input connections. A run's links to its results record provenance and have different rules.
+export function connectionProblem(source, target) {
+  if (!source || !target || source.id === target.id) return 'Choose two different nodes.';
+  if (target.type !== 'text') return 'This node cannot take an input connection.';
+  if (isRetopo(target)) return source.type === 'model' ? null : 'Retopology inputs must be 3D models.';
+  if (source.type === 'image') return null;
+  if (isControlNet(target)) return 'ControlNet takes images only. Enter the prompt in the ControlNet node.';
+  if (takesOnlyImages(target)) return 'This node takes images only. Connect an image or a generated image result.';
+  if (source.type === 'video') return isVideo(target) ? null : 'Connect a video to a Video prompt.';
+  if (source.type === 'model') return 'Connect 3D models to a Retopology node.';
+  if (source.type !== 'text') return 'Connect a prompt or image into a prompt.';
+  const providesReferences = !isVideo(target) && source.data?.template?.assets?.length;
+  if (isDescribe(source)) return providesReferences ? null : 'Connect the text node created by Describe image.';
+  if ((isPose(source) || isUpscale(source) || isSplit(source) || isModel3d(source) || isRetopo(source))
+    && !source.data.text?.trim() && !source.data.template?.instructions?.trim() && !providesReferences) return 'Connect the result created by this node.';
+  return null;
+}
 export const controlModes = Object.freeze(Object.keys(controlPreprocessors));
+export const controlRoles = Object.freeze([...preprocessMaps, 'reference', ...controlModes.map(mode => 'extract-' + mode)]);
 export const maxControlCount = 4;
 export const controlSettings = data => ({
   mode: data.controlMode === 'none' ? 'pose' : data.controlMode ?? 'pose',
@@ -60,14 +104,51 @@ export const controlSettings = data => ({
   strength: data.controlStrength ?? .75,
   count: data.controlCount ?? 1,
 });
+export function controlWeight(data, sourceId) {
+  if (Object.hasOwn(data.controlWeights || {}, sourceId)) return data.controlWeights[sourceId];
+  return data.controlRoles?.[sourceId] === 'reference' ? .65 : data.controlStrength ?? .75;
+}
 export const controlPreprocessor = ({ mode, map }, fromPose) => map || (mode === 'pose' && fromPose) ? null : controlPreprocessors[mode];
-export function controlnetSize(pixels) {
+// An explicit role belongs to this input on this ControlNet. Auto keeps the source's map type or the node's photo defaults.
+export function resolveControlInput(settings, role, mapKind, fromPose) {
+  if (role === 'reference' || preprocessMaps.includes(role)) return { mode: role, preprocessor: null };
+  if (controlRoles.includes(role)) {
+    const mode = role.slice('extract-'.length);
+    return { mode, preprocessor: controlPreprocessors[mode] };
+  }
+  if (mapKind) return { mode: mapKind, preprocessor: null };
+  return { mode: settings.mode, preprocessor: controlPreprocessor(settings, fromPose) };
+}
+// Each group is one generation call. Its first input sets the output aspect ratio.
+// The same appearance photo accompanies every map when maps produce separate outputs.
+export function controlInputGroups(inputs, combined) {
+  const maps = [], references = [];
+  inputs.forEach(({ mode }, index) => {
+    if (mode === 'reference') references.push(index);
+    else maps.push(index);
+  });
+  if (!maps.length) return references.length ? [references] : [];
+  return combined ? [[...maps, ...references]] : maps.map(index => [index, ...references]);
+}
+export function controlnetSize(pixels, combined = false, model = controlModels.flux) {
   const aspect = pixels?.width > 0 && pixels?.height > 0 ? Math.min(4, Math.max(.25, pixels.width / pixels.height)) : 1;
+  // Keep each new output within one billed megapixel. Older separate FLUX runs retain their dimensions.
+  if (combined || model === controlModels['z-image']) {
+    const side = ratio => 16 * Math.floor(1000 * Math.sqrt(ratio) / 16);
+    return { width: side(aspect), height: side(1 / aspect) };
+  }
   const round = side => Math.round(side / 16) * 16;
   return { width: round(1024 * Math.sqrt(aspect)), height: round(1024 / Math.sqrt(aspect)) };
 }
-export const controlnetCost = ({ width, height }) => width * height / 1e6 * controlnetUsdPerMegapixel;
-export const controlnetEstimate = (size, count, preprocessor) => controlnetCost(size) * count + (preprocessor === poseModel ? poseUsd : 0);
+export function controlnetCost({ width, height }, model = controlModels.flux, combined = false) {
+  const megapixels = width * height / 1e6;
+  return (combined || model === controlModels['z-image'] ? Math.ceil(megapixels) : megapixels) * model.rate;
+}
+export function controlnetEstimate(size, count, preprocessors, model = controlModels.flux, combined = false) {
+  const list = Array.isArray(preprocessors) ? preprocessors : [preprocessors];
+  const poseCalls = model === controlModels.flux ? list.filter(preprocessor => preprocessor === poseModel).length : 0;
+  return controlnetCost(size, model, combined) * count + poseCalls * poseUsd;
+}
 export const maxSplitImages = 10;
 // What a split node cuts: its stored grid, or 3 × 3 with trimming until someone chooses.
 export function splitGrid(data = {}) {
@@ -287,7 +368,7 @@ export const codexSettingLines = applied => [
 // Describe nodes without Codex use Gemini or GPT with image input on the respective site key.
 export const describeModel = 'gemini-3.5-flash-lite', gptDescribeModel = 'gpt-6.1-terra';
 export const topazModel = 'fal-ai/topaz/upscale/image', seedvrModel = 'fal-ai/seedvr/upscale/image';
-export const modelNames = Object.freeze({ ...Object.fromEntries(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => [`${model.path}/${mode}-to-video`, model.name]))), ['minimax/h3-max/reference-to-video']: 'MiniMax H3 Max', [nanoModel]: 'Nano Banana 2.1', [gptImageModel]: 'GPT Image', [describeModel]: 'Gemini 3.5 Flash-Lite', [gptDescribeModel]: 'GPT-6.1 Terra', [topazModel]: 'Topaz', [seedvrModel]: 'SeedVR2', [extractModel]: 'SAM 3', [poseModel]: 'DWPose', [controlnetModel]: 'FLUX.1 [dev] ControlNet Union', ...model3dNames, ...retopoNames });
+export const modelNames = Object.freeze({ ...Object.fromEntries(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => [`${model.path}/${mode}-to-video`, model.name]))), ['minimax/h3-max/reference-to-video']: 'MiniMax H3 Max', [nanoModel]: 'Nano Banana 2.1', [gptImageModel]: 'GPT Image', [describeModel]: 'Gemini 3.5 Flash-Lite', [gptDescribeModel]: 'GPT-6.1 Terra', [topazModel]: 'Topaz', [seedvrModel]: 'SeedVR2', [extractModel]: 'SAM 3', [poseModel]: 'DWPose', ['microsoft/moge-2']: 'MoGe-2', [controlPreprocessors.depth]: 'Depth Anything V2', [controlPreprocessors.canny]: 'Line Art', 'fal-preprocessor': 'fal Preprocessor', [controlnetModel]: 'FLUX.1 [dev] ControlNet Union', [controlModels['z-image'].endpoint]: controlModels['z-image'].name, ...model3dNames, ...retopoNames });
 export const templatePalette = Object.freeze(['#7c3aed', '#2563eb', '#0f766e', '#b45309', '#be185d', '#b91c1c', '#4d7c0f', '#4338ca', '#0369a1', '#9a3412']);
 
 export function templateColor(template) {
@@ -318,6 +399,13 @@ export function validateTemplate(value) {
   return { name: value.name.trim(), instructions: value.instructions, assets: [...value.assets], ...(value.labelOutputs === true ? { labelOutputs: true } : {}), ...(value.color === undefined ? {} : { color: value.color }) };
 }
 
+function validPoseParts(parts) {
+  const lengths = { body: 18, hand: 21, face: 70 };
+  return Array.isArray(parts) && parts.length > 0 && parts.length <= 32 && parts.every(part =>
+    Object.hasOwn(lengths, part?.kind) && Array.isArray(part.points) && part.points.length === lengths[part.kind]
+    && part.points.some(Boolean) && part.points.every(p => p === null || (Array.isArray(p) && p.length === 2 && p.every(v => Number.isFinite(v) && v >= 0 && v <= 1))));
+}
+
 // Large team boards hold tens of thousands of images; these bounds only stop runaway or hostile documents.
 export const maxNodes = 250000, maxEdges = 500000;
 export function validateGraph(value) {
@@ -346,10 +434,29 @@ export function validateGraph(value) {
     if (node.type === 'text' && node.data.generator === generators.gptImage && [upscaleTask, model3dTask, retopoTask, videoTask, splitTask, extractTask, poseTask, controlnetTask].includes(node.data.task)) throw new Error('GPT Image only generates images.');
     if (node.type === 'text' && node.data.task !== undefined && ![describeTask, upscaleTask, model3dTask, retopoTask, videoTask, splitTask, extractTask, poseTask, controlnetTask].includes(node.data.task)) throw new Error('Invalid node task.');
     if (node.type === 'text' && node.data.extractMode !== undefined && (!isExtract(node) || node.data.extractMode !== 'box')) throw new Error('Invalid extract mode.');
+    if (node.data.poseMap !== undefined) {
+      const map = node.data.poseMap;
+      if (node.type !== 'image' || !map || (map.sourceId !== undefined && (typeof map.sourceId !== 'string' || map.sourceId.length > 120))
+        || (map.sourceAsset !== undefined && !assetPattern.test(map.sourceAsset))
+        || !validPoseParts(map.parts)) throw new Error('Invalid editable pose map.');
+    }
+    if (node.data.poseDetector !== undefined && (!isPose(node) || typeof node.data.poseDetector !== 'string' || !Object.hasOwn(poseDetectors, node.data.poseDetector))) throw new Error('Invalid pose detector.');
     if (node.data.poseHands !== undefined && (!isPose(node) || typeof node.data.poseHands !== 'boolean')) throw new Error('Invalid pose hands setting.');
+    if (node.data.outputMaps !== undefined && (!isPose(node) || !Array.isArray(node.data.outputMaps) || node.data.outputMaps.length > preprocessMaps.length
+      || new Set(node.data.outputMaps).size !== node.data.outputMaps.length || node.data.outputMaps.some(kind => !preprocessMaps.includes(kind)))) throw new Error('Invalid preprocessor outputs.');
+    if (node.data.preprocessProvider !== undefined && (!isPose(node) || !['browser','fal'].includes(node.data.preprocessProvider))) throw new Error('Invalid preprocessor provider.');
+    if (node.data.mapKind !== undefined && (node.type !== 'image' || node.data.poseMap || !preprocessMaps.includes(node.data.mapKind))) throw new Error('Invalid control map type.');
+    if (node.data.controlModel !== undefined && (!isControlNet(node) || typeof node.data.controlModel !== 'string' || !Object.hasOwn(controlModels, node.data.controlModel))) throw new Error('Invalid ControlNet model.');
     if (node.data.controlMode !== undefined && (!isControlNet(node) || (node.data.controlMode !== 'none' && !controlModes.includes(node.data.controlMode)))) throw new Error('Invalid ControlNet mode.');
     if (node.data.controlMap !== undefined && (!isControlNet(node) || typeof node.data.controlMap !== 'boolean')) throw new Error('Invalid ControlNet ready map setting.');
     if (node.data.controlStrength !== undefined && (!isControlNet(node) || !Number.isFinite(node.data.controlStrength) || node.data.controlStrength < 0 || node.data.controlStrength > 1)) throw new Error('Invalid ControlNet strength.');
+    if (node.data.controlCombine !== undefined && (!isControlNet(node) || typeof node.data.controlCombine !== 'boolean')) throw new Error('Invalid ControlNet input mode.');
+    const weights = node.data.controlWeights;
+    if (weights !== undefined && (!isControlNet(node) || !weights || typeof weights !== 'object' || Array.isArray(weights) || Object.keys(weights).length > maxExtractImages || Object.entries(weights).some(([id, weight]) => !id || id.length > 120 || !Number.isFinite(weight) || weight < 0 || weight > 1))) throw new Error('Invalid ControlNet map strength.');
+    const roles = node.data.controlRoles;
+    if (roles !== undefined && (!isControlNet(node) || !roles || typeof roles !== 'object' || Array.isArray(roles) || Object.keys(roles).length > maxExtractImages
+      || Object.entries(roles).some(([id, role]) => !id || id.length > 120 || !controlRoles.includes(role)))) throw new Error('Invalid ControlNet input role.');
+    if (node.data.controlSeed !== undefined && (!isControlNet(node) || !Number.isInteger(node.data.controlSeed) || node.data.controlSeed < 0 || node.data.controlSeed > 2147483647)) throw new Error('Invalid ControlNet seed.');
     if (node.data.controlCount !== undefined && (!isControlNet(node) || !Number.isInteger(node.data.controlCount) || node.data.controlCount < 1 || node.data.controlCount > maxControlCount)) throw new Error('Invalid ControlNet image count.');
     if (isSplit(node)) validateSplit(node.data);
     if (node.type === 'text' && node.data.upscaler !== undefined && !Object.values(upscalers).includes(node.data.upscaler)) throw new Error('Invalid upscaler.');
@@ -465,6 +572,9 @@ export function duplicateNodes(graph, nodeIds, { offset = { x: 40, y: 40 }, ids 
     // A model copy keeps its generation facts; copying it did not generate a new GLB.
     const data = { ...structuredClone(node.data), ...(['model', 'video'].includes(node.type) ? {} : { createdAt }) };
     if (node.type === 'model' && data.source && ids.has(data.source.nodeId)) data.source.nodeId = ids.get(data.source.nodeId);
+    if (data.poseMap && ids.has(data.poseMap.sourceId)) data.poseMap.sourceId = ids.get(data.poseMap.sourceId);
+    if (data.controlWeights) data.controlWeights = Object.fromEntries(Object.entries(data.controlWeights).map(([source, weight]) => [ids.get(source) || source, weight]));
+    if (data.controlRoles) data.controlRoles = Object.fromEntries(Object.entries(data.controlRoles).map(([source, role]) => [ids.get(source) || source, role]));
     if (isVideo(node) && data.videoRoles) data.videoRoles = Object.fromEntries(Object.entries(data.videoRoles).map(([source, role]) => [ids.get(source) || source, role]));
     if (isModel3d(node) && data.meshViews) data.meshViews = Object.fromEntries(Object.entries(data.meshViews).map(([source, view]) => [ids.get(source) || source, view]));
     if (node.type === 'text' && data.mainImage !== undefined) {
@@ -597,7 +707,7 @@ export function runInputs(graph, nodeId) {
   if ((isControlNet(target) && !target.data.text.trim()) || target?.type !== 'text' || (!isDescribe(target) && !isUpscale(target) && !isModel3d(target) && !isRetopo(target) && !isPose(target) && !target.data.text.trim() && !target.data.template?.instructions.trim())) throw new Error('Write an image prompt first.');
   const ordered = connectedSources(graph.edges, nodeId).map(id => nodes.get(id)).concat(target);
   if (isRetopo(target)) return { target, ordered, images: [], models: ordered.filter(node => node.type === 'model').map(modelSource), context: [] };
-  if (isUpscale(target) || isModel3d(target) || isExtract(target) || isImageControl(target)) {
+  if (takesOnlyImages(target)) {
     const model3d = isModel3d(target), extract = isExtract(target), pose = isPose(target), controlnet = isControlNet(target);
     const limit = model3d ? maxModel3dImages : extract || pose || controlnet ? maxExtractImages : maxUpscaleImages;
     const pictures = ordered.filter(node => node.type === 'image').map(node => { const { mask, ...image } = imageReference(node); return image; });
@@ -743,6 +853,8 @@ export function reconcileStampGraph(before, next) {
 }
 
 export function groupRunOutputs(graph, run, newOutputId) {
+  // Each selected map is a separate input for another node.
+  if (run.preprocessProvider === 'fal') return false;
   const grouped = new Set((graph.groups || []).flatMap(group => group.nodeIds)), page = runOutputPage(graph, run), resolve = pageResolver(boardPages(graph));
   // A run whose page was deleted continues on the first page; a group never spans both.
   const existing = new Set(graph.nodes.filter(node => ['image', 'model'].includes(node.type) && resolve(node.page) === page).map(node => node.id));
@@ -804,10 +916,10 @@ export function textNodeSize(node, inputs = false) {
   if (isVideo(node)) return { width: 310, height: 440 };
   if (isSplit(node)) return { width: 310, height: splitCardHeight(node.data) };
   if (isExtract(node)) return { width: 310, height: extractCardHeight(node.data) };
-  if (isPose(node)) return { width: 310, height: 184 };
+  if (isPose(node)) return { width: 310, height: 203 + (selectedMaps(node.data).includes('pose') ? 62 : 0) };
   if (isControlNet(node)) {
     const lines = String(node.data.text || '').split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 44)), 0);
-    return { width: 310, height: 252 + 16 * (lines - 1) };
+    return { width: 310, height: node.data.height || 374 + Math.min(controlPromptPreviewHeight - controlPromptMinHeight, 16 * (lines - 1)) };
   }
   if (isModel3d(node)) return { width: 310, height: model3dCardHeight(node.data) };
   if (isRetopo(node)) return { width: 310, height: node.data.settingsHidden ? 86 : 290 };

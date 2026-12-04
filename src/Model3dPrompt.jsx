@@ -61,7 +61,7 @@ function Segments({ label, value, options, disabled, onChange, hint }) {
 
 // Rodin takes only fixed counts, so it gets a list; the others a slider (src/FacesField.jsx).
 function Polycount({ resolved, disabled, set, name }) {
-  const { requested, applied, spec } = resolved, [low, high] = (applied.meshQuad && spec.quadFaces) || spec.faces || [1, 1];
+  const { requested, applied, spec } = resolved, [low, high] = resolved.faceRange || [1, 1];
   const label = spec.facesLabel === 'Vertices' ? t('Vertices') : t('Polycount');
   if (spec.faceOptions) return <label className="mesh-field mesh-faces"><span>{label}</span><select value={applied.meshFaces === 'auto' ? 'auto' : String(applied.meshFaces)} disabled={disabled}
     onChange={event => set({ meshFaces: event.target.value === 'auto' ? undefined : Number(event.target.value) })}><option value="auto">{t('Auto')}</option>{rodinFaceOptions(applied).map(value => <option key={value} value={value}>{count(value)}</option>)}</select></label>;
@@ -85,7 +85,7 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
     <i {...lodHandleProps('target')}/><Icon name="cube" size={26}/>{pending && <span className="collapsed-run-dot"/>}
     {!light && <button type="button" className="collapsed-node-expand nodrag" aria-label={t('Expand node')} data-tooltip={t('Expand node')} onClick={() => canvas.toggleNodeCollapsed(id)}><Icon name="expand" size={15}/></button>}<i {...lodHandleProps('source')}/>
   </article></NodeContextMenu>;
-  const unset = !state.falReady, blocked = unset || !state.ready || resolved.blocked;
+  const unset = resolved.provider === 'fal' && !state.falReady, blocked = unset || !state.ready || resolved.blocked;
   const runTip = unset ? t('3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.') : !state.ready ? state.note : resolved.blocked ? t(resolved.issues[0].reason)
     : t('Generate {models} with {model} · about ${price}', { models: plural(models, '{count} model', '{count} models'), model: version, price });
   const canCancel = state.starting || state.byName === state.userName, views = resolved.views, versions = model3dVersions(modeler);
@@ -128,6 +128,9 @@ export function Model3dPrompt({ id, data, assetUrl, Icon }) {
     <div className="mesh-settings">
       {spec.textures && <label className="mesh-field"><span>{t('Texture')}</span><select value={applied.meshTexture} disabled={disabled} onChange={event => set({ meshTexture: event.target.value })}>{spec.textures.map(key => <option key={key} value={key}>{t(textureLabels[key])}</option>)}</select></label>}
       {spec.pbr && applied.meshTexture !== 'none' && <label className="mesh-check mesh-pbr"><input type="checkbox" checked={applied.meshPbr} disabled={disabled} onChange={event => set({ meshPbr: event.target.checked })}/>{t('PBR materials')}</label>}
+      {applied.meshDelight !== undefined && <label className="mesh-check mesh-delight" title={resolved.version !== 'p2' ? t('Uses the site’s Tripo API key when enabled.') : undefined}><input type="checkbox"
+        checked={applied.meshDelight} disabled={disabled}
+        onChange={event => set({ meshDelight: event.target.checked })}/>{t('Remove baked lighting')}</label>}
       {spec.tiers && <label className="mesh-field mesh-tier"><span>{t('Quality')}</span><select value={applied.meshTier} disabled={disabled} onChange={event => set({ meshTier: event.target.value === 'high' ? undefined : event.target.value })}>{spec.tiers.map(key => <option key={key} value={key}>{t(tierLabels[key])}</option>)}</select></label>}
       {spec.poses && <Segments label={t('Pose')} value={applied.meshPose} disabled={disabled} onChange={value => set({ meshPose: value === 'as-is' ? undefined : value })} options={meshPoses.map(key => [key, t(poseLabels[key])])}/>}
       {spec.resolutions && <Segments label={t('Resolution')} value={applied.meshResolution} disabled={disabled} onChange={value => set({ meshResolution: value === 1024 ? undefined : value })} options={spec.resolutions.map(value => [value, String(value)])}/>}

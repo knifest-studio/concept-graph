@@ -8,8 +8,8 @@ import { pathToFileURL } from 'node:url';
 import { cubeGlb } from '../tests/fixtures/cube-glb.mjs';
 import { picture, rgbPng, send } from './fake-image.mjs';
 import { findThings } from './fake-sam3.mjs';
-import { controlModes, controlnetModel, controlnetUnion, controlPreprocessors, imageFormat, maxControlCount, model3dModels, poseModel, topazModel, seedvrModel } from '../graph.mjs';
-import { meshViews, model3dCallUsd, model3dNames } from '../src/model3d-generation.mjs';
+import { controlModels, controlModes, controlnetModel, controlnetUnion, normalControlnet, controlPreprocessors, imageFormat, maxControlCount, model3dModels, poseModel, topazModel, seedvrModel } from '../graph.mjs';
+import { meshViews, model3dCallUsd, model3dNames, tripoVersions } from '../src/model3d-generation.mjs';
 import { retopoCallUsd, retopoEndpoints, retopoVersions } from '../src/retopo-generation.mjs';
 
 function loggedModelUrl(value) {
@@ -51,11 +51,11 @@ function posePicture(size, full) {
   return rgbPng(size, size, rows);
 }
 
-function controlMapPicture(size, edges) {
+function controlMapPicture(size, model) {
   const stride = size * 3 + 1, rows = Buffer.alloc(size * stride);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const tone = edges ? (x === y || x + y === size - 1 ? 255 : 0) : Math.round(255 * y / (size - 1));
+      const tone = model === controlPreprocessors.canny ? (x === y || x + y === size - 1 ? 255 : 0) : Math.round(255 * y / (size - 1));
       const offset = y * stride + 1 + x * 3;
       rows.fill(tone, offset, offset + 3);
     }
@@ -67,7 +67,7 @@ export function fakeFalHandler({ delay = 2000 } = {}) {
   const videos = new Set(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => `${model.path}/${mode}-to-video`)));
   videos.add('minimax/h3-max/reference-to-video'); videos.delete('minimax/h3/reference-to-video');
   const preprocessors = new Set(Object.values(controlPreprocessors)), controlMaps = new Map();
-  const jobs = new Map(), tripoJobs = new Map(), tokens = new Set(), pngFiles = new Map(), endpoints = new Set([...videos, topazModel, seedvrModel, ...preprocessors, controlnetModel, retopoEndpoints.rodin, 'fal-ai/sam-3/image', ...Object.keys(model3dNames).filter(model => !model.startsWith('tripo/'))]);
+  const jobs = new Map(), tripoJobs = new Map(), tokens = new Set(), pngFiles = new Map(), endpoints = new Set([...videos, topazModel, seedvrModel, ...preprocessors, ...Object.values(controlModels).map(spec => spec.endpoint), retopoEndpoints.rodin, 'fal-ai/sam-3/image', ...Object.keys(model3dNames).filter(model => !model.startsWith('tripo/'))]);
   return async (request, response) => {
     const origin = `http://${request.headers.host}`, path = new URL(request.url, origin).pathname;
     if (request.method === 'GET' && path === '/video.mp4') {
@@ -106,16 +106,21 @@ export function fakeFalHandler({ delay = 2000 } = {}) {
         console.log(`${new Date().toISOString()} queued Tripo Retopology ${task_id} ${JSON.stringify({ ...input, input: url })}`);
         return ok({ task_id });
       }
-      if (request.method === 'POST' && path === '/v3/generation/multiview-to-model') {
+      if (request.method === 'POST' && ['/v3/generation/multiview-to-model', '/v3/generation/image-to-model'].includes(path)) {
         let input;
         try { input = JSON.parse(await readInput(request)); } catch {}
-        const version = input?.model === 'P1-20260311' ? 'p1' : input?.model === 'P2-20260801' ? 'p2' : null;
-        if (!version || !Array.isArray(input.inputs) || input.inputs.length < 2 || input.inputs.length > 4 || input.inputs.some(view => !view || Object.keys(view).length !== 1)) return error(400, 1004, 'Expected a P-series model and 2–4 views.');
-        const views = Object.fromEntries(input.inputs.flatMap(Object.entries));
-        if (Object.keys(views).length !== input.inputs.length || !views.front || Object.entries(views).some(([view, token]) => !meshViews.includes(view) || !tokens.has(token))) return error(400, 1004, 'Expected distinct uploaded views including front.');
+        const version = Object.keys(tripoVersions).find(key => tripoVersions[key].tripoModel === input?.model);
+        if (!version) return error(400, 1004, 'Expected a supported Tripo model.');
+        if (path.endsWith('/image-to-model')) {
+          if (!tokens.has(input.input)) return error(400, 1004, 'Expected an uploaded image.');
+        } else {
+          if (!Array.isArray(input.inputs) || input.inputs.length < 2 || input.inputs.length > 4 || input.inputs.some(view => !view || Object.keys(view).length !== 1)) return error(400, 1004, 'Expected 2–4 views.');
+          const views = Object.fromEntries(input.inputs.flatMap(Object.entries));
+          if (Object.keys(views).length !== input.inputs.length || !views.front || Object.entries(views).some(([view, token]) => !meshViews.includes(view) || !tokens.has(token))) return error(400, 1004, 'Expected distinct uploaded views including front.');
+        }
         const task_id = randomUUID(), meshTexture = input.texture === false ? 'none' : input.texture_quality || 'standard';
-        const credits = Math.round(model3dCallUsd('tripoSmart', { meshVersion: version, meshTexture }) * 100);
-        tripoJobs.set(task_id, { at: Date.now(), quad: input.quad === true && version === 'p2', credits });
+        const credits = Math.round(model3dCallUsd(version === 'h3.1' ? 'tripo' : 'tripoSmart', { meshVersion: version, meshTexture, meshGeometry:input.geometry_quality, meshQuad:input.quad }) * 100);
+        tripoJobs.set(task_id, { at: Date.now(), quad: input.quad === true && version !== 'p1', credits });
         console.log(`${new Date().toISOString()} queued Tripo ${task_id} ${JSON.stringify(input)}`);
         return ok({ task_id });
       }
@@ -130,7 +135,7 @@ export function fakeFalHandler({ delay = 2000 } = {}) {
       try { const bytes = await readInput(request); if (!bytes) return send(response, 413, { detail: 'Input too large.' }); input = JSON.parse(bytes); }
       catch { return send(response, 400, { detail: 'Body is not JSON.' }); }
       const model = path.slice(1), image = input?.input_image_url || input?.image_url || input?.image_urls?.[0], retopo = model === retopoEndpoints.rodin;
-      const flux = model === controlnetModel;
+      const flux = model === controlnetModel, zImage = model === controlModels['z-image'].endpoint, generation = flux || zImage;
       const modelUrl = retopo && loggedModelUrl(input?.model_url);
       if (retopo && !modelUrl) return send(response, 422, { detail: 'Expected a GLB or FBX URL.' });
       if (!retopo && !flux && !videos.has(model) && (typeof image !== 'string' || !image.startsWith('data:image/'))) return send(response, 422, { detail: 'Expected an image data URI.' });
@@ -144,25 +149,38 @@ export function fakeFalHandler({ delay = 2000 } = {}) {
         console.log(`${new Date().toISOString()} queued ${model} ${id} ${JSON.stringify({ ...input, image_url: input.image_url.slice(0, 30) + '…' })}: ${files.length} found`);
         return send(response, 200, { request_id: id, status_url: `${url}/status`, response_url: url, cancel_url: `${url}/cancel` });
       }
-      if (flux || preprocessors.has(model)) {
-        const { width, height } = flux ? input?.image_size || {} : { width: 128, height: 128 };
-        const count = flux ? input.num_images ?? 1 : 1;
+      if (generation || preprocessors.has(model)) {
+        const { width, height } = generation ? input?.image_size || {} : { width: 128, height: 128 };
+        const count = generation ? input.num_images ?? 1 : 1;
         if (!Number.isInteger(count) || count < 1 || count > maxControlCount) return send(response, 422, { detail: 'Expected one to four outputs.' });
         if (![width, height].every(side => Number.isInteger(side) && side > 0 && side <= 2048)) return send(response, 422, { detail: 'Expected image_size with width and height up to 2048.' });
-        const union = input.controlnet_unions?.[0], control = union?.controls?.[0], controlUrl = control?.control_image_url;
-        const preprocessor = flux ? controlMaps.get(controlUrl) || 'none' : model;
-        if (flux && (union?.path !== controlnetUnion || !controlModes.includes(control?.control_mode) ||
-          typeof controlUrl !== 'string' || (!controlMaps.has(controlUrl) && !controlUrl.startsWith('data:image/')))) return send(response, 422, { detail: 'Expected a ControlNet Union map and mode.' });
+        const union = input.controlnet_unions?.[0], normals = input.controlnets || [];
+        const controls = [...(union?.controls || []), ...normals.map(c => ({...c, control_mode:'normal'}))];
+        const control = controls[0], preprocessor = flux ? controlMaps.get(control?.control_image_url) || 'none' : model;
+        if (zImage && (!['none', ...controlModes].includes(input.preprocess) || !Number.isFinite(input.control_scale) || input.control_scale < 0 || input.control_scale > 1 || controls.length)) {
+          return send(response, 422, { detail: 'Expected one Z-Image control image and a valid strength.' });
+        }
+        const appearance = input.reference_image_url;
+        if (appearance !== undefined && (!flux || typeof appearance !== 'string' || !appearance.startsWith('data:image/') ||
+          !Number.isFinite(input.reference_strength) || input.reference_strength < 0 || input.reference_strength > 1)) {
+          return send(response, 422, { detail: 'Expected one FLUX reference image and its strength.' });
+        }
+        if (flux && ((!controls.length && !appearance) || (union && union.path !== controlnetUnion) || normals.some(c => c.path !== normalControlnet) ||
+          controls.some(c => ![...controlModes,'normal'].includes(c.control_mode) || (c.conditioning_scale !== undefined && (!Number.isFinite(c.conditioning_scale) || c.conditioning_scale < 0 || c.conditioning_scale > 1)) ||
+          typeof c.control_image_url !== 'string' || (!controlMaps.has(c.control_image_url) && !c.control_image_url.startsWith('data:image/'))))) {
+          return send(response, 422, { detail: 'Expected valid ControlNet maps, modes and strengths.' });
+        }
         const images = Array.from({ length: count }, (_, index) => {
           const file = randomUUID(), url = `${origin}/outputs/${file}.png`;
-          const bytes = flux ? picture(`${input.prompt} ${id} ${index}`, width, height)
-            : model === poseModel ? posePicture(width, input.draw_mode === 'full-pose') : controlMapPicture(width, model === controlPreprocessors.canny);
+          const bytes = generation ? picture(`${input.prompt} ${id} ${index}`, width, height)
+            : model === poseModel ? posePicture(width, input.draw_mode === 'full-pose') : controlMapPicture(width, model);
           pngFiles.set(file, bytes);
-          if (!flux) controlMaps.set(url, model);
+          if (!generation) controlMaps.set(url, model);
           return { url, content_type: 'image/png', width, height };
         });
-        jobs.set(id, { model, at: Date.now(), cancelled: false, result: flux ? { images } : { image: images[0] } });
-        const details = flux ? { control_mode: control.control_mode, preprocessor, image_size: input.image_size, num_images: count }
+        jobs.set(id, { model, at: Date.now(), cancelled: false, result: generation ? { images, seed:input.seed ?? 0 } : { image: images[0] } });
+        const details = flux ? { control_mode:control?.control_mode, ...(appearance ? {reference_strength:input.reference_strength} : {}), ...(controls.length > 1 ? {controls:controls.map(c => [c.control_mode,c.conditioning_scale])} : {}), preprocessor, image_size: input.image_size, num_images: count }
+          : zImage ? { preprocess: input.preprocess, control_scale: input.control_scale, image_size: input.image_size, num_images: count }
           : { preprocessor, draw_mode: input.draw_mode, coarse: input.coarse };
         console.log(`${new Date().toISOString()} queued ${model} ${id} ${JSON.stringify(details)}`);
         return send(response, 200, { request_id: id, status_url: `${url}/status`, response_url: url, cancel_url: `${url}/cancel` });

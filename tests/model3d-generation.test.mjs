@@ -6,6 +6,28 @@ const node = (modeler, settings = {}) => ({ data: { modeler, ...settings } });
 const images = ['a', 'b', 'c', 'd'].map(nodeId => ({ nodeId }));
 const resolve = (modeler, settings, sources = images.slice(0, 1)) => resolveModel3d(node(modeler, settings), sources);
 
+test('Tripo lighting control uses a supported API for each version and input mode', () => {
+  for (const [modeler, version] of [['tripo', 'h3.1'], ['tripoSmart', 'p1'], ['tripoSmart', 'p2']]) {
+    for (const views of [false, true]) {
+      const settings = { meshVersion:version, meshInputs:views ? 'views' : 'separate', meshDelight:true };
+      const sources = images.slice(0, views ? 2 : 1), urls = sources.map(source => source.nodeId);
+      const result = resolve(modeler, settings, sources), input = model3dInput(result, urls, 0);
+      const onFal = version === 'p2' && !views;
+      assert.equal(result.provider, onFal ? 'fal' : 'tripo');
+      assert.equal(input.delight, true); assert.equal(input.texture_version, 'v3.5-20260815');
+      assert.equal(model3dOutputSettings(result).delight, true);
+      if (views) assert.deepEqual(input.inputs, [{ front:'a' }, { left:'b' }]);
+      else assert.equal(onFal ? input.image_url : input.input, 'a');
+      assert.equal(resolveModel3d(node(modeler, settings), sources, {tripoApi:false}).blocked, !onFal);
+      const off = resolve(modeler, {...settings, meshDelight:false}, sources);
+      assert.equal(model3dInput(off, urls).delight, version === 'p2' || (views && version === 'p1') ? false : undefined);
+      const bare = resolve(modeler, {...settings, meshTexture:'none'}, sources);
+      assert.equal(bare.applied.meshDelight, undefined); assert.equal(model3dInput(bare, urls).delight, undefined);
+    }
+  }
+  assert.equal(model3dInput(resolve('meshy', {meshDelight:true}), ['a']).delight, undefined);
+});
+
 test('3D estimates use each model and applied texture, geometry and quad settings', () => {
   for (const [modeler, price] of [['hunyuan', .375], ['trellis', .30], ['rodin', .40], ['tripo', .30], ['tripoSmart', 1.10]]) assert.equal(resolve(modeler).callUsd, price);
   for (const [texture, hd, p2, p1] of [['none', .20, 1, .40], ['standard', .30, 1.10, .50], ['detailed', .40, 1.20, .50], ['extreme', .40, 1.30, .50]]) {
@@ -32,7 +54,7 @@ test('face limits follow the applied model and topology, and P1 drops unsupporte
   assert.equal(p1.endpoint, 'tripo3d/p1/image-to-3d');
   assert.deepEqual(p1.unsupported, { meshTexture: 'clamped', meshPbr: 'unsupported', meshGeometry: 'unsupported', meshQuad: 'clamped' });
   assert.deepEqual(model3dInput(p1, ['front'], 65535), { image_url: 'front', texture: true, model_seed: 65535 });
-  assert.deepEqual(model3dOutputSettings(p1, 65535), { version: 'p1', texture: 'standard', quad: false, seed: 65535 });
+  assert.deepEqual(model3dOutputSettings(p1, 65535), { version: 'p1', texture: 'standard', delight: false, quad: false, seed: 65535 });
 });
 
 test('multiview puts front first and preserves empty slots even when connections are reversed', () => {
@@ -42,7 +64,7 @@ test('multiview puts front first and preserves empty slots even when connections
   assert.equal(resolved.endpoint, 'tripo3d/h3.1/multiview-to-3d');
   assert.deepEqual(resolved.calls.map(call => call.map(image => image.nodeId)), [['b', 'a'], ['b', 'a']]);
   assert.deepEqual(model3dInput(resolved, ['front', 'back'], 1).image_urls, ['front', '', 'back']);
-  assert.deepEqual(model3dOutputSettings(resolved, 1), { version: 'h3.1', texture: 'standard', pbr: true, geometry: 'standard', quad: true, views: 2, seed: 1 });
+  assert.deepEqual(model3dOutputSettings(resolved, 1), { version: 'h3.1', texture: 'standard', pbr: true, delight: false, geometry: 'standard', quad: true, views: 2, seed: 1 });
   // A model without views keeps the stored choice for later but makes one model per image now.
   const trellis = resolve('trellis', settings, images.slice(0, 2));
   assert.equal(trellis.blocked, false); assert.equal(trellis.views, false); assert.equal(trellis.applied.meshInputs, 'separate');
@@ -57,7 +79,7 @@ test('Smart Mesh multiview uses direct Tripo with named tokens and its P1-specif
   assert.equal(blocked.provider, 'tripo'); assert.equal(blocked.issues[0].reason, model3dReasons.viewsTripoKey);
   const p2 = resolveModel3d(node('tripoSmart', { ...views, meshQuad: true, meshTexture: 'detailed' }), sources, { tripoApi: true });
   assert.equal(p2.endpoint, 'tripo/P2-20260801/multiview-to-model');
-  assert.deepEqual(model3dInput(p2, ['F', 'B'], 42), { model: 'P2-20260801', inputs: [{ front: 'F' }, { back: 'B' }], texture: true, pbr: true, texture_quality: 'detailed', quad: true, model_seed: 42, texture_seed: 42 });
+  assert.deepEqual(model3dInput(p2, ['F', 'B'], 42), { model: 'P2-20260801', inputs: [{ front: 'F' }, { back: 'B' }], texture: true, pbr: true, texture_quality: 'detailed', texture_version: 'v3.5-20260815', delight: false, quad: true, model_seed: 42, texture_seed: 42 });
   const p1 = resolve('tripoSmart', { ...views, meshVersion: 'p1', meshTexture: 'none', meshFaces: 48 }, sources);
   assert.equal(p1.endpoint, 'tripo/P1-20260311/multiview-to-model');
   assert.equal(p1.usd, .8);
