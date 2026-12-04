@@ -725,7 +725,9 @@ export function runInputs(graph, nodeId) {
     const model3d = isModel3d(target), extract = isExtract(target), pose = isPose(target), controlnet = isControlNet(target);
     const limit = model3d ? maxModel3dImages : extract || pose || controlnet ? maxExtractImages : maxUpscaleImages;
     const pictures = ordered.filter(node => node.type === 'image').map(node => { const { mask, ...image } = imageReference(node); return image; });
-    if (!pictures.length) throw new Error(model3d ? 'Connect an image to turn into 3D.' : extract ? 'Connect an image to extract from.' : pose ? 'Connect an image to detect a pose.' : controlnet ? 'Connect a control image.' : 'Connect an image to upscale.');
+    // A Meshy 3D node with text and no image makes its model from that text (Text to 3D, src/model3d-generation.mjs).
+    const fromText = model3d && [modelers.meshy, modelers.meshySmart].includes(target.data.modeler) && !!target.data.text.trim();
+    if (!pictures.length && !fromText) throw new Error(model3d ? 'Connect an image to turn into 3D.' : extract ? 'Connect an image to extract from.' : pose ? 'Connect an image to detect a pose.' : controlnet ? 'Connect a control image.' : 'Connect an image to upscale.');
     if (pictures.length > limit) throw new Error(`Connect at most ${limit} images to one ${model3d ? '3D' : extract ? 'extract' : pose ? 'Pose' : controlnet ? 'ControlNet' : 'upscale'} node.`);
     return { target, ordered, images: pictures, context: [] };
   }

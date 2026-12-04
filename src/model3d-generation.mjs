@@ -24,6 +24,9 @@
 //   only; Multi-Image standard / 2k); should_remesh with topology and target_polycount 100–300,000; texture_model meshy-7
 //   with texture_resolution 2k / 4k / 8k. Credits (https://docs.meshy.ai/en/api/pricing): mesh 20 (7.1, 6) or 5 (6 Lite,
 //   T2.5, T2); +10 for 2K/4K textures, +15 for 8K; +5 for Ultra geometry. With the key, Meshy runs there; without it, on fal.
+// Text to 3D (https://docs.meshy.ai/en/api/v2/text-to-3d, read 2026-12-04) takes the same models, Smart Topology included,
+//   and the same settings and credits, from a `prompt` of at most 800 characters instead of images. With images, the
+//   same text goes as `texture_prompt` (at most 800, never with texture_image_url, which the board does not send).
 // The other fal models, read 2026-11-27:
 // https://fal.ai/models/fal-ai/hunyuan-3d/v3.1/pro/image-to-3d/llms.txt ($0.375; +$0.15 each for PBR, extra views and a custom
 //   face count; generate_type Geometry = no texture; face_count 40,000–1,500,000; front plus back/left/right views)
@@ -63,9 +66,11 @@ export const meshyVersions = Object.freeze({
   t2: { name: 'T2', tip: 'T2: much faster, up to 15,000 triangles, for quick tries and light assets. Same price as T2.5.', endpoint: 'meshy/t2/image-to-3d', textures: ['none', 'standard'], pbr: true, faces: [100, 15000], poses: true, meshyModel: 'meshy-t2', credits: 5 },
 });
 // A Meshy run on Meshy's own API, named by its ai_model, as the run and the output's Info panel show it.
-export const meshyApiEndpoint = (version, views = false) => `meshy-api/${meshyVersions[version].meshyModel}/${views ? 'multi-image' : 'image'}-to-3d`;
+export const meshyApiEndpoint = (version, views = false, text = false) => `meshy-api/${meshyVersions[version].meshyModel}/${text ? 'text' : views ? 'multi-image' : 'image'}-to-3d`;
 const meshyApiNames = Object.fromEntries(Object.entries(meshyVersions).flatMap(([version, spec]) => [[meshyApiEndpoint(version), `Meshy ${spec.name}`],
-  ...spec.views ? [[meshyApiEndpoint(version, true), `Meshy ${spec.name} multi-image`]] : []]));
+  [meshyApiEndpoint(version, false, true), `Meshy ${spec.name} text to 3D`], ...spec.views ? [[meshyApiEndpoint(version, true), `Meshy ${spec.name} multi-image`]] : []]));
+// Meshy's prompt and texture prompt limit.
+export const maxMeshyPrompt = 800;
 // Every model that comes in versions, by version key (keys are unique across models). `tip` is the Model button's tooltip,
 // from Tripo's model table (https://developers.tripo3d.ai/en/docs/models-and-versions) and Meshy's Smart Topology notes
 // (https://docs.meshy.ai/en/webapp/image-to-3d), read 2026-11-27.
@@ -152,6 +157,7 @@ const meshSettingChecks = {
   faces: value => integerIn(value, 1, maxFaces), views: value => integerIn(value, 2, 4), seed: value => integerIn(value, 0, 65535),
   resolution: value => meshResolutions.includes(value), tier: value => typeof value === 'string' && Object.hasOwn(rodinTiers, value), pose: value => ['a-pose', 't-pose'].includes(value),
   detail: value => meshyDetails.includes(value), optimize: value => typeof value === 'boolean', textureResolution: value => meshyTextureResolutions.includes(value),
+  prompt: value => typeof value === 'string' && !!value.trim() && value.length <= maxMeshyPrompt, texturePrompt: value => typeof value === 'string' && !!value.trim() && value.length <= maxMeshyPrompt,
 };
 export function validateMeshSettings(settings) {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)
@@ -164,6 +170,9 @@ export const model3dReasons = Object.freeze({
   viewsTripoKey: 'Smart Mesh views run on Tripo’s own API, and this site has no Tripo API key yet.',
   delightTripoKey: 'This model needs a Tripo API key to remove lighting. With fal, choose Smart Mesh P2 and Each image.',
   meshyKey: 'This Meshy model runs on Meshy’s own API, and this site has no Meshy API key yet.',
+  meshyText: 'Meshy Text to 3D runs on Meshy’s own API, and this site has no Meshy API key yet. Connect an image to use Meshy.',
+  meshyNone: 'Connect an image, or write what to make.',
+  meshyLong: 'Keep the Meshy prompt to 800 characters.',
   viewsDuplicate: 'Each view can be used only once.',
   none: 'Connect an image to turn into 3D.',
   many: 'Connect at most 4 images to one 3D node.',
@@ -203,7 +212,9 @@ export function resolveModel3d(node, images = [], { tripoApi = true, meshyApi = 
   if (data.meshViews !== undefined) requested.meshViews = data.meshViews;
   const versions = model3dVersions(modeler), version = versions.includes(requested.meshVersion) ? requested.meshVersion : versions[0];
   // Views someone chose on another model stay stored for when they switch back; a model without views uses Each image.
-  const spec = versions.length ? model3dVersionSpecs[version] : modelSpecs[modeler], views = requested.meshInputs === 'views' && !!spec.views;
+  // Meshy with no image connected makes the model from the node's own text (Text to 3D); with images that text is its texture prompt.
+  const meshy = modeler === modelers.meshy || modeler === modelers.meshySmart, prompt = meshy && typeof data.text === 'string' ? data.text.trim() : '', text = meshy && !images.length && !!prompt;
+  const spec = versions.length ? model3dVersionSpecs[version] : modelSpecs[modeler], views = !text && requested.meshInputs === 'views' && !!spec.views;
   const smartViews = views && modeler === modelers.tripoSmart;
   const directDelight = tripo && version !== 'p2' && requested.meshTexture !== 'none' && requested.meshDelight === true;
   const direct = meshyApi && !!spec.meshyModel, provider = direct ? 'meshy' : smartViews || directDelight ? 'tripo' : 'fal';
@@ -250,7 +261,9 @@ export function resolveModel3d(node, images = [], { tripoApi = true, meshyApi = 
   const frontId = frontOnly && (images.find(image => node.data.meshViews?.[image.nodeId] === 'front') || images[0])?.nodeId;
   const inputs = views && roles ? viewInputs(node, images) : views && frontOnly ? images.map(image => ({ ...image, view: image.nodeId === frontId ? 'front' : 'other' })) : images;
   if (provider === 'tripo' && !tripoApi) issue(smartViews ? model3dReasons.viewsTripoKey : model3dReasons.delightTripoKey);
-  if (!inputs.length) issue(model3dReasons.none);
+  if (text && !meshyApi) issue(model3dReasons.meshyText);
+  if ((text || direct) && prompt.length > maxMeshyPrompt) issue(model3dReasons.meshyLong);
+  if (!inputs.length && !text) issue(meshy && meshyApi ? model3dReasons.meshyNone : model3dReasons.none);
   if (inputs.length > maxModel3dImages) issue(model3dReasons.many, inputs);
   if (spec.meshyOnly && !meshyApi) issue(model3dReasons.meshyKey);
   if (views) {
@@ -265,13 +278,15 @@ export function resolveModel3d(node, images = [], { tripoApi = true, meshyApi = 
     } else if (frontOnly) applied.meshViews = frontId ? { [frontId]: 'front' } : {};
     else if (spec.views) applied.meshViews = Object.fromEntries(inputs.map((input, index) => [input.nodeId, meshViews[index] || 'right']));
   }
-  // One call per image (or one for all views), repeated for the number of models.
-  const groups = views ? (inputs.length ? [roles ? [...inputs].sort((a, b) => meshViews.indexOf(a.view) - meshViews.indexOf(b.view)) : frontOnly ? [...inputs].sort((a, b) => Number(b.view === 'front') - Number(a.view === 'front')) : inputs] : []) : inputs.map(input => [input]);
+  // One call per image (or one for all views, or one from text), repeated for the number of models.
+  const groups = text ? [[]] : views ? (inputs.length ? [roles ? [...inputs].sort((a, b) => meshViews.indexOf(a.view) - meshViews.indexOf(b.view)) : frontOnly ? [...inputs].sort((a, b) => Number(b.view === 'front') - Number(a.view === 'front')) : inputs] : []) : inputs.map(input => [input]);
   const calls = Array.from({ length: applied.meshCount }, () => groups).flat();
-  const endpoint = direct ? meshyApiEndpoint(version, views) : provider === 'tripo' ? `tripo/${spec.tripoModel}/${views ? 'multiview' : 'image'}-to-model` : tripo ? `${spec.path}/${views && spec.views ? 'multiview' : 'image'}-to-3d`
+  const endpoint = direct ? meshyApiEndpoint(version, views, text) : provider === 'tripo' ? `tripo/${spec.tripoModel}/${views ? 'multiview' : 'image'}-to-model` : tripo ? `${spec.path}/${views && spec.views ? 'multiview' : 'image'}-to-3d`
     : views && spec.viewsEndpoint ? spec.viewsEndpoint : spec.endpoint || model3dModels[modeler];
   const callUsd = model3dCallUsd(modeler, applied, provider), usd = Math.round(calls.length * callUsd * 10000) / 10000;
-  return { modeler, tripo, provider, version: applied.meshVersion, spec, faceRange, endpoint, requested, applied, unsupported, inputs, views, calls, issues, blocked: !!issues.length, callUsd, usd };
+  // The text Meshy gets: the model's description in Text to 3D, else a texture prompt for a textured model on its API.
+  const meshyPrompt = text ? prompt : direct && prompt && applied.meshTexture !== 'none' ? prompt : undefined;
+  return { modeler, tripo, provider, version: applied.meshVersion, spec, faceRange, endpoint, requested, applied, unsupported, inputs, views, text, prompt: meshyPrompt, calls, issues, blocked: !!issues.length, callUsd, usd };
 }
 
 // The counts Rodin offers for the node's tier and topology, for its polycount list.
@@ -300,7 +315,8 @@ export function model3dInput(resolved, urls, seed) {
   }
   if (resolved.provider === 'meshy') {
     // Meshy's own API: image data URIs, front first. Its quads survive only in FBX (a GLB stores triangles).
-    const textured = a.meshTexture !== 'none', input = { ...(views ? { image_urls: urls } : { image_url: urls[0] }), ai_model: spec.meshyModel, should_texture: textured };
+    const textured = a.meshTexture !== 'none', input = { ...(resolved.text ? { prompt: resolved.prompt } : views ? { image_urls: urls } : { image_url: urls[0] }), ai_model: spec.meshyModel, should_texture: textured };
+    if (!resolved.text && resolved.prompt) input.texture_prompt = resolved.prompt;
     if (textured) Object.assign(input, { texture_model: 'meshy-7', enable_pbr: !!a.meshPbr, texture_resolution: a.meshTextureResolution });
     if (a.meshDetail) input.geometry_resolution = a.meshDetail;
     if (spec.optimize) input.should_remesh = a.meshOptimize;
@@ -348,5 +364,6 @@ export function model3dOutputSettings(resolved, seed) {
   return Object.fromEntries(Object.entries({ version: applied.meshVersion, texture: applied.meshTexture, pbr: applied.meshPbr, delight: applied.meshDelight, geometry: applied.meshGeometry, quad: resolved.spec.quad || resolved.tripo ? applied.meshQuad : undefined,
     faces: applied.meshFaces === 'auto' ? undefined : applied.meshFaces, views: resolved.views && resolved.spec.views ? resolved.inputs.length : undefined,
     resolution: applied.meshResolution, tier: applied.meshTier, pose: applied.meshPose === 'as-is' ? undefined : applied.meshPose, seed,
-    detail: applied.meshDetail, optimize: applied.meshOptimize, textureResolution: applied.meshTextureResolution }).filter(([, value]) => value !== undefined));
+    detail: applied.meshDetail, optimize: applied.meshOptimize, textureResolution: applied.meshTextureResolution,
+    ...(resolved.text ? { prompt: resolved.prompt } : { texturePrompt: resolved.prompt }) }).filter(([, value]) => value !== undefined));
 }

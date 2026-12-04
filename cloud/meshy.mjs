@@ -5,7 +5,8 @@ import { meshyCreditUsd } from '../src/model3d-generation.mjs';
 // Meshy's own API v2 with the site's MESHY_API_KEY (https://docs.meshy.ai/en/api/v2, read 2026-12-04). A create answers
 // 202 with the task; GET /tasks/{id} is polled after its Retry-After (5 s when missing) until SUCCEEDED, FAILED or
 // CANCELED. A finished task reports `consumed_credits` (0 when it failed: Meshy refunds it) and its signed result links,
-// which stop working three days after it finished, so results are copied to R2 at once. DELETE refunds a PENDING task.
+// which stop working three days after it finished (Text to 3D reports no expiry but deletes its files then too), so results
+// are copied to R2 at once. DELETE refunds a PENDING task.
 // Errors are { type, code, message } (https://docs.meshy.ai/en/api/v2/errors). Pro allows 20 requests a second and 10
 // tasks at once.
 const defaultEndpoint = 'https://api.meshy.ai/openapi/v2', defaultPollMs = 5000, maxAttempts = 5, maxWaitMs = 14 * 60 * 1000;
@@ -131,9 +132,10 @@ export function meshyClient({ key, endpoint: override, signal = AbortSignal.time
   }
 
   return {
-    // `kind`: image-to-3d, multi-image-to-3d or remesh (https://docs.meshy.ai/en/api/v2/remesh).
+    // `kind`: image-to-3d, multi-image-to-3d, text-to-3d (https://docs.meshy.ai/en/api/v2/text-to-3d) or remesh
+    // (https://docs.meshy.ai/en/api/v2/remesh).
     async create(kind, input) {
-      if (!['image-to-3d', 'multi-image-to-3d', 'remesh'].includes(kind)) throw new Error('Unknown Meshy task.');
+      if (!['image-to-3d', 'multi-image-to-3d', 'text-to-3d', 'remesh'].includes(kind)) throw new Error('Unknown Meshy task.');
       const { body } = await request('/' + kind, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
       if (!token(body?.id)) throw new NanoError('upstream', 'Meshy returned no task ID.');
       return body.id;

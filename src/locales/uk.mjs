@@ -2167,6 +2167,11 @@ export default {
   '{count} model left out: this node takes at most {max}.': ['Не під’єднано {count} модель: цей вузол бере не більше {max}.', 'Не під’єднано {count} моделі: цей вузол бере не більше {max}.', 'Не під’єднано {count} моделей: цей вузол бере не більше {max}.', 'Не під’єднано {count} моделі: цей вузол бере не більше {max}.'],
   '{count} input left out: this node takes at most {max}.': ['Не під’єднано {count} вхід: цей вузол бере не більше {max}.', 'Не під’єднано {count} входи: цей вузол бере не більше {max}.', 'Не під’єднано {count} входів: цей вузол бере не більше {max}.', 'Не під’єднано {count} входу: цей вузол бере не більше {max}.'],
   // Meshy on its own API (cloud/meshy.mjs).
+  "Model prompt": "Опис моделі",
+  "Texture prompt": "Опис текстури",
+  "Meshy Text to 3D runs on Meshy’s own API, and this site has no Meshy API key yet. Connect an image to use Meshy.": "Meshy Text to 3D працює через власний API Meshy, а на цьому сайті ще немає ключа Meshy API. Під’єднайте зображення, щоб скористатися Meshy.",
+  "Connect an image, or write what to make.": "Під’єднайте зображення або опишіть, що створити.",
+  "Keep the Meshy prompt to 800 characters.": "Опис для Meshy має бути не довшим за 800 символів.",
   "Detail": "Деталізація",
   "Ultra 2K": "Ultra 2K",
   "Ultra 4K": "Ultra 4K",

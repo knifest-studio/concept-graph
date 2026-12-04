@@ -380,3 +380,109 @@ runtimeTest('a high-poly Meshy model over the board’s limit fails clearly and 
   assert.equal(readCloudGraph(boardRoom.document).nodes.find(node => node.data.runId === fal.run.id).data.meshyTask, undefined);
   assert.deepEqual(directory.spending(lead.email).daily.map(({ provider }) => provider).sort(), ['fal', 'meshy']);
 });
+
+test('a Meshy node without images makes its model from its own text, and with images that text is the texture prompt', () => {
+  const words = 'A brass courier robot with a satchel';
+  const text = resolveModel3d(prompt({ text: ` ${words} `, meshDetail: '4k', meshOptimize: false, meshInputs: 'views', meshPose: 'a-pose' }), [], { meshyApi: true });
+  assert.equal(text.text, true); assert.equal(text.provider, 'meshy'); assert.equal(text.endpoint, 'meshy-api/meshy-7.1/text-to-3d'); assert.equal(text.views, false);
+  assert.deepEqual(text.calls, [[]]); assert.equal(text.callUsd, .70); assert.deepEqual(text.issues, []);
+  assert.deepEqual(model3dInput(text, []), { prompt: words, ai_model: 'meshy-7.1', should_texture: true, texture_model: 'meshy-7', enable_pbr: true, texture_resolution: '2k',
+    geometry_resolution: '4k', should_remesh: false, pose_mode: 'a-pose', target_formats: ['glb'] });
+  assert.equal(model3dOutputSettings(text).prompt, words);
+  // Smart Topology takes text too; 6 Lite untextured is the cheapest.
+  const smart = resolveModel3d(prompt({ text: words, modeler: 'meshySmart', meshCount: 2 }), [], { meshyApi: true });
+  assert.equal(smart.endpoint, 'meshy-api/meshy-t2.5/text-to-3d'); assert.equal(smart.calls.length, 2); assert.equal(smart.usd, .60);
+  assert.equal(resolveModel3d(prompt({ text: words, meshVersion: 'v6-lite', meshTexture: 'none' }), [], { meshyApi: true }).callUsd, .10);
+  // With images the text is a texture prompt, sent only for a textured model on Meshy's API.
+  const textured = resolveModel3d(prompt({ text: 'weathered brass, green patina' }), one, { meshyApi: true });
+  assert.equal(textured.text, false); assert.equal(model3dInput(textured, [image]).texture_prompt, 'weathered brass, green patina');
+  assert.equal(model3dOutputSettings(textured).texturePrompt, 'weathered brass, green patina');
+  const views = resolveModel3d(prompt({ text: 'patina', meshInputs: 'views' }), two, { meshyApi: true });
+  assert.equal(model3dInput(views, [image, image]).texture_prompt, 'patina');
+  assert.equal('texture_prompt' in model3dInput(resolveModel3d(prompt({ text: 'patina', meshTexture: 'none' }), one, { meshyApi: true }), [image]), false);
+  assert.equal('texture_prompt' in model3dInput(resolveModel3d(prompt({ text: 'patina' }), one), [image]), false);
+  // 800 characters at most; no text and no image, or text without the key, say what to do.
+  assert.deepEqual(resolveModel3d(prompt({ text: 'x'.repeat(801) }), [], { meshyApi: true }).issues.map(issue => issue.reason), [model3dReasons.meshyLong]);
+  assert.deepEqual(resolveModel3d(prompt({ text: 'x'.repeat(801) }), one, { meshyApi: true }).issues.map(issue => issue.reason), [model3dReasons.meshyLong]);
+  assert.equal(resolveModel3d(prompt({ text: 'x'.repeat(800) }), [], { meshyApi: true }).blocked, false);
+  assert.deepEqual(resolveModel3d(prompt({ text: words }), []).issues.map(issue => issue.reason), [model3dReasons.meshyText]);
+  assert.deepEqual(resolveModel3d(prompt({}), [], { meshyApi: true }).issues.map(issue => issue.reason), [model3dReasons.meshyNone]);
+  assert.deepEqual(resolveModel3d(prompt({ modeler: 'tripo', text: words }), []).issues.map(issue => issue.reason), [model3dReasons.none]);
+  // The card's Info names the Text to 3D run and shows its prompt.
+  const node = { id: 'm', type: 'model', position: { x: 0, y: 0 }, data: { asset: '11111111-1111-1111-1111-111111111111.glb', name: 'A brass courier 3D', meshSettings: model3dOutputSettings(text), meshyTask: { id: 'task', at: 1 } } };
+  validateGraph({ nodes: [node], edges: [] });
+  const rows = Object.fromEntries(modelInfo(node).map(row => [row.key, row.value]));
+  assert.equal(rows.model, 'Meshy 7.1 text to 3D'); assert.equal(rows.prompt, words);
+  assert.throws(() => validateGraph({ nodes: [{ ...node, data: { ...node.data, meshSettings: { ...node.data.meshSettings, prompt: 'x'.repeat(801) } } }], edges: [] }), /Invalid 3D mesh settings/);
+});
+
+test('the fake Meshy checks Text to 3D and texture prompts as the API does', async t => {
+  t.mock.method(console, 'log', () => {});
+  const client = meshyClient({ key: 'fake', endpoint: origin, fetcher: stand(fakeMeshyHandler({ delay: 0 })) }), costs = [];
+  const made = await client.wait(await client.create('text-to-3d', { prompt: 'A lantern', ai_model: 'meshy-6-lite', should_texture: false, target_formats: ['glb'] }), usd => costs.push(usd));
+  assert.match(made.url, /cube\.glb/); assert.deepEqual(costs, [.1]);
+  for (const [kind, input, code] of [['text-to-3d', { prompt: 'x'.repeat(801), should_texture: false }, /parameter_out_of_range/], ['text-to-3d', { should_texture: false }, /parameter_missing/],
+    ['text-to-3d', { prompt: 'A lantern', ai_model: 'meshy-6-lite', remove_lighting: false, should_texture: false }, /parameters_conflict/],
+    ['text-to-3d', { prompt: 'A lantern', ai_model: 'meshy-6', texture_model: 'meshy-n1' }, /parameter_missing/], ['text-to-3d', { prompt: 'A lantern', image_url: image, should_texture: false }, /parameter_unknown/],
+    ['image-to-3d', { image_url: image, texture_model: 'meshy-7', texture_prompt: 'x'.repeat(801) }, /parameter_out_of_range/],
+    ['image-to-3d', { image_url: image, texture_model: 'meshy-7', texture_prompt: 'rust', texture_image_url: image }, /parameters_conflict/]]) {
+    await assert.rejects(client.create(kind, input), error => code.test(error.code), JSON.stringify(input).slice(0, 80));
+  }
+});
+
+runtimeTest('a board makes a Meshy model from text, remeshes it by its task, and sends a texture prompt with images', async t => {
+  t.mock.method(console, 'log', () => {});
+  const app = cloudSetup(t, { MESHY_API_KEY: 'fake-meshy', MESHY_ENDPOINT: origin, FAL_KEY: '' }), { boardRoom, board } = app;
+  await boardRoom.setName(board.id);
+  const requests = [], meshy = stand(fakeMeshyHandler({ delay: 0 }), requests);
+  t.mock.method(globalThis, 'fetch', async (url, init) => meshy(url, init));
+  const words = 'A brass courier robot with a leather satchel, game asset';
+  app.add([prompt({ text: words, meshQuad: true, meshFaces: 20000 }, 'text3d')]);
+  const started = await boardRoom.startNano({ nodeId: 'text3d', requester: lead, siteOrigin: site });
+  assert.ok(started.run, started.error); await app.settle();
+  let graph = readCloudGraph(boardRoom.document);
+  const run = graph.runs.find(item => item.id === started.run.id), made = graph.nodes.find(node => node.data.runId === run.id);
+  assert.equal(run.status, 'completed'); assert.equal(run.model, 'meshy-api/meshy-7.1/text-to-3d');
+  assert.deepEqual(requests.find(request => request.path === '/openapi/v2/text-to-3d').body, { prompt: words, ai_model: 'meshy-7.1', should_texture: true, texture_model: 'meshy-7', enable_pbr: true,
+    texture_resolution: '2k', geometry_resolution: 'standard', should_remesh: true, topology: 'quad', target_polycount: 20000, target_formats: ['glb', 'fbx'] });
+  assert.match(made.data.asset, /\.fbx$/); assert.equal(made.data.name, 'A brass courier robot with a leather satchel, game asset 3D'); assert.equal(made.data.source, undefined);
+  assert.equal(made.data.meshSettings.prompt, words); assert.equal(made.data.usd, .6); assert.ok(made.data.poster);
+  // Optimize it again from Meshy's own copy.
+  app.add([{ id: 'opt', type: 'text', position: { x: 900, y: 0 }, data: { text: '', task: 'retopo', retopoProvider: 'meshy', retopoTopology: 'triangle', retopoPreset: 'low' } }], [{ id: 'm-opt', source: made.id, target: 'opt' }]);
+  requests.length = 0;
+  const remesh = await boardRoom.startNano({ nodeId: 'opt', requester: lead, siteOrigin: site }); await app.settle();
+  assert.equal(boardRoom.document.getMap('runs').get(remesh.run.id).status, 'completed');
+  assert.deepEqual(requests.find(request => request.path === '/openapi/v2/remesh').body, { input_task_id: made.data.meshyTask.id, topology: 'triangle', decimation_mode: 4, target_formats: ['glb'] });
+  // With an image, the same field is the texture prompt.
+  app.add([prompt({ text: 'weathered brass with green patina' }, 'img3d')], [{ id: 'i-img', source: 'i', target: 'img3d' }]);
+  requests.length = 0;
+  const textured = await boardRoom.startNano({ nodeId: 'img3d', requester: lead, siteOrigin: site }); await app.settle();
+  graph = readCloudGraph(boardRoom.document);
+  assert.equal(graph.runs.find(item => item.id === textured.run.id).status, 'completed');
+  const body = requests.find(request => request.path === '/openapi/v2/image-to-3d').body;
+  assert.equal(body.texture_prompt, 'weathered brass with green patina'); assert.match(body.image_url, /^data:image\/png/); assert.equal(body.prompt, undefined);
+  assert.equal(graph.nodes.find(node => node.data.runId === textured.run.id).data.meshSettings.texturePrompt, 'weathered brass with green patina');
+  // Without the Meshy key a text-only node is refused before anything is reserved.
+  delete app.env.MESHY_API_KEY;
+  const refused = await boardRoom.startNano({ nodeId: 'text3d', requester: lead, siteOrigin: site });
+  assert.deepEqual([refused.status, refused.error], [400, model3dReasons.meshyText]);
+});
+
+test('MCP adds and edits Meshy Text to 3D and texture prompts', () => {
+  const boardId = '11111111-1111-1111-1111-111111111111', imageNode = { id: 'i', type: 'image', position: { x: 0, y: 0 }, data: { asset: '12345678-1234-1234-1234-123456789abc.png' } };
+  const graph = { nodes: [imageNode], edges: [], groups: [], runs: [] }, run = (name, args, prepared, from = graph) => {
+    const tool = toolByName.get(name), input = { boardId, ...args };
+    checkArgs(input, tool.inputSchema);
+    return runBoardTool(tool, { graph: from, args: input, prepared, templates: [], revision: 'test' });
+  };
+  const keys = { fal: true, tripo: false, meshy: true };
+  const added = run('add_model3d_node', { modeler: 'meshy', text: 'A lantern', settings: { version: 'v6' } }, keys);
+  assert.equal(added.result.generation.text, true); assert.equal(added.result.generation.endpoint, 'meshy-api/meshy-6/text-to-3d'); assert.equal(added.result.generation.callUsd, .6);
+  assert.equal(added.graph.nodes.find(node => node.id === added.result.nodeId).data.text, 'A lantern');
+  assert.throws(() => checkArgs({ boardId, modeler: 'meshy', text: 'x'.repeat(801) }, toolByName.get('add_model3d_node').inputSchema));
+  assert.throws(() => run('add_model3d_node', { modeler: 'meshy', text: 'A lantern' }, { ...keys, meshy: false }), /Meshy Text to 3D runs on Meshy’s own API/);
+  const connected = { ...added.graph, edges: [{ id: 'i-3d', source: 'i', target: added.result.nodeId }] };
+  const edited = run('update_node', { nodeId: added.result.nodeId, text: 'rusty iron' }, keys, connected);
+  assert.equal(edited.result.generation.text, false); assert.equal(edited.result.generation.prompt, 'rusty iron'); assert.equal(edited.result.generation.endpoint, 'meshy-api/meshy-6/image-to-3d');
+  assert.match(toolByName.get('get_board').description, /Text to 3D prompt/);
+});
