@@ -12,7 +12,7 @@ import { signVideoInput } from './auth.mjs';
 import { YServer } from 'y-partyserver';
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, getState } from 'yjs';
 import { boardStats } from './board-stats.mjs';
-import { assetPattern, imageFormat, imageTypes } from './assets.mjs';
+import { assetPattern, imageFormat, imageTypes, readBody } from './assets.mjs';
 import { base64, stopsKey, describeCost, describeEstimate, describeModel, describeResult, NanoError, nanoCost, nanoEstimate, nanoModel, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, readImageResponse, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from './nano-banana.mjs';
 import { gptDescribeCost, gptDescribeEstimate, gptDescribeModel, gptDescribeRequest, gptDescribeResult } from './gpt-describe.mjs';
 import { forbiddenRetryDelays, gptImageCost, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, providerFailure, retriesForbidden, serverPlace } from './gpt-image.mjs';
@@ -32,6 +32,7 @@ import { falModel3d, model3dFile, model3dPoster, model3dRequest, storeGeneratedM
 import { tripoClient } from './tripo.mjs';
 import { meshyClient, meshyTooLarge } from './meshy.mjs';
 import { meshyToolRequest, meshyToolSourceProblem, runMeshyTool } from './meshy-tools.mjs';
+import { splitGlbParts } from '../src/glb-parts.mjs';
 import { isMeshyTool, meshyToolTask, meshyToolOutputSettings } from '../src/meshy-tools.mjs';
 import { falInput, falUpscale, nanoContent, nanoFrame, nanoUpscaleFormat, nanoUpscalePrompt, upscaleCost, upscaleEstimate, upscaleFactor, upscaleModels, upscaleRequest, upscaleSettings } from './upscale.mjs';
 import { backupKey, expiredVersions, keyOf, listAll, pack, removedMany, restoreDocument, shownVersion, unpack, versionEvery, versionKey, versionMetadata, versionPrefixes } from './versions.mjs';
@@ -870,6 +871,12 @@ export class BoardRoom extends YServer {
     }
   }
 
+  // What Meshy's Convert needs from a model card (cloud/meshy-tools.mjs meshyConvert).
+  modelCard(nodeId) {
+    const node = readCloudGraph(this.document).nodes.find(item => item.id === nodeId && item.type === 'model');
+    return node ? { asset: node.data.asset, name: node.data.name, ...(node.data.meshyTask ? { meshyTask: node.data.meshyTask } : {}) } : null;
+  }
+
   // Which direct 3D APIs the site has keys for; the rest of 3D runs on fal.
   model3dApis() { return { tripoApi: !!this.env.TRIPO_API_KEY, meshyApi: !!this.env.MESHY_API_KEY }; }
 
@@ -970,18 +977,42 @@ export class BoardRoom extends YServer {
     const made = await runMeshyTool({ env: this.env, resolved, siteOrigin, signal,
       started: () => { this.startedModelCall(job, index, signal); begin(); },
       onQueued: () => { result.usd = Math.max(result.usd, job.estimates[index]); }, onCost: usd => { result.usd = usd; } });
-    for (const [slot, output] of made.outputs.entries()) {
+    if (made.report) job.report = made.report;
+    let slot = index * resolved.outputs;
+    for (const output of made.outputs) {
+      if (output.split && await this.placeMeshyParts(job, index, result, signal, made, output, source)) continue;
       let fbx;
       if (output.fbx) {
         try { fbx = (await this.withModel3dLane(signal, model3dMemoryBytes(0), async () => storeGeneratedModel(await made.getFile(output.fbx), this.env.FILES, crypto.randomUUID(), signal))).asset; }
         catch (cause) { if (signal.aborted) throw cause; console.error('Could not store the Meshy FBX:', cause); }
       }
-      const suffix = output.suffix;
-      await this.saveModelResult(job, index * resolved.outputs + slot, result, signal, output, made.getFile, source.poster, {
-        name: source.label.slice(0, 120 - suffix.length) + suffix, toolSettings: meshyToolOutputSettings(resolved), source: { nodeId: source.nodeId, name: source.label },
+      const suffix = output.suffix, label = source.label || 'Image';
+      await this.saveModelResult(job, slot++, result, signal, output, made.getFile, source.poster || (source.kind === 'model' ? undefined : source.asset), {
+        name: label.slice(0, 120 - suffix.length) + suffix, toolSettings: { ...meshyToolOutputSettings(resolved), ...(output.report ? { report: output.report } : {}) },
+        source: { nodeId: source.nodeId, name: label },
         ...(fbx?.endsWith('.fbx') ? { fbx } : {}), ...(output.animated ? { animated: true } : {}), ...(output.meshyRig ? { meshyRig: output.meshyRig } : {}),
       });
     }
+  }
+
+  // Auto Split's one file of parts becomes a card per part (src/glb-parts.mjs). The file is read whole, so only one up to
+  // 24 MB is cut; a larger or unsplittable one stays a single card, which the caller places.
+  async placeMeshyParts(job, index, result, signal, made, output, source) {
+    const limit = 24 * 1024 * 1024, parts = await this.withModel3dLane(signal, 2 * limit, async () => {
+      try { return splitGlbParts(await readBody(await made.getFile(output.url), limit)); }
+      catch (cause) { if (signal.aborted) throw cause; return null; }
+    });
+    if (!parts) return false;
+    const runs = this.document.getMap('runs'), run = runs.get(job.run.id);
+    if (run) this.document.transact(() => runs.set(run.id, { ...run, outputCount: parts.length }), origin);
+    const { resolved } = job.request, settings = meshyToolOutputSettings(resolved);
+    for (const [number, part] of parts.entries()) {
+      const suffix = ` ${part.name}`, label = source.label;
+      await this.saveModelResult(job, number, result, signal, { url: `part:${number}`, ...(output.thumbnail ? { thumbnail: output.thumbnail } : {}), meshyTask: output.meshyTask },
+        url => url === `part:${number}` ? new Response(part.bytes) : made.getFile(url), source.poster, {
+          name: label.slice(0, 120 - suffix.length) + suffix, toolSettings: { ...settings, part: number + 1 }, source: { nodeId: source.nodeId, name: label } });
+    }
+    return true;
   }
 
   async saveModelResult(job, index, result, signal, model, getFile, poster, fields) {
@@ -1367,7 +1398,7 @@ export class BoardRoom extends YServer {
       primary?.release();
       this.nanoJobs.delete(run.id);
       const current = this.document.getMap('runs').get(run.id);
-      this.writeRun(run.id, { ...(job.cancelled ? { status: 'cancelled' } : outcome), count: current?.outputIds?.length || 0 });
+      this.writeRun(run.id, { ...(job.cancelled ? { status: 'cancelled' } : outcome), count: current?.outputIds?.length || 0, ...(job.report ? { report: job.report } : {}) });
       this.foldRun(run.id);
       // An extract counts one daily image per image it cut something out of, however many things it found there.
       const settled = job.reservations.map((id, index) => ({ id, images: request.extract || request.tool ? Math.min(1, results[index].placed) : results[index].placed, usd: results[index].usd }));

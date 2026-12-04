@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { cubeGlb } from '../tests/fixtures/cube-glb.mjs';
+import { cubeGlb, editCubeGlb } from '../tests/fixtures/cube-glb.mjs';
 import { picture } from './fake-image.mjs';
 import { meshyCredits, meshyVersions } from '../src/model3d-generation.mjs';
 
@@ -31,7 +31,15 @@ const toolRoutes = {
   'rigging/check': { type: 'rig-check', fields: ['input_task_id'] },
   animations: { type: 'animate', fields: ['rig_task_id', 'action_id', 'action_ids', 'motion_task_id', 'post_process'] },
   'text-to-motion': { type: 'text-to-motion', fields: ['prompt', 'duration', 'mode'] },
+  'uv-unwrap': { type: 'uv-unwrap', fields: ['input_task_id', 'model_url'] },
+  'print/split': { type: 'print-split', fields: ['input_task_id', 'mode', 'prompt', 'target_formats', 'layout', 'keep_texture', 'connectors', 'connector_type', 'connector_size', 'connector_height'] },
+  'print/repair': { type: 'print-repair', fields: ['input_task_id', 'model_url', 'printer_type', 'intended_print_height_mm', 'intended_print_longest_side_mm', 'thumbnail_resolution'] },
+  'print/analyze': { type: 'print-analyze', fields: ['input_task_id', 'model_url', 'printer_type', 'intended_print_height_mm', 'intended_print_longest_side_mm'] },
+  relief: { type: 'relief', fields: ['image_url', 'variant', 'should_generate_model', 'size_mm', 'carving_mode', 'carving_depth_mm', 'remove_base', 'removal_threshold', 'base_thickness_mm', 'bend_mode', 'bend_axis', 'bend_angle', 'mesh_resolution', 'target_formats', 'color_mapping'] },
+  convert: { type: 'convert', fields: ['input_task_id', 'model_url', 'target_formats'] },
 };
+// Auto Split's answer: one GLB with two parts, as two named root nodes.
+export const partsGlb = () => editCubeGlb(document => { document.nodes = [{ mesh: 0, name: 'Body' }, { mesh: 0, name: 'Arm', translation: [3, 0, 0] }]; document.scenes = [{ nodes: [0, 1] }]; });
 const skeletons = ['meshyrig', 'mixamo', 'ue5_mannequin', 'max_biped', 'unity_humanoid', 'maya_human_ik', 'blender_rigify_basic_human', 'cc5_hd_neutral_base', 'daz_genesis9'];
 // A few library moves, in Meshy's shape (https://docs.meshy.ai/api/v2/animation#list-animations).
 export const fakeLibrary = Object.freeze([
@@ -107,6 +115,46 @@ function toolProblem(route, input, tasks) {
     if (post !== undefined && (!['change_fps', 'fbx2usdz', 'extract_armature'].includes(post?.operation_type) || (post.fps !== undefined && ![24, 25, 30, 60].includes(post.fps)))) return ['parameter_invalid_value', 'Invalid post_process.'];
     return [null, 3 * Math.max(1, ids.length)];
   }
+  if (route === 'uv-unwrap') {
+    const code = oneModel()?.[0] || byTask(task => withPreview.has(task.type));
+    if (code) return [code, 'The model can’t be unwrapped.'];
+    if (input.model_url !== undefined && !/^https?:\/\/[^?#]+\.glb(\?|$)/.test(input.model_url)) return ['input_file_invalid', 'UV Unwrap takes a GLB.'];
+    return [null, 5];
+  }
+  if (route === 'print/split') {
+    const meshy67 = task => ['image-to-3d', 'multi-image-to-3d', 'text-to-3d'].includes(task.type) ? !['meshy-t2', 'meshy-t2.5', 'meshy-smart-topology-latest'].includes(task.input.ai_model)
+      : ['retexture', 'remesh'].includes(task.type) && task.input.input_task_id !== undefined && meshy67(tasks.get(task.input.input_task_id) || { type: '' });
+    const code = typeof input.input_task_id !== 'string' ? 'parameter_missing' : succeeded(tasks, input.input_task_id, meshy67);
+    if (code) return [code, 'Auto Split takes a Meshy 6 or 7 model task.'];
+    if (input.mode !== undefined && !['auto', 'by_parts', 'by_color'].includes(input.mode)) return ['parameter_invalid_value', 'mode is auto, by_parts or by_color.'];
+    if (['by_parts', 'by_color'].includes(input.mode) && (typeof input.prompt !== 'string' || !input.prompt.trim())) return ['parameter_missing', 'by_parts needs a prompt.'];
+    if (input.prompt !== undefined && (typeof input.prompt !== 'string' || input.prompt.length > 600)) return ['parameter_out_of_range', 'prompt is at most 600 characters.'];
+    if (input.layout !== undefined && !['assembled', 'on_plate'].includes(input.layout)) return ['parameter_invalid_value', 'layout is assembled or on_plate.'];
+    return [null, 10];
+  }
+  if (route === 'print/repair' || route === 'print/analyze') {
+    const code = oneModel()?.[0] || byTask(task => withPreview.has(task.type) || task.type === 'print-analyze');
+    if (code) return [code, 'The model can’t be checked.'];
+    if (input.model_url !== undefined && !/^https?:\/\/[^?#]+\.(glb|gltf|obj|fbx|stl)(\?|$)/.test(input.model_url)) return ['input_file_invalid', 'Unsupported model_url.'];
+    if (input.printer_type !== undefined && !['fdm', 'sla', 'full_color'].includes(input.printer_type)) return ['parameter_invalid_value', 'printer_type is fdm, sla or full_color.'];
+    if (input.intended_print_height_mm !== undefined && input.intended_print_longest_side_mm !== undefined) return ['parameters_conflict', 'Send a height or a longest side, not both.'];
+    for (const key of ['intended_print_height_mm', 'intended_print_longest_side_mm']) if (input[key] !== undefined && !(typeof input[key] === 'number' && input[key] >= 1 && input[key] <= 1000)) return ['parameter_out_of_range', `${key} is 1–1000.`];
+    return [null, route === 'print/repair' ? 10 : 0];
+  }
+  if (route === 'relief') {
+    if (!image(input.image_url)) return ['parameter_missing', 'Relief needs an image_url.'];
+    if (input.variant !== undefined && !['low', 'high'].includes(input.variant)) return ['parameter_invalid_value', 'variant is low or high.'];
+    if (input.size_mm !== undefined && !(typeof input.size_mm === 'number' && input.size_mm >= 20 && input.size_mm <= 250)) return ['parameter_out_of_range', 'size_mm is 20–250.'];
+    if (input.carving_mode !== undefined && !['emboss', 'engrave'].includes(input.carving_mode)) return ['parameter_invalid_value', 'carving_mode is emboss or engrave.'];
+    if (input.bend_mode !== undefined && !['off', 'convex', 'concave'].includes(input.bend_mode)) return ['parameter_invalid_value', 'bend_mode is off, convex or concave.'];
+    return [null, 20];
+  }
+  if (route === 'convert') {
+    const code = oneModel()?.[0] || byTask(task => withPreview.has(task.type) || ['rig', 'animate'].includes(task.type));
+    if (code) return [code, 'The model can’t be converted.'];
+    if (!Array.isArray(input.target_formats) || !input.target_formats.length || input.target_formats.some(format => !['glb', 'obj', 'fbx', 'stl', 'usdz', 'blend', '3mf'].includes(format))) return ['parameter_invalid_value', 'target_formats is required.'];
+    return [null, 1];
+  }
   if (typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 400) return ['parameter_out_of_range', 'prompt is 1–400 characters.'];
   if (typeof input.duration !== 'number' || input.duration < 2 || input.duration > 10 || !Number.isInteger(input.duration * 2)) return ['parameter_out_of_range', 'duration is 2–10 in 0.5 steps.'];
   if (input.mode !== undefined && !['prime', 'swift'].includes(input.mode)) return ['parameter_invalid_value', 'mode is prime or swift.'];
@@ -174,9 +222,10 @@ export function fakeMeshyHandler({ delay = 2000, credits = Infinity, rigCheck } 
     const origin = `http://${request.headers.host}`, url = new URL(request.url, origin), path = url.pathname;
     const reply = (status, value, headers = {}) => { response.writeHead(status, { 'Content-Type': 'application/json', ...headers }); response.end(value === undefined ? '' : JSON.stringify(value)); };
     const error = (status, type, code, message) => reply(status, { type, code, message, doc_url: null });
-    const file = /^\/files\/[\w-]+\/(cube\.glb|quad-cube\.fbx|thumbnail\.png)$/.exec(path)?.[1];
+    const file = /^\/files\/[\w-]+\/(cube\.glb|parts\.glb|quad-cube\.fbx|thumbnail\.png|model\.(obj|stl|usdz|blend|3mf))$/.exec(path)?.[1];
+    if (request.method === 'GET' && file?.startsWith('model.')) { const bytes = Buffer.from(`fake ${file}`); response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length }); return response.end(bytes); }
     if (request.method === 'GET' && file) {
-      const bytes = file === 'cube.glb' ? cubeGlb() : file === 'quad-cube.fbx' ? await readFile(new URL('../tests/fixtures/quad-cube.fbx', import.meta.url)) : picture('Concept Graph Meshy fake');
+      const bytes = file === 'cube.glb' ? cubeGlb() : file === 'parts.glb' ? partsGlb() : file === 'quad-cube.fbx' ? await readFile(new URL('../tests/fixtures/quad-cube.fbx', import.meta.url)) : picture('Concept Graph Meshy fake');
       response.writeHead(200, { 'Content-Type': file.endsWith('.png') ? 'image/png' : file.endsWith('.glb') ? 'model/gltf-binary' : 'application/octet-stream', 'Content-Length': bytes.length });
       return response.end(bytes);
     }
@@ -186,7 +235,7 @@ export function fakeMeshyHandler({ delay = 2000, credits = Infinity, rigCheck } 
       const words = (url.searchParams.get('search') || '').toLowerCase();
       return reply(200, fakeLibrary.filter(move => !words || `${move.name} ${move.key}`.toLowerCase().includes(words)));
     }
-    const route = /^\/openapi\/v2\/(model-edit|retexture|rigging|rigging\/check|animations|text-to-motion)$/.exec(path)?.[1];
+    const route = /^\/openapi\/v2\/(model-edit|retexture|rigging|rigging\/check|animations|text-to-motion|uv-unwrap|print\/split|print\/repair|print\/analyze|relief|convert)$/.exec(path)?.[1];
     if (request.method === 'POST' && route) {
       const input = await readJson(request);
       if (!input) return error(400, 'invalid_input', 'request_body_invalid', 'Send a JSON object.');
@@ -244,6 +293,13 @@ export function fakeMeshyHandler({ delay = 2000, credits = Infinity, rigCheck } 
     if (task.type === 'rig-check') return { ...task, output: rigCheck?.(tasks.get(task.input.input_task_id)) || { riggable: true, animation_type: 'biped', animatable: true, reasons: [] } };
     if (task.type === 'animate') return { ...task, output: { animation_glb_url: glb, animation_fbx_url: task.input.motion_task_id ? null : fbx,
       processed_animation_fps_fbx_url: task.input.post_process?.operation_type === 'change_fps' ? fbx : null, processed_usdz_url: null, processed_armature_fbx_url: null } };
+    if (task.type === 'print-split') return { ...task, output: { model_urls: { glb: `${files}/parts.glb${expires}` }, thumbnail_url: `${files}/thumbnail.png${expires}`, part_count: 2 } };
+    if (task.type === 'print-repair') return { ...task, output: { model_urls: { [/\.fbx(\?|$)/.test(task.input.model_url || '') ? 'fbx' : 'glb']: /\.fbx(\?|$)/.test(task.input.model_url || '') ? fbx : glb }, thumbnail_url: `${files}/thumbnail.png${expires}`,
+      print_repair_report: { route: 'thin_wall', applied: true, thin_area_ratio_before: .12, thin_area_ratio_after: .01 } } };
+    if (task.type === 'print-analyze') return { ...task, output: { printability: { status: 'warning', error_count: 0, warning_count: 1, issue_count: 1, metrics: { is_watertight: true, volume: 8, non_manifold_edges: 0, degenerate_faces: 0, holes: 0 },
+      intended_print: { printer_type: task.input.printer_type || 'fdm', height_mm: task.input.intended_print_height_mm ?? null, longest_side_mm: 60, wall_thickness_mm: 1, dimensions_mm: [40.2, 30.6, 60] }, thin_walls: { thin_area_ratio: .02, has_thin_walls: true, status: 'healthy' }, evaluated_at: task.finished_at } } };
+    if (task.type === 'relief') return { ...task, output: { model_urls: { glb }, thumbnail_url: `${files}/thumbnail.png${expires}`, depth_map_url: `${files}/thumbnail.png${expires}`, texture_urls: [] } };
+    if (task.type === 'convert') return { ...task, output: { model_urls: Object.fromEntries(task.input.target_formats.map(format => [format, format === 'glb' ? glb : format === 'fbx' ? fbx : `${files}/model.${format}${expires}`])), texture_urls: [] } };
     if (task.type === 'text-to-motion') return { ...task, output: { motion_url: fbx, motion_format: task.input.mode === 'swift' ? 'bvh' : 'fbx', duration_ms: task.input.duration * 1000, mode: task.input.mode || 'prime' } };
     const model_urls = Object.fromEntries(wanted.filter(format => ['glb', 'fbx'].includes(format)).map(format => [format, `${files}/${format === 'fbx' ? 'quad-cube.fbx' : 'cube.glb'}${expires}`]));
     return { ...task, output: { model_urls, thumbnail_url: `${files}/thumbnail.png${expires}`, texture_urls: [] } };

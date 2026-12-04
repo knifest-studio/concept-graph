@@ -9,7 +9,7 @@ import { privacyHtml } from './privacy.mjs';
 import { NanoError, nanoSettings, nanoStatus, personalStatus } from './nano-banana.mjs';
 import { gptImageStatus } from './gpt-image.mjs';
 import { model3dStatus, storeModelGlb } from './model3d.mjs';
-import { meshyAnimations } from './meshy-tools.mjs';
+import { meshyAnimations, meshyConvert } from './meshy-tools.mjs';
 import { mocapStatus } from './mocap.mjs';
 import { upscaleSettings } from './upscale.mjs';
 import { canEdit } from './access.mjs';
@@ -329,6 +329,23 @@ async function route(request, env) {
     if (!board.role) return error('You don’t have access to this board.', 403);
     try { return json(await voiceIce(env)); }
     catch { return error('Voice credentials are unavailable. Try again.', 503); }
+  }
+  // A model card's OBJ/STL/USDZ/3MF/Blend download, converted by Meshy (cloud/meshy-tools.mjs meshyConvert).
+  const convertMatch = path.match(/^\/api\/boards\/([\da-f-]{36})\/meshy-convert$/);
+  if (convertMatch) {
+    if (method !== 'POST') return error('Method not allowed.', 405);
+    const origin = request.headers.get('Origin');
+    if (origin && origin !== url.origin) return error('Invalid origin.', 403);
+    const store = directory(env), board = await store.boardFor(convertMatch[1], user.email);
+    if (!board?.role) return error(board ? 'You don’t have access to this board.' : 'Board not found.', board ? 403 : 404);
+    if (!await store.model3dAllowed(user.email)) return error('3D generation isn’t available for your account. Ask a site admin for access.', 403);
+    const input = await body(request), model = typeof input.nodeId === 'string' && await (await getServerByName(env.BoardRoom, board.id)).modelCard(input.nodeId);
+    if (!model) return error('Model not found.', 404);
+    try { const { dailyImages, monthlyUsd } = nanoSettings(env); return await meshyConvert({ env, user, model, format: input.format, siteOrigin: url.origin, directory: store, limits: { dailyImages, monthlyUsd } }); }
+    catch (cause) {
+      if (!(cause instanceof NanoError)) console.error('Meshy conversion failed:', cause);
+      return error(cause instanceof NanoError ? cause.message : 'Meshy could not convert this model. Try again.', cause instanceof NanoError && ['bad_request', 'quota'].includes(cause.kind) ? 400 : 502);
+    }
   }
   const nanoMatch = path.match(/^\/api\/boards\/([^/]+)\/nano(?:\/([^/]+)\/cancel)?$/);
   if (nanoMatch) return nanoRoute(request, env, user, url, nanoMatch[1], nanoMatch[2]);

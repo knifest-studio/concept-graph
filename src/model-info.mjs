@@ -50,7 +50,8 @@ const retopoRows = settings => [
   settings.preset && { key: 'preset', label: t('Detail'), value: t(presetNames[settings.preset] || settings.preset) },
 ].filter(Boolean);
 
-const toolNames = { edit: 'Edit', retexture: 'Retexture', rig: 'Rig', animate: 'Animate' };
+const toolNames = { edit: 'Edit', retexture: 'Retexture', rig: 'Rig', animate: 'Animate', uv: 'UV Unwrap', split: 'Auto Split', repair: 'Repair for printing', analyze: 'Check printability', relief: 'Relief' };
+const printerNames = { fdm: 'FDM', sla: 'SLA', full_color: 'Full color' };
 const textureModels = { 'meshy-7': 'Meshy 7', 'meshy-6-lite': 'Meshy 6 Lite', 'meshy-n1': 'Meshy N1' };
 const uvNames = { auto: 'Auto', preserve: 'Keep', regenerate: 'New' };
 const toolRows = tool => [
@@ -67,6 +68,12 @@ const toolRows = tool => [
   tool.actions && { key: 'actions', label: t('Moves'), value: formatCount(tool.actions.length) },
   tool.duration !== undefined && { key: 'duration', label: t('Seconds'), value: String(tool.duration) },
   tool.fps !== undefined && { key: 'fps', label: t('Frame rate'), value: String(tool.fps) },
+  tool.part !== undefined && { key: 'part', label: t('Part'), value: String(tool.part) },
+  tool.printer && { key: 'printer', label: t('Printer'), value: t(printerNames[tool.printer]) },
+  tool.printHeight !== undefined && { key: 'printHeight', label: t('Print height, mm'), value: String(tool.printHeight) },
+  tool.report && { key: 'report', label: t('Thin walls'), value: tool.report },
+  tool.relief && { key: 'relief', label: t('Carving'), value: tool.relief === 'high' ? t('Deep') : t('Shallow') },
+  tool.reliefSize !== undefined && { key: 'reliefSize', label: t('Size, mm'), value: String(tool.reliefSize) },
 ].filter(Boolean);
 
 export function modelInfo(node, run, { stats, formatDate = value => new Date(value).toLocaleString(language()) } = {}) {

@@ -213,3 +213,74 @@ test('MCP adds and edits Meshy tools nodes and previews their runs', () => {
   assert.match(toolByName.get('get_board').description, /Meshy tools/);
   assert.match(toolByName.get('start_run').description, /Meshy tools/);
 });
+
+test('phase 2 operations resolve their inputs, prices and bodies, and the splitter cuts a GLB into parts', async () => {
+  const { splitGlbParts } = await import('../src/glb-parts.mjs'), { partsGlb } = await import('../scripts/fake-meshy.mjs'), { validateGlb } = await import('../src/model-assets.mjs');
+  const made = card({ meshyTask: fresh('image-to-3d'), meshSettings: { version: 'v7.1', texture: 'standard' } });
+  const uv = resolve({ meshyOp: 'uv', text: 'leftover text is ignored'.repeat(60) }, [made]);
+  assert.deepEqual(uv.issues, []); assert.equal(uv.callUsd, .1); assert.equal(uv.kind, 'uvunwrap'); assert.deepEqual(meshyToolInput(uv, { taskId: 'task-image-to-3d' }), { input_task_id: 'task-image-to-3d' });
+  assert.deepEqual(reasons(resolve({ meshyOp: 'uv' }, [card({ asset: fbx })])), [meshyToolReasons.uvFormat]);
+  const split = resolve({ meshyOp: 'split', toolSplitMode: 'by_parts', text: 'head, torso, legs', toolLayout: 'on_plate', toolConnectors: true }, [made]);
+  assert.equal(split.callUsd, .2); assert.equal(split.kind, 'print3d');
+  assert.deepEqual(meshyToolInput(split, { taskId: 't' }), { input_task_id: 't', mode: 'by_parts', prompt: 'head, torso, legs', keep_texture: true, layout: 'on_plate', connectors: true, target_formats: ['glb'] });
+  assert.deepEqual(reasons(resolve({ meshyOp: 'split' }, [card()])), [meshyToolReasons.splitTask]);
+  assert.deepEqual(reasons(resolve({ meshyOp: 'split' }, [card({ meshyTask: fresh('image-to-3d'), meshSettings: { version: 't2' } })])), [meshyToolReasons.splitTask]);
+  assert.deepEqual(reasons(resolve({ meshyOp: 'split', toolSplitMode: 'by_parts' }, [made])), [meshyToolReasons.splitParts]);
+  const repair = resolve({ meshyOp: 'repair', toolPrinter: 'sla', toolPrintHeight: 120 }, [card({ asset: fbx })]);
+  assert.equal(repair.callUsd, .2); assert.deepEqual(meshyToolInput(repair, { url: link }), { model_url: link, printer_type: 'sla', intended_print_height_mm: 120 });
+  const analyze = resolve({ meshyOp: 'analyze' }, [made]);
+  assert.equal(analyze.callUsd, 0); assert.equal(analyze.outputs, 0); assert.deepEqual(meshyToolInput(analyze, { taskId: 't' }), { input_task_id: 't', printer_type: 'fdm' });
+  const relief = resolve({ meshyOp: 'relief', toolRelief: 'high', toolCarving: 'engrave', toolBend: 'convex', toolReliefSize: 120, toolColor: true }, [], [{ nodeId: 'i', asset: 'photo.jpg', label: 'Photo' }]);
+  assert.deepEqual(relief.issues, []); assert.equal(relief.callUsd, .4); assert.deepEqual(relief.calls, [[{ nodeId: 'i', asset: 'photo.jpg', label: 'Photo' }]]);
+  assert.deepEqual(meshyToolInput(relief, { images: [picture(1)] }), { image_url: picture(1), variant: 'high', size_mm: 120, carving_mode: 'engrave', bend_mode: 'convex', color_mapping: true, target_formats: ['glb'] });
+  assert.deepEqual(reasons(resolve({ meshyOp: 'relief' }, [card()], [{ nodeId: 'i', asset: 'a.png', label: 'A' }])), [meshyToolReasons.reliefImage]);
+  // One GLB of two named root nodes becomes two GLBs that keep only what each part uses.
+  const parts = splitGlbParts(partsGlb());
+  assert.deepEqual(parts.map(part => part.name), ['Body', 'Arm']);
+  for (const part of parts) validateGlb(part.bytes);
+  assert.equal(splitGlbParts(cubeGlb()), null);
+  const arm = JSON.parse(new TextDecoder().decode(parts[1].bytes.subarray(20, 20 + new DataView(parts[1].bytes.buffer, parts[1].bytes.byteOffset).getUint32(12, true))));
+  assert.deepEqual(arm.scenes[0].nodes, [0]); assert.deepEqual(arm.nodes[0].translation, [3, 0, 0]); assert.equal(arm.meshes.length, 1); assert.equal(arm.bufferViews.length, 2);
+});
+
+runtimeTest('a board unwraps, splits into a card per part, repairs, checks printability, makes a relief and converts a download', async t => {
+  t.mock.method(console, 'log', () => {});
+  const app = cloudSetup(t, { MESHY_API_KEY: 'fake-meshy', MESHY_ENDPOINT: origin, FAL_KEY: '' }), { boardRoom, board, directory } = app;
+  await boardRoom.setName(board.id);
+  const requests = [], meshy = stand(fakeMeshyHandler({ delay: 0 }), requests);
+  t.mock.method(globalThis, 'fetch', async (url, init) => meshy(url, init));
+  app.add([{ id: '3d', type: 'text', position: { x: 400, y: 0 }, data: { text: '', task: 'model3d', modeler: 'meshy' } }], [{ id: 'i3d', source: 'i', target: '3d' }]);
+  const start = async nodeId => { requests.length = 0; const started = await boardRoom.startNano({ nodeId, requester: lead, siteOrigin: site }); assert.ok(started.run, started.error); await app.settle(); return started.run.id; };
+  const outputs = runId => readCloudGraph(boardRoom.document).nodes.filter(node => node.data.runId === runId);
+  const body = route => requests.find(request => request.path === `/openapi/v2/${route}`)?.body;
+  const [base] = outputs(await start('3d'));
+  const tool = (id, data) => app.add([{ id, type: 'text', position: { x: 900, y: 0 }, data: { text: '', task: 'meshyTool', ...data } }], [{ id: `${id}-in`, source: base.id, target: id }]);
+  tool('uv', { meshyOp: 'uv' });
+  const [unwrapped] = outputs(await start('uv'));
+  assert.deepEqual(body('uv-unwrap'), { input_task_id: base.data.meshyTask.id }); assert.equal(unwrapped.data.meshyTask.kind, 'uv-unwrap'); assert.equal(unwrapped.data.usd, .1);
+  tool('split', { meshyOp: 'split' });
+  const splitRun = await start('split'), parts = outputs(splitRun);
+  assert.deepEqual(body('print/split'), { input_task_id: base.data.meshyTask.id, mode: 'auto', keep_texture: true, layout: 'assembled', target_formats: ['glb'] });
+  assert.deepEqual(parts.map(node => node.data.name.split(' ').at(-1)).sort(), ['Arm', 'Body']); assert.deepEqual(parts.map(node => node.data.toolSettings.part).sort(), [1, 2]);
+  assert.equal(boardRoom.document.getMap('runs').get(splitRun).outputCount, 2);
+  tool('repair', { meshyOp: 'repair', toolPrintHeight: 80 });
+  const [repaired] = outputs(await start('repair'));
+  assert.deepEqual(body('print/repair'), { input_task_id: base.data.meshyTask.id, printer_type: 'fdm', intended_print_height_mm: 80 }); assert.equal(repaired.data.toolSettings.report, '12% → 1%');
+  tool('check', { meshyOp: 'analyze' });
+  const checkRun = await start('check'), check = boardRoom.document.getMap('runs').get(checkRun);
+  assert.equal(check.status, 'completed'); assert.equal(outputs(checkRun).length, 0);
+  assert.deepEqual(check.report, { status: 'warning', errors: 0, warnings: 1, watertight: true, holes: 0, thin: .02, size: [40, 31, 60] });
+  app.add([{ id: 'relief', type: 'text', position: { x: 900, y: 600 }, data: { text: '', task: 'meshyTool', meshyOp: 'relief' } }], [{ id: 'i-relief', source: 'i', target: 'relief' }]);
+  const [relief] = outputs(await start('relief'));
+  assert.match(body('relief').image_url, /\/api\/video-inputs\/.*\.png\?token=/); assert.equal(relief.data.usd, .4); assert.equal(relief.data.source.nodeId, 'i');
+  const kinds = Object.fromEntries(directory.spending(lead.email).daily.map(row => [row.kind, Math.round(row.usd * 100) / 100]));
+  assert.deepEqual({ uvunwrap: kinds.uvunwrap, print3d: kinds.print3d, relief: kinds.relief }, { uvunwrap: .1, print3d: .4, relief: .4 });
+  // Convert as a download: streamed back, stored nowhere, 1 credit on the Meshy key.
+  const cookie = await app.cookie(lead.email), files = app.files.size;
+  const converted = await app.env.FILES && await (await import('../cloud/worker.mjs')).default.fetch(new Request(`http://localhost:8787/api/boards/${board.id}/meshy-convert`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: base.id, format: 'stl' }) }), app.env);
+  assert.equal(converted.status, 200, await converted.clone().text()); assert.equal(await converted.text(), 'fake model.stl'); assert.match(converted.headers.get('Content-Disposition'), /\.stl"$/);
+  assert.deepEqual(body('convert'), { input_task_id: base.data.meshyTask.id, target_formats: ['stl'] }); assert.equal(app.files.size, files);
+  assert.equal(Math.round(Object.fromEntries(directory.spending(lead.email).daily.map(row => [row.kind, row.usd])).convert3d * 100) / 100, .02);
+  const wrong = await (await import('../cloud/worker.mjs')).default.fetch(new Request(`http://localhost:8787/api/boards/${board.id}/meshy-convert`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: base.id, format: 'exe' }) }), app.env);
+  assert.equal(wrong.status, 400);
+});

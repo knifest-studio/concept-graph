@@ -6,16 +6,27 @@ import { NodeContextMenu } from './NodeContextMenu.jsx';
 import { lodHandleProps } from './canvas.mjs';
 import { Port } from './port.jsx';
 import { Segments } from './RetopoPrompt.jsx';
-import { maxMeshyActions, meshyBodies, meshyFpsOptions, meshyMotionModes, meshyOps, meshySkeletons, meshyTextureModels, meshyToolPromptLimit, meshyToolReasons, meshyUvModes, resolveMeshyTool } from './meshy-tools.mjs';
+import { maxMeshyActions, meshyBends, meshyBodies, meshyCarvings, meshyFpsOptions, meshyLayouts, meshyMotionModes, meshyOps, meshyPrinters, meshyReliefs, meshySkeletons, meshySplitModes, meshyTextureModels,
+  meshyToolPromptLimit, meshyToolReasons, meshyToolTakesText, meshyUvModes, resolveMeshyTool } from './meshy-tools.mjs';
 import { formatDuration, runElapsed } from '../timing.mjs';
-import { t } from './i18n.mjs';
+import { plural, t } from './i18n.mjs';
 import './model3d-node.css';
 
 const noInputs = Object.freeze({ models: [], images: [] });
 const busy = run => ['running', 'queued'].includes(run?.status);
 const money = value => value.toFixed(2);
-const opLabels = { edit: 'Edit', retexture: 'Retexture', rig: 'Rig', animate: 'Animate' };
-const placeholders = { edit: 'Change to make', retexture: 'Texture prompt', animate: 'Motion prompt' };
+const opLabels = { edit: 'Edit', retexture: 'Retexture', rig: 'Rig', animate: 'Animate', uv: 'UV Unwrap', split: 'Auto Split', repair: 'Repair for printing', analyze: 'Check printability', relief: 'Relief' };
+const placeholders = { edit: 'Change to make', retexture: 'Texture prompt', animate: 'Motion prompt', split: 'Parts to split into' };
+const printerLabels = { fdm: 'FDM', sla: 'SLA', full_color: 'Full color' };
+const statusLabels = { healthy: 'Ready to print', warning: 'Printable with warnings', error: 'Not ready to print', unknown: 'Could not check' };
+// Analyze Printability's verdict from the node's last run (cloud/meshy-tools.mjs printabilityReport), as one line.
+function reportLine(report) {
+  if (!report || typeof report !== 'object') return '';
+  return [t(statusLabels[report.status] || statusLabels.unknown),
+    Number.isFinite(report.errors) && plural(report.errors, '{count} error', '{count} errors'), Number.isFinite(report.warnings) && plural(report.warnings, '{count} warning', '{count} warnings'),
+    typeof report.watertight === 'boolean' && (report.watertight ? t('watertight') : t('has holes')), Number.isFinite(report.thin) && t('{percent}% thin walls', { percent: Math.round(report.thin * 100) }),
+    Array.isArray(report.size) && `${report.size.join(' × ')} mm`].filter(Boolean).join(' · ');
+}
 const textureModelLabels = { 'meshy-7': 'Meshy 7', 'meshy-6-lite': 'Meshy 6 Lite', 'meshy-n1': 'Meshy N1' };
 const uvLabels = { auto: 'Auto', preserve: 'Keep', regenerate: 'New' };
 const bodyLabels = { biped: 'Biped', quadruped: 'Quadruped' };
@@ -66,7 +77,7 @@ export function MeshyToolPrompt({ id, data, assetUrl, Icon }) {
   const state = useCanvasValue(state => {
     const run = state.latestRun.get(id), active = busy(run);
     return { inputs: state.meshyToolInputs?.get(id) || noInputs, active, starting: nodeStarting(state.starting, id), runId: run?.id, status: run?.status, error: run?.error, byName: run?.by?.name,
-      timer: active ? formatDuration(runElapsed(run, state.now)) : '', readOnly: state.readOnly, ready: state.model3dReady, note: state.model3dNote, meshyApi: state.model3dMeshy, userName: state.userName };
+      timer: active ? formatDuration(runElapsed(run, state.now)) : '', report: run?.report, readOnly: state.readOnly, ready: state.model3dReady, note: state.model3dNote, meshyApi: state.model3dMeshy, userName: state.userName };
   }, shallowEqual);
   const resolved = resolveMeshyTool({ data }, state.inputs.models, state.inputs.images, { meshyApi: state.meshyApi }), { op, applied } = resolved, pending = state.active || state.starting;
   const light = detail !== 'full', disabled = state.readOnly || pending || light, set = change => canvas.setMeshyTool(id, change);
@@ -79,9 +90,11 @@ export function MeshyToolPrompt({ id, data, assetUrl, Icon }) {
   const canCancel = state.starting || state.byName === state.userName, hidden = data.settingsHidden === true, toggle = hidden ? t('Show settings') : t('Hide settings');
   const failed = ['error', 'failed'].includes(state.status) && <div className="node-error" role="alert">{t(state.error)}</div>;
   const settingsToggle = <button className="text-node-collapse mesh-settings-toggle nodrag" type="button" aria-expanded={!hidden} aria-label={toggle} data-tooltip={toggle} disabled={light || state.readOnly} onClick={() => set({ settingsHidden: hidden ? undefined : true })}><Icon name="chevron" size={15}/></button>;
-  const chips = <div className="upscale-options" role="radiogroup" aria-label={t('Operation')}>{meshyOps.map(key => <button type="button" role="radio" key={key} data-analytics-name={`Meshy tools: ${opLabels[key]}`}
-    aria-checked={op === key} disabled={disabled} onClick={() => set({ meshyOp: key })}>{t(opLabels[key])}</button>)}</div>;
-  const takesText = op !== 'rig' && !(op === 'animate' && applied.toolMotion !== 'text');
+  const chips = <label className="mesh-field meshy-operation"><span>{t('Operation')}</span><select value={op} disabled={disabled} data-analytics-name="Meshy tools operation" onChange={event => set({ meshyOp: event.target.value })}>
+    {meshyOps.map(key => <option key={key} value={key}>{t(opLabels[key])}</option>)}</select></label>;
+  const takesText = meshyToolTakesText(op, applied);
+  const number = (key, min, max, step, placeholder) => <input type="number" min={min} max={max} step={step} value={applied[key] ?? ''} placeholder={placeholder} disabled={disabled} onKeyDown={event => event.stopPropagation()}
+    onChange={event => { const value = Number(event.target.value); set({ [key]: event.target.value === '' || !(value >= min && value <= max) ? undefined : value }); }}/>;
   const { models, images } = state.inputs;
   const body = hidden ? <div className="mesh-body mesh-compact nodrag nopan">
     <div className="upscale-settings mesh-models"><div className="upscale-options"><span data-on="">{t(opLabels[op])}</span></div>{settingsToggle}</div>{failed}
@@ -92,7 +105,7 @@ export function MeshyToolPrompt({ id, data, assetUrl, Icon }) {
         {(item.model ? item.poster : item.asset) ? <img src={assetUrl(item.model ? item.poster : item.asset)} alt="" loading="lazy" draggable="false"/> : <span className="mesh-input-empty"/>}
         <span className="mesh-input-name">{item.label}</span>
         <button type="button" className="mesh-input-remove" disabled={disabled} aria-label={t('Disconnect {name}', { name: item.label })} data-tooltip={t('Disconnect {name}', { name: item.label })} onClick={() => canvas.disconnectModel3d(id, item.nodeId)}><Icon name="close" size={12}/></button>
-      </div>) : <p className="mesh-empty">{t('Connect a 3D model.')}</p>}
+      </div>) : <p className="mesh-empty">{op === 'relief' ? t('Connect an image.') : t('Connect a 3D model.')}</p>}
       {takesText && <ToolText id={id} text={data.text || ''} label={t(placeholders[op])} limit={meshyToolPromptLimit(op)} disabled={disabled} canvas={canvas}/>}
     </section>
     <div className="mesh-settings">
@@ -122,7 +135,25 @@ export function MeshyToolPrompt({ id, data, assetUrl, Icon }) {
             options={[['meshy', t('Auto')], ...meshyFpsOptions.map(fps => [fps, String(fps)])]}/>
         </>}
       </>}
+      {op === 'split' && <>
+        <Segments label={t('Split')} value={applied.toolSplitMode} disabled={disabled} onChange={value => set({ toolSplitMode: value })} options={meshySplitModes.map(key => [key, key === 'auto' ? t('Auto') : t('By parts')])}/>
+        <Segments label={t('Layout')} value={applied.toolLayout} disabled={disabled} onChange={value => set({ toolLayout: value })} options={meshyLayouts.map(key => [key, key === 'assembled' ? t('Assembled') : t('On a plate')])}/>
+        <label className="mesh-check mesh-pbr"><input type="checkbox" checked={applied.toolKeepTexture} disabled={disabled} onChange={event => set({ toolKeepTexture: event.target.checked })}/>{t('Keep texture')}</label>
+        <label className="mesh-check mesh-pbr"><input type="checkbox" checked={applied.toolConnectors} disabled={disabled} onChange={event => set({ toolConnectors: event.target.checked })}/>{t('Connectors')}</label>
+      </>}
+      {(op === 'repair' || op === 'analyze') && <>
+        <Segments label={t('Printer')} value={applied.toolPrinter} disabled={disabled} onChange={value => set({ toolPrinter: value })} options={meshyPrinters.map(key => [key, t(printerLabels[key])])}/>
+        <label className="mesh-field"><span>{t('Print height, mm')}</span>{number('toolPrintHeight', 1, 1000, 1, t('As is'))}</label>
+      </>}
+      {op === 'relief' && <>
+        <Segments label={t('Carving')} value={applied.toolRelief} disabled={disabled} onChange={value => set({ toolRelief: value })} options={meshyReliefs.map(key => [key, key === 'high' ? t('Deep') : t('Shallow')])}/>
+        <Segments label={t('Style')} value={applied.toolCarving} disabled={disabled} onChange={value => set({ toolCarving: value })} options={meshyCarvings.map(key => [key, key === 'emboss' ? t('Raised') : t('Engraved')])}/>
+        <Segments label={t('Bend')} value={applied.toolBend} disabled={disabled} onChange={value => set({ toolBend: value })} options={meshyBends.map(key => [key, key === 'off' ? t('Flat') : key === 'convex' ? t('Convex') : t('Concave')])}/>
+        <label className="mesh-field"><span>{t('Size, mm')}</span>{number('toolReliefSize', 20, 250, 1)}</label>
+        <label className="mesh-check mesh-pbr"><input type="checkbox" checked={applied.toolColor} disabled={disabled} onChange={event => set({ toolColor: event.target.checked })}/>{t('Color from the image')}</label>
+      </>}
     </div>
+    {op === 'analyze' && state.report && <small className="mesh-note" role="status">{reportLine(state.report)}</small>}
     {resolved.issues.filter(issue => issue.reason !== meshyToolReasons.none).slice(0, 2).map((issue, index) => <small className="mesh-issue" role="alert" key={index}>{t(issue.reason)}</small>)}
     {!state.ready && state.note && <small className="mesh-issue">{state.note}</small>}
     {failed}

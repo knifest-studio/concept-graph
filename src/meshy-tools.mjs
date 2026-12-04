@@ -22,10 +22,32 @@ import { meshyTaskUsable } from './retopo-generation.mjs';
 //   a motion clip). The library (GET /openapi/v2/animations/library) is free.
 // - Text to Motion, POST /openapi/v2/text-to-motion (https://docs.meshy.ai/api/v2/text-to-motion): `prompt` ≤400,
 //   `duration` 2–10 s in 0.5 s steps, `mode` prime (10 credits) or swift (3); biped rigs only.
+// - UV Unwrap, POST /openapi/v2/uv-unwrap (https://docs.meshy.ai/api/v2/uv-unwrap), 5 credits: a GLB or a model task;
+//   an untextured GLB out, ready for Retexture.
+// - Auto Split, POST /openapi/v2/print/split (https://docs.meshy.ai/api/v2/auto-split), 10 credits: only a task of a
+//   Meshy 6 or 7 model (not Smart Topology or an upload); `mode` auto or by_parts with a `prompt` naming 1–10 parts (≤600),
+//   `keep_texture`, `layout` assembled / on_plate, `connectors`. One GLB holds every part; the board cuts it into a card
+//   per part (src/glb-parts.mjs).
+// - Repair Printability, POST /openapi/v2/print/repair (https://docs.meshy.ai/api/v2/repair-printability), 10 credits:
+//   `printer_type` fdm / sla / full_color, `intended_print_height_mm` 1–1000; the repaired model without textures, in the
+//   input's format, and `print_repair_report`.
+// - Analyze Printability, POST /openapi/v2/print/analyze (https://docs.meshy.ai/api/v2/analyze-printability), free: the
+//   same inputs; a `printability` report and no model, shown as one line on the node.
+// - Relief, POST /openapi/v2/relief (https://docs.meshy.ai/api/v2/relief), 20 credits: one connected image (no model);
+//   `variant` low / high, `size_mm` 20–250, `carving_mode` emboss / engrave, `bend_mode` off / convex / concave,
+//   `color_mapping`. A GLB in meters out.
+// Left out: Multi-Color Print (a 3MF only, no preview, which a model card can't show), Text/Image to Image (Nano Banana
+// and GPT Image underneath, which the board runs directly), Convert (a download on model cards instead) and Resize.
 
 export const meshyToolTask = 'meshyTool';
 export const isMeshyTool = node => node?.type === 'text' && node.data?.task === meshyToolTask;
-export const meshyOps = Object.freeze(['edit', 'retexture', 'rig', 'animate']);
+export const meshyOps = Object.freeze(['edit', 'retexture', 'rig', 'animate', 'uv', 'split', 'repair', 'analyze', 'relief']);
+export const meshyPrinters = Object.freeze(['fdm', 'sla', 'full_color']);
+export const meshySplitModes = Object.freeze(['auto', 'by_parts']);
+export const meshyLayouts = Object.freeze(['assembled', 'on_plate']);
+export const meshyReliefs = Object.freeze(['low', 'high']);
+export const meshyCarvings = Object.freeze(['emboss', 'engrave']);
+export const meshyBends = Object.freeze(['off', 'convex', 'concave']);
 export const defaultMeshyOp = 'retexture';
 export const meshyOpOf = node => meshyOps.includes(node?.data?.meshyOp) ? node.data.meshyOp : defaultMeshyOp;
 export const meshyTextureModels = Object.freeze(['meshy-7', 'meshy-6-lite', 'meshy-n1']);
@@ -38,19 +60,28 @@ export const meshyFpsOptions = Object.freeze([24, 25, 30, 60]);
 export const maxMeshyActions = 10;
 export const maxMeshyEditImages = 5;
 export const maxMeshyTextureImages = 4;
-const limits = { edit: 600, retexture: maxMeshyPrompt, animate: 400 };
+const limits = { edit: 600, retexture: maxMeshyPrompt, animate: 400, split: 600 };
 export const meshyToolPromptLimit = op => limits[op];
+// Whether an operation reads the node's text with these settings, and so whether the card shows the field.
+export const meshyToolTakesText = (op, applied = {}) => ['edit', 'retexture'].includes(op) || (op === 'animate' && applied.toolMotion === 'text') || (op === 'split' && applied.toolSplitMode === 'by_parts');
 // Defaults are never stored, so a node keeps only what someone chose.
 export const meshyToolDefaults = Object.freeze({ toolTextureModel: 'meshy-7', toolTextureResolution: '2k', toolPbr: true, toolUv: 'auto', toolBody: 'biped', toolSkeleton: 'mixamo',
-  toolHeight: undefined, toolFingers: false, toolMotion: 'library', toolActions: undefined, toolDuration: 4, toolMotionMode: 'prime', toolFps: undefined });
+  toolHeight: undefined, toolFingers: false, toolMotion: 'library', toolActions: undefined, toolDuration: 4, toolMotionMode: 'prime', toolFps: undefined,
+  toolSplitMode: 'auto', toolKeepTexture: true, toolLayout: 'assembled', toolConnectors: false, toolPrinter: 'fdm', toolPrintHeight: undefined,
+  toolRelief: 'low', toolReliefSize: 60, toolCarving: 'emboss', toolBend: 'off', toolColor: false });
 export const meshyToolKeys = Object.freeze(Object.keys(meshyToolDefaults));
 // What each operation's run is called, for run history, Spending and the output's Info.
-export const meshyToolEndpoints = Object.freeze({ edit: 'meshy-api/model-edit', retexture: 'meshy-api/retexture', rig: 'meshy-api/rigging', animate: 'meshy-api/animations' });
-export const meshyToolNames = Object.freeze({ [meshyToolEndpoints.edit]: 'Meshy Edit', [meshyToolEndpoints.retexture]: 'Meshy Retexture', [meshyToolEndpoints.rig]: 'Meshy Rig', [meshyToolEndpoints.animate]: 'Meshy Animate' });
+export const meshyToolEndpoints = Object.freeze({ edit: 'meshy-api/model-edit', retexture: 'meshy-api/retexture', rig: 'meshy-api/rigging', animate: 'meshy-api/animations',
+  uv: 'meshy-api/uv-unwrap', split: 'meshy-api/print/split', repair: 'meshy-api/print/repair', analyze: 'meshy-api/print/analyze', relief: 'meshy-api/relief' });
+export const meshyToolNames = Object.freeze({ [meshyToolEndpoints.edit]: 'Meshy Edit', [meshyToolEndpoints.retexture]: 'Meshy Retexture', [meshyToolEndpoints.rig]: 'Meshy Rig', [meshyToolEndpoints.animate]: 'Meshy Animate',
+  [meshyToolEndpoints.uv]: 'Meshy UV Unwrap', [meshyToolEndpoints.split]: 'Meshy Auto Split', [meshyToolEndpoints.repair]: 'Meshy Repair for printing', [meshyToolEndpoints.analyze]: 'Meshy Printability check', [meshyToolEndpoints.relief]: 'Meshy Relief' });
 // Spending's split by what was made (cloud/directory.mjs spendKinds).
-export const meshyToolKinds = Object.freeze({ edit: 'edit3d', retexture: 'retexture', rig: 'rig', animate: 'animate' });
+export const meshyToolKinds = Object.freeze({ edit: 'edit3d', retexture: 'retexture', rig: 'rig', animate: 'animate', uv: 'uvunwrap', split: 'print3d', repair: 'print3d', analyze: 'print3d', relief: 'relief' });
+// Meshy's create route for each operation (cloud/meshy.mjs).
+export const meshyToolRoutes = Object.freeze({ edit: 'model-edit', retexture: 'retexture', rig: 'rigging', uv: 'uv-unwrap', split: 'print/split', repair: 'print/repair', analyze: 'print/analyze', relief: 'relief' });
 // Cards an operation places for one model: a rig comes with Meshy's walking and running clips.
-export const meshyToolOutputs = op => op === 'rig' ? 3 : 1;
+// A split's part count is known once it finishes; a printability check places nothing.
+export const meshyToolOutputs = op => op === 'rig' ? 3 : op === 'analyze' ? 0 : 1;
 
 const integerIn = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
 const durationOk = value => typeof value === 'number' && value >= 2 && value <= 10 && Number.isInteger(value * 2);
@@ -60,6 +91,10 @@ const checks = {
   toolHeight: value => typeof value === 'number' && value >= .01 && value <= 1000, toolFingers: value => typeof value === 'boolean', toolMotion: value => meshyMotionSources.includes(value),
   toolActions: value => Array.isArray(value) && value.length >= 1 && value.length <= maxMeshyActions && new Set(value).size === value.length && value.every(id => integerIn(id, 0, 1e9)),
   toolDuration: durationOk, toolMotionMode: value => meshyMotionModes.includes(value), toolFps: value => meshyFpsOptions.includes(value),
+  toolSplitMode: value => meshySplitModes.includes(value), toolKeepTexture: value => typeof value === 'boolean', toolLayout: value => meshyLayouts.includes(value),
+  toolConnectors: value => typeof value === 'boolean', toolPrinter: value => meshyPrinters.includes(value), toolPrintHeight: value => typeof value === 'number' && value >= 1 && value <= 1000,
+  toolRelief: value => meshyReliefs.includes(value), toolReliefSize: value => typeof value === 'number' && value >= 20 && value <= 250, toolCarving: value => meshyCarvings.includes(value),
+  toolBend: value => meshyBends.includes(value), toolColor: value => typeof value === 'boolean',
 };
 export function validateMeshyTool(data) {
   if (data.meshyOp !== undefined && !meshyOps.includes(data.meshyOp)) throw new Error('Invalid Meshy operation.');
@@ -84,6 +119,10 @@ export const meshyToolReasons = Object.freeze({
   animateText: 'Describe the motion.',
   animateBiped: 'Motion from text plays on biped rigs only.',
   long: 'The text is too long for this Meshy operation.',
+  uvFormat: 'UV Unwrap needs a GLB model or one Meshy made.',
+  splitTask: 'Auto Split needs a model Meshy 6 or 7 made in the last 3 days.',
+  splitParts: 'Name the parts to split into.',
+  reliefImage: 'Relief turns one connected image into a model. Connect one image and no model.',
   images: 'Meshy takes PNG, JPEG or WebP images.',
 });
 
@@ -116,11 +155,11 @@ export function resolveMeshyTool(node, models = [], images = [], { meshyApi = fa
   let input = {}, credits = 0, kind = meshyToolKinds[op];
   const taskUsable = model?.meshyTask && meshyTaskUsable(model.meshyTask, now) && modelTasks.has(meshyTaskKind(model));
   if (!meshyApi) issue(meshyToolReasons.key);
-  if (!models.length) issue(meshyToolReasons.none);
-  if (models.length > 1) issue(meshyToolReasons.many, models);
+  if (op === 'relief') { if (models.length || images.length !== 1) issue(meshyToolReasons.reliefImage, [...models, ...images]); }
+  else if (!models.length) issue(meshyToolReasons.none);
+  if (models.length > 1 && op !== 'relief') issue(meshyToolReasons.many, models);
   const pictures = images.filter(image => /\.(png|jpg|webp)$/.test(image.asset || ''));
   if (pictures.length < images.length) issue(meshyToolReasons.images, images.filter(image => !pictures.includes(image)));
-  if (text.length > (limits[op] ?? Infinity)) issue(meshyToolReasons.long);
   if (op === 'edit') {
     credits = 20;
     if (!text) issue(meshyToolReasons.editText);
@@ -148,6 +187,26 @@ export function resolveMeshyTool(node, models = [], images = [], { meshyApi = fa
     credits = 5 + (taskUsable ? 1 : 0);
     if (model && !taskUsable && !/\.glb$/.test(model.asset || '')) issue(meshyToolReasons.rigFormat, [model]);
     input = { byTask: !!taskUsable, check: !!taskUsable };
+  } else if (op === 'uv') {
+    credits = 5;
+    if (model && !taskUsable && !/\.glb$/.test(model.asset || '')) issue(meshyToolReasons.uvFormat, [model]);
+    input = { byTask: !!taskUsable };
+  } else if (op === 'split') {
+    applied.toolSplitMode = requested.toolSplitMode; applied.toolKeepTexture = requested.toolKeepTexture; applied.toolLayout = requested.toolLayout; applied.toolConnectors = requested.toolConnectors;
+    credits = 10;
+    const kind = meshyTaskKind(model), version = model?.meshSettings?.version;
+    if (model && !(taskUsable && ['text-to-3d', 'image-to-3d', 'multi-image-to-3d', 'remesh', 'retexture'].includes(kind) && !['t2.5', 't2'].includes(version))) issue(meshyToolReasons.splitTask, [model]);
+    if (applied.toolSplitMode === 'by_parts' && !text) issue(meshyToolReasons.splitParts);
+    input = { byTask: true };
+  } else if (op === 'repair' || op === 'analyze') {
+    applied.toolPrinter = requested.toolPrinter;
+    if (requested.toolPrintHeight !== undefined) applied.toolPrintHeight = requested.toolPrintHeight;
+    credits = op === 'repair' ? 10 : 0;
+    input = { byTask: !!taskUsable };
+  } else if (op === 'relief') {
+    applied.toolRelief = requested.toolRelief; applied.toolReliefSize = requested.toolReliefSize; applied.toolCarving = requested.toolCarving; applied.toolBend = requested.toolBend; applied.toolColor = requested.toolColor;
+    credits = 20;
+    input = {};
   } else {
     applied.toolMotion = requested.toolMotion;
     const rig = model && meshyRigOf(model);
@@ -165,12 +224,13 @@ export function resolveMeshyTool(node, models = [], images = [], { meshyApi = fa
     }
     input = { rig: rig?.id };
   }
+  if (meshyToolTakesText(op, applied) && text.length > limits[op]) issue(meshyToolReasons.long);
   const unsupported = {};
   for (const key of meshyToolKeys) if (data[key] !== undefined) {
     if (applied[key] === undefined) unsupported[key] = 'unsupported';
     else if (JSON.stringify(applied[key]) !== JSON.stringify(requested[key])) unsupported[key] = 'clamped';
   }
-  const calls = model ? [[model]] : [], callUsd = Math.round(credits * meshyCreditUsd * 10000) / 10000;
+  const calls = op === 'relief' ? pictures.length ? [[pictures[0]]] : [] : model ? [[model]] : [], callUsd = Math.round(credits * meshyCreditUsd * 10000) / 10000;
   return { op, kind, provider: 'meshy', endpoint: meshyToolEndpoints[op], text, requested, applied, unsupported, input, model, images: pictures, inputs: models, calls, credits,
     outputs: meshyToolOutputs(op), issues, blocked: !!issues.length, callUsd, usd: Math.round(calls.length * callUsd * 10000) / 10000 };
 }
@@ -186,6 +246,11 @@ export function meshyToolInput(resolved, { taskId, url, images = [], motionTaskI
   }
   if (op === 'rig') return { ...model, animation_type: a.toolBody, ...(a.toolSkeleton ? { skeleton_template: a.toolSkeleton } : {}), ...(a.toolHeight !== undefined ? { height_meters: a.toolHeight } : {}),
     ...(a.toolFingers ? { include_fingers: true } : {}) };
+  if (op === 'uv') return model;
+  if (op === 'split') return { input_task_id: taskId, mode: a.toolSplitMode, ...(a.toolSplitMode === 'by_parts' ? { prompt: text } : {}), keep_texture: a.toolKeepTexture, layout: a.toolLayout,
+    ...(a.toolConnectors ? { connectors: true } : {}), target_formats: ['glb'] };
+  if (op === 'repair' || op === 'analyze') return { ...model, printer_type: a.toolPrinter, ...(a.toolPrintHeight !== undefined ? { intended_print_height_mm: a.toolPrintHeight } : {}) };
+  if (op === 'relief') return { image_url: images[0], variant: a.toolRelief, size_mm: a.toolReliefSize, carving_mode: a.toolCarving, bend_mode: a.toolBend, ...(a.toolColor ? { color_mapping: true } : {}), target_formats: ['glb'] };
   if (a.toolMotion === 'text') return { rig_task_id: resolved.input.rig, motion_task_id: motionTaskId };
   return { rig_task_id: resolved.input.rig, ...(a.toolActions.length === 1 ? { action_id: a.toolActions[0] } : { action_ids: a.toolActions }),
     ...(a.toolFps ? { post_process: { operation_type: 'change_fps', fps: a.toolFps } } : {}) };
@@ -195,15 +260,19 @@ export const meshyMotionInput = resolved => ({ prompt: resolved.text, duration: 
 // What an output card keeps for its Info panel and for the next operation.
 export function meshyToolOutputSettings(resolved) {
   const { op, applied: a } = resolved;
-  return Object.fromEntries(Object.entries({ op, prompt: op === 'animate' && a.toolMotion !== 'text' ? undefined : resolved.text || undefined, textureModel: a.toolTextureModel,
+  const takesText = ['edit', 'retexture'].includes(op) || (op === 'animate' && a.toolMotion === 'text') || (op === 'split' && a.toolSplitMode === 'by_parts');
+  return Object.fromEntries(Object.entries({ op, prompt: takesText && resolved.text || undefined, textureModel: a.toolTextureModel,
     textureResolution: a.toolTextureResolution, pbr: a.toolPbr, uv: a.toolUv, body: a.toolBody, skeleton: a.toolSkeleton, height: a.toolHeight, fingers: a.toolFingers,
-    actions: a.toolMotion === 'library' ? a.toolActions : undefined, fps: a.toolFps, duration: a.toolMotion === 'text' ? a.toolDuration : undefined, mode: a.toolMotion === 'text' ? a.toolMotionMode : undefined })
+    actions: a.toolMotion === 'library' ? a.toolActions : undefined, fps: a.toolFps, duration: a.toolMotion === 'text' ? a.toolDuration : undefined, mode: a.toolMotion === 'text' ? a.toolMotionMode : undefined,
+    printer: a.toolPrinter, printHeight: a.toolPrintHeight, relief: a.toolRelief, reliefSize: a.toolReliefSize })
     .filter(([, value]) => value !== undefined));
 }
 const outputChecks = {
   op: value => meshyOps.includes(value), prompt: value => typeof value === 'string' && !!value.trim() && value.length <= maxMeshyPrompt, textureModel: checks.toolTextureModel,
   textureResolution: checks.toolTextureResolution, pbr: checks.toolPbr, uv: checks.toolUv, body: checks.toolBody, skeleton: checks.toolSkeleton, height: checks.toolHeight,
   fingers: checks.toolFingers, actions: checks.toolActions, fps: checks.toolFps, duration: checks.toolDuration, mode: checks.toolMotionMode,
+  printer: checks.toolPrinter, printHeight: checks.toolPrintHeight, relief: checks.toolRelief, reliefSize: checks.toolReliefSize,
+  report: value => typeof value === 'string' && !!value.trim() && value.length <= 200, part: value => Number.isSafeInteger(value) && value >= 1 && value <= 50,
 };
 export function validateMeshyToolSettings(settings) {
   if (!settings || typeof settings !== 'object' || Array.isArray(settings) || !Object.hasOwn(settings, 'op')

@@ -120,7 +120,21 @@ function ModelDownload({ data, assetUrl, format, modal, Icon, setError }) {
   return <button className="model-download" type="button" title={busy ? t('Converting…') : label} aria-label={busy ? t('Converting…') : label} aria-busy={busy || undefined} disabled={busy} onClick={convert}><Icon name="download" size={14}/>{busy ? t('Converting…') : modal ? label : format.toUpperCase()}</button>;
 }
 
-function ModelActions({ data, assetUrl, viewer, loaded, readOnly, save, open, Icon, info, infoId, toggleInfo, wireframe, toggleWireframe, canWireframe, infoButton, modal }) {
+// OBJ, STL, USDZ, 3MF and Blend come from Meshy's Convert through the Worker (cloud/meshy-tools.mjs), at 1 credit each.
+const meshyFormats = ['obj', 'stl', 'usdz', '3mf', 'blend'];
+function MeshyFormats({ convert, modal }) {
+  const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const choose = async format => {
+    if (!format) return;
+    setBusy(true); setError('');
+    try { await convert(format); } catch (cause) { setError(cause.message); } finally { setBusy(false); }
+  };
+  return <><select className="model-download model-convert" aria-label={t('Download as another format')} title={t('Converted by Meshy, $0.02 a file')} value="" disabled={busy} onChange={event => choose(event.target.value)}>
+    <option value="">{busy ? t('Converting…') : modal ? t('Download as another format') : t('More')}</option>{meshyFormats.map(format => <option key={format} value={format}>{format === 'blend' ? 'Blend' : format.toUpperCase()}</option>)}
+  </select>{error && <div className="node-error" role="alert">{t(error)}</div>}</>;
+}
+
+function ModelActions({ data, assetUrl, viewer, loaded, readOnly, save, open, Icon, info, infoId, toggleInfo, wireframe, toggleWireframe, canWireframe, infoButton, modal, convert }) {
   const [saving, setSaving] = useState(false), [error, setError] = useState('');
   const capture = async () => {
     setSaving(true); setError('');
@@ -133,6 +147,7 @@ function ModelActions({ data, assetUrl, viewer, loaded, readOnly, save, open, Ic
   return <><div className="model-actions nodrag nopan">
     {playsGlb(data) && !modal && <button type="button" aria-pressed={playing} aria-label={playLabel} title={playLabel} disabled={!loaded} onClick={play}><Icon name={playing ? 'pause' : 'play'} size={14}/></button>}
     {['glb', 'fbx'].map(format => <ModelDownload key={format} data={data} assetUrl={assetUrl} format={format} modal={modal} Icon={Icon} setError={setError}/>)}
+    {convert && <MeshyFormats convert={convert} modal={modal}/>}
     <button type="button" title={saving ? t('Saving…') : t('Save view as image')} aria-label={saving ? t('Saving…') : t('Save view as image')} disabled={!loaded || readOnly || saving} onClick={capture}><Icon name="image" size={14}/>{modal && (saving ? t('Saving…') : t('Save view as image'))}</button>
     <button ref={infoButton} type="button" aria-expanded={info} aria-controls={infoId} onClick={toggleInfo}><Icon name="info" size={14}/>{t('Info')}</button>
     {canWireframe && <button type="button" aria-pressed={wireframe} onClick={toggleWireframe}>{t('Wireframe')}</button>}
@@ -204,7 +219,8 @@ function StillModelContent({ node, assetUrl, viewer, readOnly, save, open, Icon,
   const [loaded, setLoaded] = useState(false), [error, setError] = useState(''), [info, setInfo] = useState(false);
   const [scene, setScene] = useState(null), [stats, setStats] = useState(null), [wireframe, setWireframe] = useState(false);
   const restore = useRef(null), infoButton = useRef(null), infoId = useId();
-  const run = useCanvasValue(state => state.runById.get(node.data.runId));
+  const run = useCanvasValue(state => state.runById.get(node.data.runId)), canvas = useCanvas(), meshy = useCanvasValue(state => !!state.model3dMeshy && !!state.model3dReady);
+  const convert = meshy && canvas?.convertModel && !readOnly ? format => canvas.convertModel(node.id, format) : undefined;
   const reset = () => { restore.current?.(); restore.current = null; setWireframe(false); };
   const inspected = element => {
     reset(); setLoaded(!!element); setError('');
@@ -251,7 +267,7 @@ function StillModelContent({ node, assetUrl, viewer, readOnly, save, open, Icon,
         : <ModelViewer key={node.data.asset} data={node.data} assetUrl={assetUrl} viewer={viewer} onReady={inspected} onError={setError} orbit={orbit} onView={turned}>{panel}</ModelViewer>}
       {modal && panel}
     </div>
-    <ModelActions data={node.data} assetUrl={assetUrl} viewer={viewer} loaded={loaded} readOnly={readOnly} save={save} open={open} Icon={Icon} info={info} infoId={infoId} toggleInfo={() => setInfo(value => !value)} wireframe={wireframe} canWireframe={!!scene} toggleWireframe={toggleWireframe} infoButton={infoButton} modal={modal}/>
+    <ModelActions data={node.data} assetUrl={assetUrl} viewer={viewer} loaded={loaded} readOnly={readOnly} save={save} open={open} Icon={Icon} info={info} infoId={infoId} toggleInfo={() => setInfo(value => !value)} wireframe={wireframe} canWireframe={!!scene} toggleWireframe={toggleWireframe} infoButton={infoButton} modal={modal} convert={convert}/>
     {error && <div className="node-error" role="alert">{error}</div>}
   </>;
 }

@@ -11,7 +11,7 @@ import { meshyCreditUsd } from '../src/model3d-generation.mjs';
 // tasks at once.
 const defaultEndpoint = 'https://api.meshy.ai/openapi/v2', defaultPollMs = 5000, maxAttempts = 5, maxWaitMs = 14 * 60 * 1000;
 // Create routes the site uses (https://docs.meshy.ai/api/v2/llms-full.txt, read 2026-12-04).
-const meshyRoutes = ['image-to-3d', 'multi-image-to-3d', 'text-to-3d', 'remesh', 'model-edit', 'retexture', 'rigging', 'rigging/check', 'animations', 'text-to-motion'];
+const meshyRoutes = ['image-to-3d', 'multi-image-to-3d', 'text-to-3d', 'remesh', 'model-edit', 'retexture', 'rigging', 'rigging/check', 'animations', 'text-to-motion', 'uv-unwrap', 'print/split', 'print/repair', 'print/analyze', 'relief', 'convert'];
 // The card keeps a finished task's ID, finish time and type, so a later tool can start from it.
 export const meshyTaskOf = (task, id) => ({ id: token(task.id) && /^[\w-]{1,64}$/.test(task.id) ? task.id : id, at: Number.isSafeInteger(task.finished_at) ? task.finished_at : Date.now(),
   ...(typeof task.type === 'string' && /^[a-z0-9-]{1,40}$/.test(task.type) ? { kind: task.type } : {}) });
@@ -72,6 +72,7 @@ export const meshyMessages = Object.freeze({
   shape: 'Meshy found no change of shape to make. Describe a part to add, remove or reshape.',
   uv: 'Meshy can’t keep this model’s UVs. Choose UVs: Auto or New.',
   rigFaces: 'Rigging takes up to 380,000 triangles. Optimize or Remesh the model first.',
+  splitTexture: 'Meshy couldn’t keep the texture on the parts. Turn off Keep texture.',
 });
 const detail = value => typeof value === 'string' ? value.trim().replace(/\s+/g, ' ').slice(0, 200) : '';
 const meshyError = (kind, message, code) => Object.assign(new NanoError(kind, message), code ? { code } : {});
@@ -105,6 +106,8 @@ export function meshyTaskError(task) {
   if (code === 'format_conversion_failed') return meshyError('upstream', meshyMessages.convert, code);
   if (code === 'model_edit_no_shape_edit') return meshyError('bad_request', meshyMessages.shape, code);
   if (['model_missing_uv', 'model_insufficient_uv'].includes(code)) return meshyError('bad_request', meshyMessages.uv, code);
+  if (code === 'textured_split_refused') return meshyError('bad_request', meshyMessages.splitTexture, code);
+  if (code === 'provider_content_refused') return meshyError('bad_request', meshyMessages.moderation, code);
   return other(type === 'invalid_input' ? 'bad_request' : 'upstream', message || 'The task failed. Try again.', code);
 }
 
