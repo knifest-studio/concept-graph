@@ -106,7 +106,8 @@ export function meshyTooLarge(applied = {}) {
 
 // Create, wait and download are separate so the room can release its image memory once the task is created.
 export function meshyClient({ key, endpoint: override, signal = AbortSignal.timeout(maxWaitMs), fetcher = fetch }) {
-  const endpoint = meshyEndpoint(override), headers = { Authorization: `Bearer ${key}` };
+  // A key pasted with a stray space or line break is still the key.
+  const endpoint = meshyEndpoint(override), headers = { Authorization: `Bearer ${String(key || '').trim()}` };
   async function request(path, options = {}) {
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
