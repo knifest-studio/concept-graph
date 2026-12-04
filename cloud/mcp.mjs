@@ -6,6 +6,7 @@ import { mcpFileAge, mcpUploadAge, sessionIdentity, signMcpFile, signMcpUpload, 
 import { assetTypes, fbxExportMaxMiB, imageFormat, imageTypes, readBody } from './assets.mjs';
 import { base64, nanoStatus, personalStatus } from './nano-banana.mjs';
 import { model3dStatus, storeModelGlb } from './model3d.mjs';
+import { mocapStatus } from './mocap.mjs';
 import { gptImageStatus } from './gpt-image.mjs';
 import { canEdit } from './access.mjs';
 import { checkArgs, fail, listedTools, toolByName } from './mcp-tools.mjs';
@@ -87,7 +88,7 @@ async function fbxDownload(files, asset, key, size) {
 const account = {
   whoami: async (env, user) => {
     const store = directory(env), role = await store.siteRole(user.email), own = value => personalStatus(value, role);
-    return { user: { name: user.name, email: user.email }, nanoBanana: own(await nanoStatus(user, env, store)), gptImage: own(await gptImageStatus(user, env, store)), model3d: own(await model3dStatus(user, env, store)), video: own(await videoStatus(user, env, store)) };
+    return { user: { name: user.name, email: user.email }, nanoBanana: own(await nanoStatus(user, env, store)), gptImage: own(await gptImageStatus(user, env, store)), model3d: own(await model3dStatus(user, env, store)), video: own(await videoStatus(user, env, store)), mocap: own(await mocapStatus(user, env, store)) };
   },
   list_boards: async (env, user) => ({ boards: (await directory(env).boardsFor(user.email)).map(brief) }),
   create_board: async (env, user, args) => {

@@ -1,11 +1,11 @@
-import { modelNames, retopoTask } from '../graph.mjs';
+import { modelNames, retopoTask, mocapTask } from '../graph.mjs';
 import { runElapsed } from '../timing.mjs';
 import { plural, t } from './i18n.mjs';
 
 const active = run => ['running', 'queued'].includes(run.status);
 const failed = run => ['error', 'failed'].includes(run.status);
 const created = run => Date.parse(run.createdAt || run.startedAt);
-const makesModels = run => run.task === 'model3d' || run.task === retopoTask;
+const makesModels = run => run.task === 'model3d' || run.task === retopoTask || run.task === mocapTask;
 
 // How long each kind of finished row stays once the person has been at the screen after it settled. A result clears soon
 // after it is seen, a partial one gives time to read why some images failed, and History keeps every run for later.
@@ -33,7 +33,7 @@ function rowKind(run) {
 
 function rowStatus(run, kind, count) {
   const describe = run.task === 'describe';
-  if (kind === 'active') return { status: run.status === 'queued' ? t('Queued') : describe ? t('Describing') : run.task === 'video' ? t('Generating video') : makesModels(run) ? t('Generating 3D') : run.task === 'upscale' ? t('Upscaling') : t('Generating') };
+  if (kind === 'active') return { status: run.status === 'queued' ? t('Queued') : describe ? t('Describing') : run.task === 'video' ? t('Generating video') : run.task === mocapTask ? t('Capturing motion') : makesModels(run) ? t('Generating 3D') : run.task === 'upscale' ? t('Upscaling') : t('Generating') };
   if (kind === 'failed') return { status: t('Failed · {error}', { error: t(run.error || 'Generation failed').split(/\r?\n/)[0] }) };
   if (kind === 'cancelled') return { status: t('Cancelled') };
   const done = run.task === 'video' ? t('Done · video') : describe ? t('Done · description') : makesModels(run) ? plural(count, 'Done · {count} model', 'Done · {count} models') : plural(count, 'Done · {count} image', 'Done · {count} images');

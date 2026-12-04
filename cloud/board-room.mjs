@@ -2,6 +2,8 @@ import { isVideo, resolveVideo, videoInput, videoModels } from '../src/video-gen
 import { model3dInput, model3dOutputSettings } from '../src/model3d-generation.mjs';
 import { isRetopo, retopoTask, retopoOutputSettings } from '../src/retopo-generation.mjs';
 import { generateRetopo, retopoRequest, retopoSourceProblem } from './retopo.mjs';
+import { isMocap, maxMocapBytes, mocapModel, mocapOutputSettings, mocapTask } from '../src/mocap-generation.mjs';
+import { generateMocap, mocapRequest, mocapSourceProblem } from './mocap.mjs';
 import { splitSources } from '../src/split-node.mjs';
 import { cutElements, extractConcept, extractRequest, falExtract } from './extract.mjs';
 import { falImageControl, imageControlEstimate, imageControlRequest } from './image-control.mjs';
@@ -32,7 +34,7 @@ import { falInput, falUpscale, nanoContent, nanoFrame, nanoUpscaleFormat, nanoUp
 import { backupKey, expiredVersions, keyOf, listAll, pack, removedMany, restoreDocument, shownVersion, unpack, versionEvery, versionKey, versionMetadata, versionPrefixes } from './versions.mjs';
 import { base64Bytes, callMemoryBytes, expectedOutputBytes, extractCallBytes, imageControlDownloadBytes, videoMemoryBytes, MemoryBudget, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomBusy, upscaleOutputBytes } from './room-memory.mjs';
 
-const chunkSize = 512 * 1024, maxAgentDeletes = 200;
+const chunkSize = 512 * 1024, maxAgentDeletes = 200, mocapTimeout = 14 * 60 * 1000;
 // A provider's own account of a failed call (gpt-image.mjs providerFailure) travels on its NanoError to the run record.
 const withFailure = (read, failure) => { try { return read(); } catch (cause) { if (failure && cause instanceof NanoError) cause.failure = failure; throw cause; } };
 const failureOf = cause => cause?.failure ? { failure: cause.failure } : {};
@@ -51,7 +53,7 @@ const coordinate = value => Number.isFinite(value) && Math.abs(value) <= 1e7;
 const origin = 'nano-banana', mcpOrigin = 'mcp', restoreOrigin = 'restore', timestamp = () => new Date().toISOString();
 const active = run => ['running', 'queued'].includes(run?.status);
 // A prompt's image run: its calls are variants of one request (not images to upscale or turn into 3D, nor a description).
-const variantRun = request => !request.upscale && !request.model3d && !request.describe && !request.video && !request.extract && !request.imageControl;
+const variantRun = request => !request.upscale && !request.model3d && !request.describe && !request.video && !request.mocap && !request.extract && !request.imageControl;
 // A run of variants sends only a few of its reserved calls at a time. Its reservations, and how many calls it has sent,
 // stay in the room's storage until they are settled, so a room that stops mid-run can refund the calls it never sent.
 const variantsKey = 'variants:reserved';
@@ -74,6 +76,8 @@ export class BoardRoom extends YServer {
   memory = new MemoryBudget();
   // Pauses before a GPT call refused for its region is sent again; tests shorten them.
   retryDelays = forbiddenRetryDelays;
+  // AIMoCap client options (cloud/mocap.mjs): poll intervals in ms and a fetch stand-in; tests set them.
+  mocapOptions = {};
   // Who changed the board since the last save and since the last version, by display name.
   editedBy = { save: new Set(), version: new Set() };
 
@@ -420,29 +424,31 @@ export class BoardRoom extends YServer {
     if (!await this.caughtUp(client, clock)) return { error: 'Your latest edits have not reached the board yet. Try again in a moment.', status: 409 };
     const saved = readCloudGraph(this.document), target = saved.nodes.find(item => item.id === nodeId);
     if (isPose(target)) return { error: browserPreprocessorMessage, status: 400 };
-    const retopo = isRetopo(target), model3d = isModel3d(target) || retopo, video = isVideo(target), extract = isExtract(target), control = isImageControl(target), special = isUpscale(target) || model3d || video || extract || control;
+    const retopo = isRetopo(target), mocap = isMocap(target), model3d = isModel3d(target) || retopo, video = isVideo(target), extract = isExtract(target), control = isImageControl(target), special = isUpscale(target) || model3d || mocap || video || extract || control;
     const graph = generator === undefined || special ? saved : withGenerator(saved, nodeId, generator), node = graph.nodes.find(item => item.id === nodeId);
-    const gpt = !special && node?.data.generator === generators.gptImage, name = video ? 'Video generation' : model3d ? '3D generation' : extract ? 'Extract' : control ? 'ControlNet' : gpt ? isDescribe(node) ? 'GPT' : 'GPT Image' : isDescribe(node) ? 'Gemini' : 'Nano Banana';
+    const gpt = !special && node?.data.generator === generators.gptImage, name = mocap ? 'Mocap' : video ? 'Video generation' : model3d ? '3D generation' : extract ? 'Extract' : control ? 'ControlNet' : gpt ? isDescribe(node) ? 'GPT' : 'GPT Image' : isDescribe(node) ? 'Gemini' : 'Nano Banana';
     const settings = gpt ? gptImageSettings(this.env) : nanoSettings(this.env);
     // Older pages omit the provider; new clicks carry it independently of subsequent changes to the default.
     const fal = video || extract || control || (isUpscale(node) && upscalerOf(node) !== upscalers.nanoBanana);
-    if (!model3d && (fal ? !upscaleSettings(this.env).fal : !settings.configured)) return { error: video || extract || control ? `${name} isn’t set up on this site. Ask the site owner to add a fal.ai key.` : fal ? 'Topaz and SeedVR2 aren’t set up on this site yet. Choose Nano Banana, or ask the site owner to add a fal.ai key.' : `${name} isn’t set up on this site.`, status: 503 };
-    if (video ? !await this.directory().videoAllowed(requester.email) : model3d ? !await this.directory().model3dAllowed(requester.email) : !await this.directory().nanoAllowed(requester.email)) return { error: video ? 'Video generation isn’t available for your account. Ask a site admin for access.' : model3d ? '3D generation isn’t available for your account. Ask a site admin for access.' : `${name} is not available for your account. Ask a site admin for access.`, status: 403 };
+    // Mocap runs on the site's AIMoCap key under the per-person 3D access.
+    if (mocap && !this.env.AIMOCAP_API_KEY?.trim?.()) return { error: 'Mocap isn’t set up on this site. Ask the site owner to add an AIMoCap key.', status: 503 };
+    if (!model3d && !mocap && (fal ? !upscaleSettings(this.env).fal : !settings.configured)) return { error: video || extract || control ? `${name} isn’t set up on this site. Ask the site owner to add a fal.ai key.` : fal ? 'Topaz and SeedVR2 aren’t set up on this site yet. Choose Nano Banana, or ask the site owner to add a fal.ai key.' : `${name} isn’t set up on this site.`, status: 503 };
+    if (video ? !await this.directory().videoAllowed(requester.email) : model3d || mocap ? !await this.directory().model3dAllowed(requester.email) : !await this.directory().nanoAllowed(requester.email)) return { error: video ? 'Video generation isn’t available for your account. Ask a site admin for access.' : mocap ? 'Mocap uses 3D access, which your account doesn’t have yet. Ask a site admin for access.' : model3d ? '3D generation isn’t available for your account. Ask a site admin for access.' : `${name} is not available for your account. Ask a site admin for access.`, status: 403 };
     const provider = gpt ? generators.gptImage : generators.nanoBanana, key = JSON.stringify([nodeId, special ? null : provider]);
-    const busy = () => this.nanoStarting.has(key) || [...this.document.getMap('runs').values()].some(run => run?.nodeId === nodeId && active(run) && (special || ['upscale', 'model3d', retopoTask, 'video', 'extract', poseTask, controlnetTask].includes(run.task) || run.provider === provider));
+    const busy = () => this.nanoStarting.has(key) || [...this.document.getMap('runs').values()].some(run => run?.nodeId === nodeId && active(run) && (special || ['upscale', 'model3d', retopoTask, mocapTask, 'video', 'extract', poseTask, controlnetTask].includes(run.task) || run.provider === provider));
     if (busy()) return { error: 'This prompt is already generating.', status: 409 };
     this.nanoStarting.add(key);
     try {
       // Freeze the input assets for run history before reserving anything.
       let request, inputs;
       try {
-        request = video ? videoRequest(graph, nodeId) : retopo ? retopoRequest(graph, nodeId, { tripoApi: !!this.env.TRIPO_API_KEY }) : model3d ? model3dRequest(graph, nodeId, { tripoApi: !!this.env.TRIPO_API_KEY })
+        request = mocap ? mocapRequest(graph, nodeId) : video ? videoRequest(graph, nodeId) : retopo ? retopoRequest(graph, nodeId, { tripoApi: !!this.env.TRIPO_API_KEY }) : model3d ? model3dRequest(graph, nodeId, { tripoApi: !!this.env.TRIPO_API_KEY })
           : isUpscale(node) ? upscaleRequest(graph, nodeId) : extract ? extractRequest(graph, nodeId) : control ? imageControlRequest(graph, nodeId) : !isDescribe(node) && gpt ? gptImagePrompt(graph, nodeId) : nanoPrompt(graph, nodeId);
         inputs = runInputRecord(graph, nodeId);
       }
       catch (cause) { return { error: cause.message, status: 400 }; }
       // Rodin uses the fal key. Spending and key pauses follow the key, not the model name.
-      const payer = model3d && request.resolved.provider === 'tripo' ? 'tripo' : model3d || fal ? 'fal' : gpt ? 'openai' : 'google';
+      const payer = mocap ? 'aimocap' : model3d && request.resolved.provider === 'tripo' ? 'tripo' : model3d || fal ? 'fal' : gpt ? 'openai' : 'google';
       if (model3d && payer === 'fal' && !upscaleSettings(this.env).fal) return { error: '3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.', status: 503 };
       if (retopo && (!siteOrigin || !this.env.SESSION_SECRET)) return { error: 'The model input link could not be created. Reload the site and try again.', status: 503 };
       // A describe node gets one written description; it costs the team's budget but no daily images. An upscale makes one
@@ -458,17 +464,17 @@ export class BoardRoom extends YServer {
       const measure = { promptLength: request.prompt?.length || 0, references: request.images.length + (request.mask ? 1 : 0),
         ...(generation ? gpt ? { quality: generation.gpt.quality, megapixels: generation.gpt.megapixels } : { imageSize: generation.applied.imageSize, thinking: generation.applied.nanoThinking } : {}) };
       // Fail before reserving if an input is missing or too large for its provider.
-      const problem = retopo ? await retopoSourceProblem(request.resolved, this.env.FILES) : await this.referencesProblem(request, gpt, name);
+      const problem = mocap ? await mocapSourceProblem(request, this.env.FILES) : retopo ? await retopoSourceProblem(request.resolved, this.env.FILES) : await this.referencesProblem(request, gpt, name);
       if (problem) {
-        const resizeAssets = retopo ? [] : resizeRecovery(referenceInputs(request), request.inspected || [], problem);
+        const resizeAssets = retopo || mocap ? [] : resizeRecovery(referenceInputs(request), request.inspected || [], problem);
         return { error: problem, status: 400, ...(resizeAssets.length ? { resizeAssets } : {}) };
       }
       if (video) request.generation = resolveVideo(request.target, request.images);
       const sources = request.upscale ? await this.imageSizes(request.images) : [];
-      const resolved = request.resolved, calls = model3d ? resolved.calls.length : control ? request.groups.length : request.upscale || request.extract ? request.images.length : describe || video ? 1 : promptVariants(request.target);
-      const estimates = Array.from({ length: calls }, (_, index) => video ? request.generation.usd : model3d ? resolved.callUsd : request.extract ? extractUsd : control ? imageControlEstimate(request, index) : request.upscale ? upscaleEstimate(request.upscaler, request.scale, sources[index]) : describe ? (gpt ? gptDescribeEstimate : describeEstimate)(measure) : gpt ? gptImageEstimate(measure) : nanoEstimate(measure));
+      const resolved = request.resolved, calls = model3d ? resolved.calls.length : control ? request.groups.length : request.upscale || request.extract ? request.images.length : describe || video || mocap ? 1 : promptVariants(request.target);
+      const estimates = Array.from({ length: calls }, (_, index) => mocap ? resolved.usd : video ? request.generation.usd : model3d ? resolved.callUsd : request.extract ? extractUsd : control ? imageControlEstimate(request, index) : request.upscale ? upscaleEstimate(request.upscaler, request.scale, sources[index]) : describe ? (gpt ? gptDescribeEstimate : describeEstimate)(measure) : gpt ? gptImageEstimate(measure) : nanoEstimate(measure));
       // What the calls make, for the owner's Spending window.
-      const kind = video ? 'video' : model3d ? 'model3d' : request.upscale ? 'upscale' : request.extract ? 'extract' : control ? node.data.task : describe ? 'describe' : gpt ? 'gpt' : 'nano';
+      const kind = mocap ? 'mocap' : video ? 'video' : model3d ? 'model3d' : request.upscale ? 'upscale' : request.extract ? 'extract' : control ? node.data.task : describe ? 'describe' : gpt ? 'gpt' : 'nano';
       const reservations = [], release = async () => {
         if (batched) await this.directory().settleNanoMany(reservations.map(id => ({ id, images: 0, usd: 0 })));
         else for (const id of reservations) await this.directory().settleNano(id, { images: 0, usd: 0 });
@@ -489,11 +495,12 @@ export class BoardRoom extends YServer {
         }
         reservations.push(reserved.reservation);
       }
-      const task = video ? { task: 'video', videoModel: request.generation.model, settings: { requested: request.generation.requested, applied: request.generation.applied, unsupported: request.generation.unsupported }, usd: request.generation.usd }
+      const task = mocap ? { task: mocapTask, outputCount: 1, settings: { requested: resolved.requested, applied: resolved.applied }, usd: resolved.usd }
+        : video ? { task: 'video', videoModel: request.generation.model, settings: { requested: request.generation.requested, applied: request.generation.applied, unsupported: request.generation.unsupported }, usd: request.generation.usd }
         : model3d ? { ...(retopo ? { task: retopoTask, retopoProvider: resolved.provider } : { task: 'model3d', modeler: resolved.modeler }), outputCount: calls, settings: { requested: resolved.requested, applied: resolved.applied, unsupported: resolved.unsupported } }
         : describe ? { task: 'describe' } : request.upscale ? { task: 'upscale', scale: request.scale } : request.extract ? { task: 'extract', ...(request.mode === 'box' ? { extractMode: 'box' } : {}) }
         : control ? { task: node.data.task, outputCount: calls * request.count, controlMode: request.mode, controlMap: request.map, controlStrength: request.strength, controlCount: request.count, ...(node.data.controlSeed !== undefined ? {controlSeed:node.data.controlSeed} : {}), ...(node.data.controlRoles ? { controlRoles:node.data.controlRoles } : {}), ...(request.combined ? {controlCombine:true} : {}), ...(request.combined || request.sources.some(source => source.mode === 'reference') ? { controlWeights:Object.fromEntries(request.images.map((image, i) => [image.nodeId,request.sources[i].strength])) } : {}) } : {};
-      const run = { id: crypto.randomUUID(), nodeId, ...runSummary(graph, request.target), inputs, provider: gpt ? generators.gptImage : generators.nanoBanana, model: video ? request.generation.endpoint : model3d ? resolved.endpoint : request.extract ? extractModel : control ? request.model : request.upscale ? upscaleModels[request.upscaler] : describe ? gpt ? gptDescribeModel : describeModel : gpt ? gptImageModel : nanoModel, ...(startView(view) ? { view: startView(view) } : {}), status: 'queued', by: boardAuthor(requester) || { name: 'Teammate' }, startedAt: timestamp(), ...(calls > 1 && variants ? { variants: calls } : {}), variantsStarted: 0,
+      const run = { id: crypto.randomUUID(), nodeId, ...runSummary(graph, request.target), inputs, provider: gpt ? generators.gptImage : generators.nanoBanana, model: mocap ? mocapModel : video ? request.generation.endpoint : model3d ? resolved.endpoint : request.extract ? extractModel : control ? request.model : request.upscale ? upscaleModels[request.upscaler] : describe ? gpt ? gptDescribeModel : describeModel : gpt ? gptImageModel : nanoModel, ...(startView(view) ? { view: startView(view) } : {}), status: 'queued', by: boardAuthor(requester) || { name: 'Teammate' }, startedAt: timestamp(), ...(calls > 1 && variants ? { variants: calls } : {}), variantsStarted: 0,
         ...runSettings(generation), ...task };
       run.createdAt = run.startedAt;
       // The prompt may have been deleted while the quota was checked.
@@ -573,7 +580,7 @@ export class BoardRoom extends YServer {
     if (!node) return { error: `Node not found: ${nodeId}` };
     if (node.type !== 'text') return { error: 'Generate from a prompt (a text node).' };
     if (isSplit(node)) return { error: 'This Split grid node changed while starting. Try again.' };
-    if (!isSiteGenerator(node.data.generator) && !isUpscale(node) && !isModel3d(node) && !isRetopo(node) && !isVideo(node) && !isExtract(node) && !isImageControl(node)) {
+    if (!isSiteGenerator(node.data.generator) && !isUpscale(node) && !isModel3d(node) && !isRetopo(node) && !isMocap(node) && !isVideo(node) && !isExtract(node) && !isImageControl(node)) {
       const answer = await this.askTabs(user, { type: 'agent-generate', nodeId });
       if (answer.error) return { error: answer.error };
       return answer.runId ? { value: { runId: answer.runId, generator: 'codex', status: 'started' } } : { error: 'This prompt is already generating.' };
@@ -581,7 +588,7 @@ export class BoardRoom extends YServer {
     const result = await this.startNano({ nodeId, requester: user, settings: true, siteOrigin, via: 'agent' });
     if (result.error) return { error: result.error };
     const run = this.document.getMap('runs').get(result.run.id);
-    const generator = isImageControl(node) ? 'fal' : run.task === retopoTask ? run.retopoProvider === 'tripo' ? 'tripo' : 'fal' : run.provider;
+    const generator = isImageControl(node) ? 'fal' : run.task === mocapTask ? 'aimocap' : run.task === retopoTask ? run.retopoProvider === 'tripo' ? 'tripo' : 'fal' : run.provider;
     return { value: { runId: run.id, generator, status: 'running' } };
   }
 
@@ -1190,9 +1197,48 @@ export class BoardRoom extends YServer {
     }
   }
 
+  // One clip through AIMoCap (cloud/mocap.mjs). The clip streams from R2 and the results stream back into it, so the room
+  // holds a download's part buffer only while storing; waiting on AIMoCap holds no memory. The limit stays under the
+  // 15 minutes the room is kept alive for a run. AIMoCap documents no cancel: Cancel stops polling and placement, and a clip
+  // it already admitted stays charged at its estimate.
+  async runMocap(job) {
+    const { run, request, controller } = job, signal = controller.signal, { resolved } = request, runs = this.document.getMap('runs');
+    const update = fields => { const current = runs.get(run.id); if (current && active(current)) this.document.transact(() => runs.set(run.id, { ...current, ...fields }), origin); };
+    let timer, lease, placed = 0, usd = 0, outcome = { status: 'completed' };
+    try {
+      update({ status: 'running', startedAt: timestamp() });
+      timer = setTimeout(() => { job.timedOut = true; controller.abort(); }, mocapTimeout);
+      const result = await generateMocap({ env: this.env, request, signal, ...this.mocapOptions, onStarted: () => update({ variantsStarted: 1 }), onAdmitted: () => { usd = job.estimates[0]; } });
+      lease = await this.memory.acquire(videoMemoryBytes, signal);
+      let fbx;
+      try { fbx = await storeGeneratedModel(await result.file(result.fbxUrl), this.env.FILES, crypto.randomUUID(), signal); }
+      catch (cause) { if (signal.aborted || cause instanceof NanoError) throw cause; console.error('Could not store the mocap FBX:', cause); throw new NanoError('upstream', `The mocap service returned an FBX the board can’t store: ${String(cause?.message || cause).slice(0, 200)}`); }
+      if (!fbx.asset.endsWith('.fbx')) { await this.env.FILES.delete(`assets/${fbx.asset}`).catch(() => {}); throw new NanoError('upstream', 'The mocap service returned a file that is not an FBX.'); }
+      // The preview only shows the tracking; a clip whose preview can't be stored still delivers its FBX.
+      let preview;
+      if (result.previewUrl) try { const asset = `${crypto.randomUUID()}.mp4`; preview = { preview: asset, previewBytes: await storeVideoMp4(await result.file(result.previewUrl), this.env.FILES, asset, signal, maxMocapBytes) }; }
+      catch (cause) { if (signal.aborted) throw cause; console.error('Could not store the mocap preview:', cause); }
+      lease.release(); lease = null;
+      if (job.cancelled || terminalRun(runs.get(run.id)?.status)) return;
+      const source = resolved.source, label = (source.label || 'Video').trim().slice(0, 113);
+      if (this.placeOutput(job, 0, fbx.asset, undefined, { name: `${label} mocap`, animated: true, ...(preview || (source.poster ? { poster: source.poster } : {})), mocapSettings: mocapOutputSettings(resolved),
+        source: { nodeId: source.nodeId, name: label }, bytes: fbx.bytes, usd })) placed = 1;
+    } catch (cause) {
+      outcome = { status: 'failed', error: job.timedOut ? `Mocap took longer than ${mocapTimeout / 60000} minutes. Try again.` : cause instanceof NanoError ? cause.message : cause?.name === 'TypeError' ? 'Could not reach the mocap service. Try again.' : 'Mocap failed. Try again.' };
+      if (!(cause instanceof NanoError) && !signal.aborted) console.error('Mocap failed:', cause);
+      this.pauseKeyAfter(job, [cause]);
+    } finally {
+      clearTimeout(timer); lease?.release(); this.nanoJobs.delete(run.id);
+      this.writeRun(run.id, { ...(job.cancelled ? { status: 'cancelled' } : outcome), count: placed, usd });
+      try { await this.directory().settleNano(job.reservations[0], { images: placed, usd }); } catch (cause) { console.error('Could not record mocap usage:', cause); }
+      await this.onSave().catch(cause => console.error('Could not save the board after mocap:', cause));
+    }
+  }
+
   // One request per variant, a few side by side, never retried automatically: a retry could be billed twice.
   async runNano(job) {
     if (job.request.video) return this.runVideo(job);
+    if (job.request.mocap) return this.runMocap(job);
     const { run, request, controller } = job, fallback = job.measure || { promptLength: request.prompt?.length || 0, references: request.images.length + (request.mask ? 1 : 0) };
     const name = request.retopo ? 'Retopology' : request.model3d ? '3D generation' : request.upscale ? 'The upscale' : request.extract ? 'Extract' : request.imageControl ? 'ControlNet' : run.provider === generators.gptImage ? request.describe ? 'GPT' : 'GPT Image' : request.describe ? 'Gemini' : 'Nano Banana';
     const variants = variantRun(request), limit = request.model3d ? 14 * 60 * 1000 : variants || request.imageControl ? variantRunTimeout(job.reservations.length, job.lanes) : nanoTimeout;

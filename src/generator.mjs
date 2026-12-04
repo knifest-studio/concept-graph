@@ -1,8 +1,8 @@
-import { codexGenerator, describeTask, generators, isSiteGenerator, referenceCapOf, upscaleTask, model3dTask, retopoTask, poseTask, controlnetTask } from '../graph.mjs';
+import { codexGenerator, describeTask, generators, isSiteGenerator, referenceCapOf, upscaleTask, model3dTask, retopoTask, mocapTask, poseTask, controlnetTask } from '../graph.mjs';
 import { t } from './i18n.mjs';
 
 // Upscaling always runs on the site, whatever the node's generator says.
-export const usesSiteGenerator = data => isSiteGenerator(data?.generator) || [upscaleTask, model3dTask, retopoTask, 'video', 'extract', poseTask, controlnetTask].includes(data?.task);
+export const usesSiteGenerator = data => isSiteGenerator(data?.generator) || [upscaleTask, model3dTask, retopoTask, mocapTask, 'video', 'extract', poseTask, controlnetTask].includes(data?.task);
 export const dollars = value => `$${value.toFixed(2).replace(/\.00$/, '')}`;
 
 // Exhausted site models stay visible, so limits never masquerade as a missing model. Codex is also the setup fallback.
@@ -85,6 +85,15 @@ export function imageControlState(status) {
     note: t('ControlNet isn’t set up on this site. Ask the site owner to add a fal.ai key.'),
   };
   return nanoState(status?.falImages || (status && { ...status, configured: true }), generators.nanoBanana, status);
+}
+
+// Mocap runs on the site's AIMoCap key under the per-person 3D access, with the team's shared limits.
+export function mocapState(status, access) {
+  const state = nanoState(status, model3dTask, access);
+  if (!status) return { ...state, note: t('Mocap runs on the site, not in Codex.') };
+  if (!status.configured) return { ...state, note: t('Mocap isn’t set up on this site. Ask the site owner to add an AIMoCap key.') };
+  if (!status.allowed) return { ...state, note: t('Mocap uses 3D access, which your account doesn’t have yet. Ask a site admin for access.') };
+  return state;
 }
 
 export function videoState(status, access) {
