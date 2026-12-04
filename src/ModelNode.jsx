@@ -11,6 +11,7 @@ import { meshStats, modelInfo, modelScene, wireframeView } from './model-info.mj
 import { t } from './i18n.mjs';
 import { loadViewer } from './model-upload.mjs';
 import { ModelInspector } from './ModelInspector.jsx';
+import { ViewerBoundary } from './viewer-boundary.mjs';
 import './model-node.css';
 
 // Pictures of each card's last angle in this browser, so a card zoomed out shows the side it was turned to even before
@@ -145,9 +146,12 @@ function ModelInfo({ node, run, stats, id }) {
 
 // The mocap card: the FBX's take looping in 3D (a stick figure when it holds bones only), AIMoCap's preview MP4 behind a
 // Video toggle, and the FBX and MP4 as downloads. Neither the GLB conversion nor saved views apply to an animated rig.
+// Without a working 3D view (no WebGL, a lost context, an unreadable FBX) the card plays the preview instead, or shows
+// its poster; a line of text appears only when neither can be shown.
 function MocapContent({ node, assetUrl, open, Icon, modal = false }) {
   const data = node.data, area = useRef(null), infoButton = useRef(null), infoId = useId();
-  const [playing, setPlaying] = useState(true), [video, setVideo] = useState(false), [info, setInfo] = useState(false), [error, setError] = useState(''), [rig, setRig] = useState(null);
+  const [playing, setPlaying] = useState(true), [video, setVideo] = useState(false), [info, setInfo] = useState(false), [rig, setRig] = useState(null);
+  const [broken, setBroken] = useState(null), [previewFailed, setPreviewFailed] = useState(false);
   const run = useCanvasValue(state => state.runById.get(data.runId));
   useCanvasWheel(area, modal);
   useEffect(() => {
@@ -155,22 +159,25 @@ function MocapContent({ node, assetUrl, open, Icon, modal = false }) {
     const escape = event => { if (event.key === 'Escape' && !event.target.closest?.('.board-modal')) { event.stopPropagation(); setInfo(false); infoButton.current?.focus(); } };
     document.addEventListener('keydown', escape, true); return () => document.removeEventListener('keydown', escape, true);
   }, [info, modal]);
-  const poster = data.poster ? <img src={assetUrl(data.poster)} alt={data.name} loading="lazy" draggable="false"/> : <span>{t('Loading 3D viewer…')}</span>;
-  const panel = info && <ModelInfo node={node} run={run} stats={rig} id={infoId}/>, showVideo = video && !!data.preview, label = playing ? t('Pause') : t('Play');
+  const fallback = !!broken, canVideo = !!data.preview && !previewFailed, showVideo = canVideo && (video || fallback);
+  const poster = data.poster ? <img src={assetUrl(data.poster)} alt={data.name} loading="lazy" draggable="false"/> : !fallback && <span>{t('Loading 3D viewer…')}</span>;
+  const error = fallback && !canVideo ? broken === 'load' ? t('Could not display this animation. Download the FBX to inspect it.') : t('3D preview unavailable in this browser')
+    : video && previewFailed ? t('Could not play the preview video. Download the MP4 to inspect it.') : '';
+  const panel = info && <ModelInfo node={node} run={run} stats={rig} id={infoId}/>, label = playing ? t('Pause') : t('Play');
   return <>
     <div className={`model-content${info ? ' has-info' : ''}`}>
       <div ref={area} className="model-viewer-area mocap-area nodrag nowheel nopan" onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-        {showVideo && <video className="mocap-preview" src={assetUrl(data.preview)} poster={data.poster ? assetUrl(data.poster) : undefined} autoPlay loop muted playsInline onError={() => setError(t('Could not play the preview video. Download the MP4 to inspect it.'))}/>}
-        {/* The poster stays under the transparent view until the FBX has loaded and been framed. */}
-        {!rig && !showVideo && poster}
-        <Suspense fallback={null}><MocapViewer url={assetUrl(data.asset)} playing={playing} hidden={showVideo} modal={modal} onReady={setRig} onError={setError}/></Suspense>
+        {showVideo && <video className="mocap-preview" src={assetUrl(data.preview)} poster={data.poster ? assetUrl(data.poster) : undefined} autoPlay loop muted playsInline onError={() => setPreviewFailed(true)}/>}
+        {/* The poster stays under the transparent view until the FBX has loaded and been framed, and stands in for it when it fails. */}
+        {(!rig || fallback) && !showVideo && poster}
+        {!fallback && <ViewerBoundary onFail={() => setBroken('webgl')}><Suspense fallback={null}><MocapViewer url={assetUrl(data.asset)} playing={playing} hidden={showVideo} modal={modal} onReady={setRig} onFail={setBroken}/></Suspense></ViewerBoundary>}
         {!modal && panel}
       </div>
       {modal && panel}
     </div>
     <div className="model-actions nodrag nopan">
-      <button type="button" aria-pressed={playing} aria-label={label} title={label} disabled={showVideo || rig?.animated === false} onClick={() => setPlaying(value => !value)}><Icon name={playing ? 'pause' : 'play'} size={14}/>{modal && label}</button>
-      {data.preview && <button type="button" aria-pressed={showVideo} onClick={() => setVideo(value => !value)}>{t('Video')}</button>}
+      {!fallback && <button type="button" aria-pressed={playing} aria-label={label} title={label} disabled={showVideo || rig?.animated === false} onClick={() => setPlaying(value => !value)}><Icon name={playing ? 'pause' : 'play'} size={14}/>{modal && label}</button>}
+      {!fallback && data.preview && <button type="button" aria-pressed={video} onClick={() => setVideo(value => !value)}>{t('Video')}</button>}
       <a className="model-download" href={assetUrl(data.asset)} download={`${data.name}.fbx`} title={t('Download FBX')} aria-label={t('Download FBX')}><Icon name="download" size={14}/>{modal ? t('Download FBX') : 'FBX'}</a>
       {data.preview && <a className="model-download" href={assetUrl(data.preview)} download={`${data.name}.mp4`} title={t('Download MP4')} aria-label={t('Download MP4')}><Icon name="download" size={14}/>{modal ? t('Download MP4') : 'MP4'}</a>}
       <button ref={infoButton} type="button" aria-expanded={info} aria-controls={infoId} onClick={() => setInfo(value => !value)}><Icon name="info" size={14}/>{t('Info')}</button>
@@ -232,7 +239,7 @@ function StillModelContent({ node, assetUrl, viewer, readOnly, save, open, Icon,
   const panel = info && <ModelInfo node={node} run={run} stats={stats} id={infoId}/>;
   return <>
     <div className={`model-content${info ? ' has-info' : ''}`}>
-      {modal ? <div className="model-viewer-area">{inspectSrc && <ModelInspector key={inspectSrc} src={inspectSrc} orbit={orbit || node.data.view?.orbit} onReady={inspectedThree} onError={setError}/>}</div>
+      {modal ? <div className="model-viewer-area">{inspectSrc && <ViewerBoundary key={inspectSrc} onFail={() => setError(modelFormat(node.data) === 'fbx' ? t('Could not display this 3D model. Download the FBX to inspect it.') : t('Could not display this 3D model. Download the GLB to inspect it.'))}><ModelInspector src={inspectSrc} orbit={orbit || node.data.view?.orbit} onReady={inspectedThree} onError={setError}/></ViewerBoundary>}</div>
         : <ModelViewer key={node.data.asset} data={node.data} assetUrl={assetUrl} viewer={viewer} onReady={inspected} onError={setError} orbit={orbit} onView={turned}>{panel}</ModelViewer>}
       {modal && panel}
     </div>

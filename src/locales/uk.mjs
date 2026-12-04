@@ -2146,4 +2146,5 @@ export default {
   'Mocap took longer than 14 minutes. Try again.': 'Мокап тривав довше за 14 хвилин. Спробуйте ще раз.',
   'Could not reach the mocap service. Try again.': 'Не вдалося зв’язатися із сервісом мокапу. Спробуйте ще раз.',
   'Mocap failed. Try again.': 'Мокап не вдався. Спробуйте ще раз.',
+  '3D preview unavailable in this browser': '3D-перегляд недоступний у цьому браузері',
 };

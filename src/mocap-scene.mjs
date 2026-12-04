@@ -84,3 +84,10 @@ export function stickFigure(bones, height, { color = '#7c6cf0', joint = '#c9c3ff
 
 // The longest clip is the take; FBX files often carry a short empty stack beside it.
 export const mocapClip = animations => [...(animations || [])].filter(clip => clip?.tracks?.length).sort((x, y) => y.duration - x.duration)[0] || null;
+
+// `new WebGLRenderer` throws when WebGL is disabled, the GPU is blocklisted or the browser is out of contexts. The card
+// asks for one through here and falls back to the preview video or its poster instead of throwing into React.
+export function webglRenderer(make) {
+  try { return { renderer: make() }; }
+  catch (error) { return { error }; }
+}

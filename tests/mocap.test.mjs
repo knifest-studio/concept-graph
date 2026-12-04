@@ -18,7 +18,8 @@ import { recordedKind, siteKind } from '../src/generation-analytics.mjs';
 import { accepts, inputLimits } from '../src/multi-connect.mjs';
 import { imageAssets } from '../src/image-edits.mjs';
 import { runPlaceholders } from '../src/run-placeholders.mjs';
-import { helperBone, mocapBones, mocapBounds, mocapClip, mocapMeshes, stickFigure } from '../src/mocap-scene.mjs';
+import { helperBone, mocapBones, mocapBounds, mocapClip, mocapMeshes, stickFigure, webglRenderer } from '../src/mocap-scene.mjs';
+import { ViewerBoundary } from '../src/viewer-boundary.mjs';
 import { setLanguage, t } from '../src/i18n.mjs';
 
 // Only the Cloudflare base classes are replaced; routing, Yjs, SQL and the rooms run for real. AIMoCap is
@@ -141,6 +142,26 @@ test('a skeleton-only FBX becomes a moving stick figure over a floor, framed for
   mixer.setTime(.25); root.updateMatrixWorld(true); figure.update();
   assert.ok(joint(toe).distanceTo(before) > 20, 'the foot moves with the take');
   figure.dispose();
+});
+
+test('without WebGL the mocap view reports it instead of throwing, and a failing 3D view takes down only itself', async context => {
+  // Chrome with WebGL disabled throws this from new WebGLRenderer; the card then falls back to the preview video or poster.
+  const refused = webglRenderer(() => { throw new Error('Error creating WebGL context.'); });
+  assert.equal(refused.renderer, undefined); assert.match(refused.error.message, /WebGL context/);
+  const made = {}; assert.equal(webglRenderer(() => made).renderer, made);
+  context.mock.method(console, 'warn', () => {});
+  const failures = [], boundary = new ViewerBoundary({ children: 'view', fallback: 'poster', onFail: error => failures.push(error.message) });
+  assert.equal(boundary.render(), 'view');
+  boundary.state = { ...boundary.state, ...ViewerBoundary.getDerivedStateFromError(new Error('context lost')) };
+  boundary.componentDidCatch(new Error('context lost'));
+  assert.equal(boundary.render(), 'poster'); assert.deepEqual(failures, ['context lost']);
+  const bare = new ViewerBoundary({ children: 'view' }); bare.state = ViewerBoundary.getDerivedStateFromError();
+  assert.equal(bare.render(), null);
+  // The viewer itself never lets renderer creation, the frame loop or a lost context reach React.
+  const { readFile } = await import('node:fs/promises'), source = await readFile(new URL('../src/MocapViewer.jsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(source.replace(/webglRenderer\(\(\) => \{[\s\S]*?return renderer;\n    \}\)/, ''), /new WebGLRenderer/);
+  assert.match(source, /webglcontextlost/);
+  setLanguage('uk'); try { assert.notEqual(t('3D preview unavailable in this browser'), '3D preview unavailable in this browser'); } finally { setLanguage('en'); }
 });
 
 // Workers supplies FixedLengthStream; this stand-in checks its exact length and remembers which streams it made, so the
