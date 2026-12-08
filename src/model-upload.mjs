@@ -1,8 +1,13 @@
-import { glbLength, maxModelBytes } from './model-assets.mjs';
+import { dracoDecoderPath, glbLength, ktx2TranscoderPath, maxModelBytes } from './model-assets.mjs';
 
 let viewerModule;
 // Shared with cards: importing this helper alone never loads Three/model-viewer.
-export const loadViewer = () => viewerModule ||= import('@google/model-viewer').catch(cause => { viewerModule = null; throw cause; });
+// The viewer fetches its decoders from this site, not from the CDNs it names by default. It reads this global every time
+// it creates an element and falls back to the CDNs without it, so setting the same properties once on its class does not last.
+export const loadViewer = () => {
+  globalThis.ModelViewerElement = { ...globalThis.ModelViewerElement, dracoDecoderLocation: dracoDecoderPath, ktx2TranscoderLocation: ktx2TranscoderPath };
+  return viewerModule ||= import('@google/model-viewer').catch(cause => { viewerModule = null; throw cause; });
+};
 export const modelExtension = file => /\.([^.]+)$/.exec(file.name || '')?.[1].toLowerCase() || (file.type === 'model/gltf-binary' ? 'glb' : '');
 export const modelFile = file => /^(glb|gltf|obj|fbx|stl|ply|3mf|usdz)$/.test(modelExtension(file));
 export const modelInputAccept = '.glb,.gltf,.obj,.fbx,.stl,.ply,.3mf,.usdz,.zip,.mtl,.bin,.png,.jpg,.jpeg,.webp,.gif,.tga,.bmp,.ktx2,.avif,model/gltf-binary';

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as nodeModule from 'node:module';
+import { readFileSync } from 'node:fs';
 import * as Y from 'yjs';
 import * as encoding from 'lib0/encoding';
 import * as syncProtocol from 'y-protocols/sync';
@@ -306,8 +307,9 @@ runtimeTest('the room ignores a viewer’s document updates but keeps their pres
     return socket;
   };
   const viewer = connect('view', 'viewer@mail.example'), unknown = connect('admin', 'odd@mail.example'), missing = connect();
-  assert.deepEqual([viewer.state, unknown.state, missing.state], [{ role: 'view', email: 'viewer@mail.example', name: null, color: null }, { role: 'view', email: 'odd@mail.example', name: null, color: null }, { role: 'view', email: null, name: null, color: null }]);
-  assert.equal(viewer.sent.at(-1), access('view'));
+  assert.deepEqual([viewer.state, unknown.state, missing.state].map(({ at, ...state }) => state), [{ role: 'view', email: 'viewer@mail.example', name: null, color: null }, { role: 'view', email: 'odd@mail.example', name: null, color: null }, { role: 'view', email: null, name: null, color: null }]);
+  // Each tab hears its role and the number its person is known by on this board.
+  assert.deepEqual([viewer, unknown, missing].map(socket => JSON.parse(socket.sent.at(-1).slice(6))), [{ type: 'access', role: 'view', person: 1 }, { type: 'access', role: 'view', person: 2 }, { type: 'access', role: 'view', person: null }]);
   for (const socket of [viewer, unknown, missing]) { boardRoom.handleMessage(socket, update); boardRoom.handleMessage(socket, step2); }
   assert.equal(boardRoom.document.getMap('nodes').size, 0);
   // A viewer still receives the board and shares their cursor.
@@ -414,7 +416,7 @@ test('a call reaches only the person called, in the caller’s own name, at most
   assert.deepEqual({ everyone: everyone.everyone, spot: everyone.spot, page: everyone.page }, { everyone: true, spot: null, page: null });
   assert.equal(received(bob).at(-1).id, everyone.id); assert.equal(received(bobTablet).at(-1).id, everyone.id);
   assert.deepEqual(received(alice).at(-1), { type: 'attention-sent', id: everyone.id, everyone: true, people: 2 });
-  boardRoom.callTimes.set(alice.id, { at: 0, everyone: Date.now() });
+  boardRoom.callTimes.set(alice.state.email, { at: 0, everyone: Date.now() });
   send(alice, { type: 'attention', to: 'all' });
   assert.deepEqual(received(alice).at(-1), { type: 'attention-failed', reason: 'busy' });
   send(alice, { type: 'attention', to: 99 });
@@ -520,4 +522,68 @@ runtimeTest('an access request reaches only the owner’s connections on the boa
   boardRoom.accessRequested({ name: 'Guest', email: 'guest@mail.example' });
   assert.deepEqual(owner.sent.map(message => JSON.parse(String(message).replace(/^__YPS:/, ''))), [{ type: 'access-request', name: 'Guest', email: 'guest@mail.example' }]);
   assert.deepEqual(editor.sent, []);
+});
+
+// Limits on what one account may do to a room (cloud/board-room.mjs maxTabs, maxPresenceBytes, maxAppMessage).
+runtimeTest('one person keeps eight tabs on a board: the newest wins and other people are untouched', async t => {
+  const { maxTabs } = await import('../cloud/board-room.mjs'), boardRoom = room(t), open = [];
+  boardRoom.getConnections = () => open;
+  const connect = email => {
+    const socket = connection();
+    boardRoom.onConnect(socket, { request: new Request('http://localhost/parties/board-room/board-1', { headers: { 'x-concept-graph-role': 'view', 'x-concept-graph-email': email } }) });
+    open.push(socket); return socket;
+  };
+  const mine = Array.from({ length: maxTabs }, () => connect('many@mail.example')), other = connect('other@mail.example');
+  assert.deepEqual(mine.map(socket => socket.closed), Array(maxTabs).fill(null));
+  const ninth = connect('many@mail.example');
+  assert.deepEqual(mine[0].closed, [4429, 'Too many tabs']);
+  assert.deepEqual([...mine.slice(1), other, ninth].map(socket => socket.closed), Array(maxTabs + 1).fill(null));
+});
+
+runtimeTest('presence larger than the app ever sends, and oversized app messages, are dropped before anyone hears them', async t => {
+  const { maxPresenceBytes, maxAppMessage } = await import('../cloud/board-room.mjs'), boardRoom = room(t);
+  const viewer = connection({ role: 'view', email: 'viewer@mail.example', name: 'Viewer', __ypsAwarenessIds: [5] }), peer = connection({ role: 'edit', email: 'peer@mail.example', name: 'Peer', __ypsAwarenessIds: [6] });
+  boardRoom.getConnections = () => [viewer, peer];
+  const remote = new Y.Doc(); t.after(() => remote.destroy());
+  const presence = new awarenessProtocol.Awareness(remote); t.after(() => presence.destroy());
+  const update = state => {
+    presence.setLocalState(state);
+    const encoder = encoding.createEncoder(); encoding.writeVarUint(encoder, 1); encoding.writeVarUint8Array(encoder, awarenessProtocol.encodeAwarenessUpdate(presence, [remote.clientID]));
+    return encoding.toUint8Array(encoder);
+  };
+  boardRoom.onMessage(viewer, update({ user: { name: 'Viewer' }, selection: ['x'.repeat(maxPresenceBytes)] }));
+  assert.equal(boardRoom.document.awareness.getStates().has(remote.clientID), false); assert.deepEqual(peer.sent, []);
+  boardRoom.onMessage(viewer, update({ user: { name: 'Viewer' }, cursor: { x: 1, y: 2 } }));
+  assert.deepEqual(boardRoom.document.awareness.getStates().get(remote.clientID).cursor, { x: 1, y: 2 }); assert.equal(peer.sent.length, 1);
+  const call = pad => boardRoom.onMessage(viewer, `__YPS:${JSON.stringify({ type: 'attention', to: 6, pad })}`), heard = () => peer.sent.filter(message => typeof message === 'string' && message.includes('"attention"')).length;
+  call('x'.repeat(maxAppMessage)); assert.equal(heard(), 0);
+  call(''); assert.equal(heard(), 1);
+});
+
+test('a person’s tabs share one calling limit, and an agent at work is announced by a number, never an email', t => {
+  const boardRoom = room(t), tab = (email, name, ids) => connection({ role: 'edit', email, name, __ypsAwarenessIds: ids });
+  const first = tab('alice@studio.example', 'Alice', [11]), second = tab('alice@studio.example', 'Alice', [12]), bob = tab('bob@studio.example', 'Bob', [21]);
+  boardRoom.getConnections = () => [first, second, bob];
+  const last = item => JSON.parse(item.sent.at(-1).slice(6));
+  boardRoom.onCustomMessage(first, JSON.stringify({ type: 'attention', to: 21 })); assert.equal(last(first).type, 'attention-sent');
+  boardRoom.onCustomMessage(second, JSON.stringify({ type: 'attention', to: 21 })); assert.deepEqual(last(second), { type: 'attention-failed', reason: 'busy' });
+  const announced = [];
+  boardRoom.broadcastCustomMessage = message => announced.push(JSON.parse(message));
+  boardRoom.agentWorked({ email: 'lead@studio.example', name: 'Lead', color: '#123456' }, 'get_board', 1000);
+  assert.deepEqual(announced, [{ type: 'agent-activity', person: 1, name: 'Lead', color: '#123456', tool: 'get_board', at: 1000 }]);
+  assert.deepEqual(boardRoom.recentAgents(1000), announced);
+  // The number stays the person's on this board, also after the room restarts.
+  assert.deepEqual([boardRoom.person('other@studio.example'), boardRoom.person('lead@studio.example'), boardRoom.person(null)], [2, 1, null]);
+});
+
+runtimeTest('pages may be framed only by this site: on the pages the Worker serves and in the file Cloudflare reads for the rest', async t => {
+  const { request } = setup(t), expected = { 'Content-Security-Policy': "frame-ancestors 'self'", 'X-Frame-Options': 'SAMEORIGIN', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin' };
+  for (const path of [`/b/${crypto.randomUUID()}`, '/admin', '/privacy', '/any/app/path']) {
+    const response = await request(path);
+    assert.equal(response.status, 200, path);
+    for (const [name, value] of Object.entries(expected)) assert.equal(response.headers.get(name), value, `${path} ${name}`);
+  }
+  const file = readFileSync(new URL('../public/_headers', import.meta.url), 'utf8');
+  assert.match(file, /^\/\*$/m);
+  for (const [name, value] of Object.entries(expected)) assert.ok(file.includes(`\n  ${name}: ${value}\n`), name);
 });

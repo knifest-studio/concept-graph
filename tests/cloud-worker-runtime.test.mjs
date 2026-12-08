@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import * as nodeModule from 'node:module';
 import { readFile } from 'node:fs/promises';
 import { SESSION_MAX_AGE, sessionIdentity, signSession } from '../cloud/auth.mjs';
-import { collectInputs, templatePalette } from '../graph.mjs';
 
 // Only the Cloudflare base class is replaced; routing, Yjs and SQL run for real.
 let DatabaseSync, worker, BoardRoom, Directory;
@@ -558,93 +557,15 @@ runtimeTest('helper downloads reject invalid filenames and methods before readin
   assert.deepEqual(reads, [`downloads/${file}`]);
 });
 
-runtimeTest('team templates mirror local CRUD, optimistic conflicts, image references and immutable node snapshots', async t => {
+runtimeTest('the old site-wide custom node library has no routes: nobody signed in can read or change it', async t => {
   const { request, env, directory } = setup(t), cookie = `cg_session=${await signSession({ name: 'Artist', email: 'artist@example.com' }, env.SESSION_SECRET)}`;
-  const otherCookie = `cg_session=${await signSession({ name: 'Other artist', email: 'other@example.com' }, env.SESSION_SECRET)}`;
-  const upload = await request('/api/assets', { method: 'POST', cookie, bytes: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]) });
-  const { asset } = await upload.json();
-  assert.deepEqual(await (await request('/api/templates', { cookie })).json(), { templates: [] });
-  const input = { name: ' Views ', instructions: 'Front and side', assets: [asset], labelOutputs: true };
-  const created = await request('/api/templates', { cookie, method: 'POST', data: input });
-  assert.equal(created.status, 201);
-  const { template } = await created.json();
-  assert.deepEqual(template, { id: template.id, name: 'Views', instructions: input.instructions, assets: [asset], labelOutputs: true, color: templatePalette[0], createdAt: template.createdAt });
-  assert.match(template.id, /^[\da-f-]{36}$/); assert.ok(Number.isFinite(Date.parse(template.createdAt)));
-  const route = `/api/templates/${template.id}`;
-  for (const method of ['PUT', 'DELETE']) assert.equal((await request(route, { method, data: { ...input, expected: template } })).status, 401);
-  assert.deepEqual(await (await request('/api/templates', { cookie: otherCookie })).json(), { templates: [template] });
-  const node = { id: 'p', type: 'text', position: { x: 0, y: 0 }, data: { text: '', template: { name: template.name, instructions: template.instructions, assets: [...template.assets] } } };
-  const before = structuredClone(node);
-  const expected = Object.fromEntries(Object.entries(template).reverse());
-  const changed = await request(route, { cookie: otherCookie, method: 'PUT', data: { ...input, name: 'Updated', expected } });
-  assert.equal(changed.status, 200);
-  const updated = (await changed.json()).template;
-  assert.equal(updated.id, template.id); assert.equal(updated.createdAt, template.createdAt);
-  assert.equal((await request(route, { cookie, method: 'PUT', data: { ...input, expected: template } })).status, 409);
-  const conflict = await request(route, { cookie, method: 'DELETE', data: { expected: template } });
-  assert.equal(conflict.status, 409); assert.deepEqual(await conflict.json(), { error: 'Custom node changed. Reopen it to edit the latest version.' });
-  assert.deepEqual(await (await request(route, { cookie, method: 'DELETE', data: { expected: updated } })).json(), { ok: true });
-  assert.equal((await request(route, { cookie, method: 'DELETE', data: { expected: updated } })).status, 404);
-  assert.deepEqual(await (await request('/api/templates', { cookie })).json(), { templates: [] });
-  assert.deepEqual(node, before);
-  const inputs = collectInputs({ nodes: [node], edges: [] }, node.id);
-  assert.match(inputs.prompt, /Front and side/); assert.deepEqual(inputs.images, [asset]);
-  assert.equal((await request(`/assets/${asset}`, { cookie })).status, 200);
-  const board = directory.createBoard('Existing board');
-  const saved = await (await request('/api/templates', { cookie, method: 'POST', data: { ...input, labelOutputs: false } })).json();
-  const reopened = new Directory(directory.ctx, env);
-  assert.deepEqual(reopened.listTemplates(), [saved.template]); assert.deepEqual(reopened.getBoard(board.id), board);
-});
-
-runtimeTest('templates validate references, 100000-character instructions and the 500-template limit without overwriting data', async t => {
-  const { request, env, directory } = setup(t), cookie = `cg_session=${await signSession({ name: 'Artist', email: 'artist@example.com' }, env.SESSION_SECRET)}`;
-  const input = { name: 'Valid', instructions: '', assets: [] };
-  for (const patch of [{ name: ' ' }, { name: 'x'.repeat(81) }, { instructions: 42 }, { instructions: 'x'.repeat(100001) }, { assets: ['../../secret'] }, { assets: Array(11).fill('00000000-0000-0000-0000-000000000000.png') }, { labelOutputs: 'yes' }]) {
-    assert.equal((await request('/api/templates', { cookie, method: 'POST', data: { ...input, ...patch } })).status, 400);
+  const template = { id: '00000000-0000-4000-8000-000000000001', name: 'Views', instructions: 'Front and side', assets: [] };
+  directory.ctx.storage.sql.exec('INSERT INTO templates (id, value) VALUES (?, ?)', template.id, JSON.stringify(template));
+  for (const [path, method, data] of [['/api/templates', 'GET'], ['/api/templates', 'POST', { name: 'Planted', instructions: '', assets: [] }],
+    [`/api/templates/${template.id}`, 'PUT', { name: 'Changed', instructions: '', assets: [], expected: template }], [`/api/templates/${template.id}`, 'DELETE', { expected: template }]]) {
+    assert.equal((await request(path, { cookie, method, ...(data ? { data } : {}) })).status, 404, `${method} ${path}`);
   }
-  assert.equal((await request('/api/templates', { cookie, method: 'POST', bytes: '{bad' })).status, 400);
-  const missing = await request('/api/templates', { cookie, method: 'POST', data: { ...input, assets: ['00000000-0000-0000-0000-000000000000.png'] } });
-  assert.equal(missing.status, 404);
-  assert.deepEqual(await (await request('/api/templates', { cookie })).json(), { templates: [] });
-  const created = await request('/api/templates', { cookie, method: 'POST', data: { ...input, instructions: 'Ж'.repeat(100000) } });
-  assert.equal(created.status, 201);
-  const { template } = await created.json();
-  assert.equal(template.instructions.length, 100000);
-  assert.equal((await request(`/api/templates/${template.id}`, { cookie, method: 'PUT', data: { ...input, assets: ['bad'], expected: template } })).status, 400);
   assert.deepEqual(directory.listTemplates(), [template]);
-  for (let i = 1; i < 500; i++) directory.createTemplate({ ...input, name: `Template ${i}` });
-  assert.equal((await request('/api/templates', { cookie, method: 'POST', data: input })).status, 400);
-  assert.equal(directory.listTemplates().length, 500);
-  const updates = await Promise.all(['First editor', 'Second editor'].map(name => request(`/api/templates/${template.id}`, { cookie, method: 'PUT', data: { ...input, name, expected: template } })));
-  assert.deepEqual(updates.map(response => response.status).sort(), [200, 409]);
-  assert.equal(directory.listTemplates().length, 500);
-});
-
-runtimeTest('template CAS rechecks the version after asynchronous R2 reference validation', async t => {
-  const { request, env, directory } = setup(t), cookie = `cg_session=${await signSession({ name: 'Artist', email: 'artist@example.com' }, env.SESSION_SECRET)}`;
-  const value = { name: 'Initial', instructions: '', assets: [] }, { template } = directory.createTemplate(value);
-  env.FILES.head = async () => {
-    directory.changeTemplate(template.id, template, { ...value, name: 'Concurrent edit' });
-    return { size: 8 };
-  };
-  const response = await request(`/api/templates/${template.id}`, { cookie, method: 'PUT', data: { ...value, assets: ['00000000-0000-0000-0000-000000000000.png'], expected: template } });
-  assert.equal(response.status, 409); assert.equal(directory.listTemplates()[0].name, 'Concurrent edit');
-});
-
-runtimeTest('template colours are assigned least-used, validated and saved on update', async t => {
-  const { request, env } = setup(t), cookie = `cg_session=${await signSession({ name: 'Artist', email: 'artist@example.com' }, env.SESSION_SECRET)}`;
-  const input = { name: 'Coloured type', instructions: '', assets: [] }, saved = [];
-  for (let i = 0; i < templatePalette.length + 1; i++) {
-    const response = await request('/api/templates', { cookie, method: 'POST', data: input });
-    assert.equal(response.status, 201); saved.push((await response.json()).template);
-    assert.equal(saved.at(-1).color, templatePalette[i % templatePalette.length]);
-  }
-  const template = saved[0], route = `/api/templates/${template.id}`;
-  assert.equal((await request('/api/templates', { cookie, method: 'POST', data: { ...input, color: 'red' } })).status, 400);
-  assert.equal((await request(route, { cookie, method: 'PUT', data: { ...input, color: 'red', expected: template } })).status, 400);
-  const updated = await request(route, { cookie, method: 'PUT', data: { ...input, color: templatePalette[3], expected: template } });
-  assert.equal(updated.status, 200); assert.equal((await updated.json()).template.color, templatePalette[3]);
-  assert.equal(template.color, templatePalette[0]);
 });
 
 runtimeTest('adding template storage preserves a pre-existing Directory boards database', t => {
@@ -654,7 +575,7 @@ runtimeTest('adding template storage preserves a pre-existing Directory boards d
   sql.exec('INSERT INTO boards VALUES (?, ?, ?)', 'legacy', 'Keep this board', '2026-01-01T00:00:00.000Z').toArray();
   const directory = new Directory({ storage: { sql } }, {});
   assert.equal(directory.getBoard('legacy').name, 'Keep this board'); assert.deepEqual(directory.listTemplates(), []);
-  directory.createTemplate({ name: 'New library', instructions: '', assets: [] });
+  sql.exec('INSERT INTO templates (id, value) VALUES (?, ?)', 'library', JSON.stringify({ id: 'library', name: 'Old library' }));
   assert.equal(new Directory(directory.ctx, {}).listTemplates().length, 1);
   assert.equal(directory.getBoard('legacy').name, 'Keep this board');
 });

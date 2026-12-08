@@ -191,6 +191,16 @@ async function connect(request, email, name = 'Lead') {
   return { signIn, consent, html, approved, back, token, rpc, tool, session };
 }
 
+runtimeTest('one request carries at most 20 calls, so a batch cannot exhaust the Worker', async t => {
+  const { request } = setup(t), lead = await connect(request, 'lead@studio.example');
+  const send = count => request('/mcp', { method: 'POST', headers: { Authorization: `Bearer ${lead.token.access_token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify(Array.from({ length: count }, (_, id) => ({ jsonrpc: '2.0', id, method: 'tools/list' }))) });
+  const allowed = await send(20);
+  assert.equal(allowed.status, 200); assert.equal((await allowed.json()).length, 20);
+  const refused = await send(21);
+  assert.equal(refused.status, 400); assert.deepEqual((await refused.json()).error, { code: -32600, message: 'Send at most 20 calls in one request.' });
+});
+
 test('every tool schema is an object schema the checker accepts, and sign-in may return to a pending agent connection', () => {
   assert.ok(listedTools.length >= 40);
   for (const tool of listedTools) { assert.equal(tool.inputSchema.type, 'object', tool.name); assert.equal(typeof tool.description, 'string'); }
@@ -394,7 +404,7 @@ runtimeTest('an agent sees and edits a board live, within the person’s role', 
   const beforeChat = (await lead.tool('get_board', { boardId })).revision, liveChat = [];
   boardRoom.broadcastCustomMessage = message => liveChat.push(JSON.parse(message));
   const posted = await viewer.tool('send_chat', { boardId, text: '  Review this  ', nodeId: prompt.nodeId });
-  assert.equal(posted.message.author.email, 'viewer@studio.example'); assert.equal(posted.message.author.name, 'Viewer'); assert.equal(posted.message.agent, true);
+  assert.equal(posted.message.author.email, undefined); assert.equal(typeof posted.message.author.id, 'number'); assert.equal(posted.message.author.name, 'Viewer'); assert.equal(posted.message.agent, true);
   assert.equal(posted.message.text, 'Review this'); assert.equal(liveChat.at(-1).type, 'chat-message');
   assert.equal((await lead.tool('get_board', { boardId })).revision, beforeChat);
   assert.equal((await lead.tool('list_chat', { boardId })).messages[0].id, posted.message.id);

@@ -626,6 +626,7 @@ export default {
   'Invalid chat cursor.': 'Некоректний вказівник історії чату.',
   'Invalid message key.': 'Некоректний ідентифікатор повідомлення.',
   'Wait a moment before sending another message.': 'Зачекайте трохи, перш ніж надсилати наступне повідомлення.',
+  'You’ve reached today’s message limit on this board.': 'Ви досягли сьогоднішнього ліміту повідомлень на цій дошці.',
   'Wait a moment before loading more messages.': 'Зачекайте трохи, перш ніж завантажувати ще повідомлення.',
   'Wait a moment before deleting another message.': 'Зачекайте трохи, перш ніж видаляти наступне повідомлення.',
   'Message not found.': 'Повідомлення не знайдено.',

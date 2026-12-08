@@ -7,6 +7,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { t } from './i18n.mjs';
+import { dracoDecoderPath } from './model-assets.mjs';
 
 // The large 3D viewer: a three.js inspector with the tools 3D generators' own viewers have (Tripo: textured, clay, normals,
 // wireframe overlay; Meshy: textured, clay, wireframe, grid, auto-rotate; Sketchfab: matcap, normals, UV checker), plus an
@@ -91,7 +92,7 @@ export function ModelInspector({ src, orbit, onReady, onError }) {
       else { const half = current.orthoHalf / orthographic.zoom, direction = from.position.clone().sub(controls.target).normalize(); to.position.copy(controls.target).addScaledVector(direction, half / tan); }
       current.camera = to; controls.object = to; resize(); controls.update();
     };
-    const loader = new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/')).setMeshoptDecoder(MeshoptDecoder);
+    const loader = new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath(dracoDecoderPath)).setMeshoptDecoder(MeshoptDecoder);
     loader.load(src, gltf => {
       if (!live) return;
       const root = gltf.scene; scene.add(root); current.root = root;

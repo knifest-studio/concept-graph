@@ -23,9 +23,9 @@ test('browser checks only the GLB header and reports unsupported formats and siz
 
 test('hidden poster capture cleans up URLs/elements on success, WebGL error, timeout and capture failure', async t => {
   const hooks = registerHooks({ resolve(specifier, context, next) {
-    return specifier === '@google/model-viewer' ? { url: 'data:text/javascript,export {};', shortCircuit: true } : next(specifier, context);
+    return specifier === '@google/model-viewer' ? { url: 'data:text/javascript,', shortCircuit: true } : next(specifier, context);
   } });
-  t.after(() => hooks.deregister());
+  t.after(() => { hooks.deregister(); delete globalThis.ModelViewerElement; });
   const oldDocument = globalThis.document, oldFrame = globalThis.requestAnimationFrame;
   t.after(() => { if (oldDocument === undefined) delete globalThis.document; else globalThis.document = oldDocument; if (oldFrame === undefined) delete globalThis.requestAnimationFrame; else globalThis.requestAnimationFrame = oldFrame; });
   globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
@@ -42,6 +42,8 @@ test('hidden poster capture cleans up URLs/elements on success, WebGL error, tim
     body: { appendChild(element) { if (mode !== 'timeout') queueMicrotask(() => element.dispatchEvent(new Event(mode === 'error' ? 'error' : 'load'))); } }
   };
   mode = 'success'; assert.equal(await modelPoster(new Blob(['glb'])), png);
+  // The viewer takes its decoders from this site, not from the CDNs it names by default: it reads this global whenever it creates an element.
+  assert.deepEqual(globalThis.ModelViewerElement, { dracoDecoderLocation: '/static/draco/', ktx2TranscoderLocation: '/static/basis/' });
   assert.match(viewer.style.cssText, /768px/); assert.equal(viewer.attributes.loading, 'eager'); assert.equal(viewer.attributes['aria-hidden'], 'true');
   mode = 'error'; await assert.rejects(modelPoster(new Blob(['glb'])), /render/);
   mode = 'capture'; await assert.rejects(modelPoster(new Blob(['glb'])), /capture/);

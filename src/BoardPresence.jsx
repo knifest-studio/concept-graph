@@ -28,7 +28,7 @@ const Arrow = () => <svg width="14" height="14" viewBox="0 0 24 24" fill="none" 
 // tabs open is shown once.
 // Beside them, everyone whose AI agent works on the board now (it may work while its person is away), you included, so an
 // agent that edits or generates in someone's name never acts unseen.
-export function BoardPresence({ peers, agents = [], self = '', pages, onFollow, onCall }) {
+export function BoardPresence({ peers, agents = [], self = null, pages, onFollow, onCall }) {
   // Which menu is open: false, 'more' for everyone, or a person's ID; `left` places a person's menu under their avatar.
   const [open, setOpen] = useState(false), [left, setLeft] = useState(0), [narrow, setNarrow] = useState(() => matchMedia('(max-width: 900px)').matches);
   const container = useRef(null), opener = useRef(null), panel = useRef(null);
@@ -59,12 +59,13 @@ export function BoardPresence({ peers, agents = [], self = '', pages, onFollow, 
     event.stopPropagation();
   };
   if (!people.length && !agents.length) return null;
-  const mine = agent => !!self && agent.email.toLowerCase() === self.toLowerCase();
+  // `self` and each agent's `person` are the numbers the room gives people on this board.
+  const mine = agent => self !== null && agent.person === self;
   const agentLabel = agent => mine(agent) ? t('Your AI agent is working on this board') : t('{name}’s AI agent is working on this board', { name: agent.user.name || t('Someone') });
   return <div className="cloud-presence" ref={container} aria-label={t('People on this board')} onKeyDown={keys} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
     {shown.map(peer => <button type="button" key={peer.id} className="presence-person" aria-haspopup="menu" aria-expanded={open === peer.id} data-tooltip={open === peer.id ? undefined : peer.user.name} aria-label={t('Teammate menu')} onClick={event => menu(event, peer.id)}><Avatar user={peer.user}/><VoiceMark voice={peer.voice}/></button>)}
     {hidden > 0 && <button type="button" className="presence-more" aria-haspopup="menu" aria-expanded={open === 'more'} aria-label={t('Everyone on this board')} data-tooltip={open ? undefined : t('Everyone on this board')} onClick={event => menu(event, 'more')}>+{hidden}</button>}
-    {[...agents].sort((a, b) => Number(mine(b)) - Number(mine(a))).map(agent => <span key={agent.email} className={`presence-agent${mine(agent) ? ' mine' : ''}`} role="img" aria-label={agentLabel(agent)} data-tooltip={agentLabel(agent)}><Avatar user={agent.user}/><span className="presence-agent-mark"><Bot/></span></span>)}
+    {[...agents].sort((a, b) => Number(mine(b)) - Number(mine(a))).map(agent => <span key={agent.person} className={`presence-agent${mine(agent) ? ' mine' : ''}`} role="img" aria-label={agentLabel(agent)} data-tooltip={agentLabel(agent)}><Avatar user={agent.user}/><span className="presence-agent-mark"><Bot/></span></span>)}
     {people.length > 0 && <button type="button" className="presence-call-all" aria-label={t('Call everyone here')} data-tooltip={t('Call everyone here')} onClick={() => call('all')}><Bell/></button>}
     {open && open !== 'more' && people.find(peer => peer.id === open) && (peer => <div ref={panel} className="presence-panel presence-person-menu" role="menu" aria-label={peer.user.name} style={{ left }}>
       <div className="presence-who"><Avatar user={peer.user}/><span><b>{peer.user.name}</b>{pageName(peer.page) && <small>{pageName(peer.page)}</small>}</span></div>

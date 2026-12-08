@@ -51,6 +51,10 @@ const abortableDelay = (ms, signal) => new Promise((resolve, reject) => {
 export const agentShownMs = 3 * 60 * 1000;
 // One call every 4 seconds per tab, and one to everyone every 15 seconds; answers are accepted for two minutes.
 const callGap = 4000, everyoneGap = 15000, callLife = 2 * 60 * 1000;
+// What one connection may send at once. Presence is relayed to everyone as it arrives: a selection, a stroke in progress
+// and Codex sharing together stay well under maxPresenceBytes. App messages (chat, voice signals, calls) are far smaller.
+export const maxTabs = 8, maxPresenceBytes = 64 * 1024, maxAppMessage = 256 * 1024;
+const presenceMessage = 1, peopleKey = 'people';
 // y-partyserver keeps the presence IDs each connection controls in its state under this key.
 const presenceIds = connection => connection.state?.__ypsAwarenessIds || [];
 const coordinate = value => Number.isFinite(value) && Math.abs(value) <= 1e7;
@@ -135,12 +139,18 @@ export class BoardRoom extends YServer {
 
   // The Worker admitted this person and set their role. A viewer's document updates are ignored; their presence still syncs.
   onConnect(connection, ctx) {
-    const role = ctx.request.headers.get('x-concept-graph-role');
+    const role = ctx.request.headers.get('x-concept-graph-role'), email = ctx.request.headers.get('x-concept-graph-email');
     let name = null;
     try { name = decodeURIComponent(ctx.request.headers.get('x-concept-graph-name') || '') || null; } catch {}
-    connection.setState(state => ({ ...state, role: ['owner', 'edit', 'view'].includes(role) ? role : 'view', email: ctx.request.headers.get('x-concept-graph-email'), name, color: ctx.request.headers.get('x-concept-graph-color') }));
+    // One person keeps at most maxTabs tabs on a board, so one account cannot fill the room with connections. The newest
+    // tab wins: a tab that died without closing never locks its owner out, and the tab that lost its place stops (4429).
+    const tabs = [...this.getConnections()].filter(item => item.id !== connection.id && item.state?.email === email).sort((a, b) => (a.state.at || 0) - (b.state.at || 0));
+    // A tab already on its way out may still be listed; closing it again must never keep the new tab from connecting.
+    for (const old of tabs.slice(0, Math.max(0, tabs.length - maxTabs + 1))) { try { old.close(4429, 'Too many tabs'); } catch {} }
+    connection.setState(state => ({ ...state, role: ['owner', 'edit', 'view'].includes(role) ? role : 'view', email, name, color: ctx.request.headers.get('x-concept-graph-color'), at: Date.now() }));
     super.onConnect(connection, ctx);
-    this.sendCustomMessage(connection, JSON.stringify({ type: 'access', role: connection.state.role }));
+    // `person` is this person's number on the board: chat authors and agents carry it instead of an email.
+    this.sendCustomMessage(connection, JSON.stringify({ type: 'access', role: connection.state.role, person: this.person(email) }));
     // A tab that opens while someone's agent works here sees it at once, not only after the agent's next call.
     for (const activity of this.recentAgents()) this.sendCustomMessage(connection, JSON.stringify(activity));
   }
@@ -153,14 +163,34 @@ export class BoardRoom extends YServer {
     return [...this.agents.values()].map(({ sent, ...activity }) => activity);
   }
   agentWorked(user, tool, now = Date.now()) {
-    const previous = this.recentAgents(now).find(activity => activity.email === user.email), sent = this.agents.get(user.email)?.sent || 0;
-    const activity = { type: 'agent-activity', email: user.email, name: user.name, color: user.color, tool, at: now };
+    this.recentAgents(now);
+    const previous = this.agents.get(user.email), sent = previous?.sent || 0;
+    const activity = { type: 'agent-activity', person: this.person(user.email), name: user.name, color: user.color, tool, at: now };
     const announce = !previous || now - sent >= 20000;
     this.agents.set(user.email, { ...activity, sent: announce ? now : sent });
     if (announce) this.broadcastCustomMessage(JSON.stringify(activity));
   }
 
   isReadOnly(connection) { return !canEdit(connection.state?.role); }
+
+  // Emails stay on the server. People on a board tell each other apart by a number that stays theirs on this board:
+  // chat authors, agents at work and each tab's own `person` carry it.
+  person(email) {
+    if (!email) return null;
+    const kv = this.ctx.storage.kv, people = this.people ||= kv.get(peopleKey) || {};
+    if (!people[email]) { people[email] = Object.keys(people).length + 1; kv.put(peopleKey, people); }
+    return people[email];
+  }
+
+  // Viewers send presence and app messages too, so both are bounded before anything is parsed or relayed.
+  onMessage(connection, message) {
+    if (typeof message === 'string') { if (message.length > maxAppMessage) return; }
+    else {
+      const bytes = message instanceof ArrayBuffer ? new Uint8Array(message) : new Uint8Array(message.buffer, message.byteOffset, message.byteLength);
+      if (bytes[0] === presenceMessage && bytes.byteLength > maxPresenceBytes) return;
+    }
+    return super.onMessage(connection, message);
+  }
 
   // Worker RPC after the owner changes sharing: everyone connected gets their new role at once, and people who lost
   // access are disconnected.
@@ -638,14 +668,15 @@ export class BoardRoom extends YServer {
     ask.done(typeof value.error === 'string' ? { error: value.error.slice(0, 500) || 'Generation could not start.' } : { runId: typeof value.runId === 'string' && value.runId.length <= 120 ? value.runId : null });
   }
 
-  chat() { return this.boardChat ||= new BoardChat(this.ctx.storage.sql); }
+  chat() { return this.boardChat ||= new BoardChat(this.ctx.storage.sql, email => this.person(email)); }
 
   chatMessage(connection, value) {
     if (!connection.state?.email || !connection.state?.role) return;
     const reply = value => this.sendCustomMessage(connection, JSON.stringify(value)), now = Date.now();
     try {
       if (value.type === 'chat-send') {
-        const { message, duplicate } = this.chat().send(value, connection.state, { key: value.key, sender: `socket:${connection.id}` });
+        // Limited per person, not per tab: more tabs give no more messages.
+        const { message, duplicate } = this.chat().send(value, connection.state, { key: value.key });
         if (!duplicate) this.broadcastCustomMessage(JSON.stringify({ type: 'chat-message', message }));
         reply({ type: 'chat-message', message, key: value.key });
       } else if (value.type === 'chat-history') {
@@ -691,13 +722,13 @@ export class BoardRoom extends YServer {
     const reply = message => this.sendCustomMessage(connection, JSON.stringify(message));
     const name = connection.state?.name, own = presenceIds(connection)[0], everyone = value.to === 'all', now = Date.now();
     if (!name || !Number.isSafeInteger(own) || (!everyone && !Number.isSafeInteger(value.to))) return;
-    const last = this.callTimes.get(connection.id) || { at: 0, everyone: 0 };
+    const last = this.callTimes.get(connection.state.email) || { at: 0, everyone: 0 };
     if (now - last.at < callGap || (everyone && now - last.everyone < everyoneGap)) return reply({ type: 'attention-failed', reason: 'busy' });
     const others = [...this.getConnections()].filter(item => item.id !== connection.id && item.state?.email !== connection.state?.email);
     const person = !everyone && others.find(item => presenceIds(item).includes(value.to))?.state?.email;
     const targets = everyone ? others : person ? others.filter(item => item.state?.email === person) : [];
     if (!targets.length) return reply({ type: 'attention-failed', reason: everyone ? 'alone' : 'gone' });
-    this.callTimes.set(connection.id, { at: now, everyone: everyone ? now : last.everyone });
+    this.callTimes.set(connection.state.email, { at: now, everyone: everyone ? now : last.everyone });
     for (const [key, call] of this.calls) if (now - call.at > callLife) this.calls.delete(key);
     const id = crypto.randomUUID();
     this.calls.set(id, { at: now, caller: connection.id, waiting: new Set(targets.map(item => item.state?.email)) });
