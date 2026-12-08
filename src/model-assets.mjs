@@ -1,4 +1,7 @@
 export const maxModelBytes = 80 * 1024 * 1024;
+// Where three's loaders and the model viewer find their Draco and KTX2 decoders: files the build copies from the three
+// package (vite.config.js), instead of the CDNs they use by default.
+export const dracoDecoderPath = '/static/draco/', ktx2TranscoderPath = '/static/basis/';
 export const modelAssetPattern = /^[\da-f-]{36}\.(glb|fbx)$/;
 const binaryFbx = 'Kaydara FBX Binary  \0';
 export const modelHeaderBytes = binaryFbx.length;

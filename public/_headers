@@ -1,0 +1,8 @@
+# Only this site may frame its pages (the app frames its own pose page), so another site cannot overlay them to steal
+# clicks. Cloudflare applies this file to what it serves without running the Worker; cloud/worker.mjs sets the same
+# headers on the pages it serves itself.
+/*
+  Content-Security-Policy: frame-ancestors 'self'
+  X-Frame-Options: SAMEORIGIN
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: same-origin

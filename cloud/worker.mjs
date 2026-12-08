@@ -13,7 +13,7 @@ import { meshyAnimations, meshyConvert } from './meshy-tools.mjs';
 import { mocapStatus } from './mocap.mjs';
 import { upscaleSettings } from './upscale.mjs';
 import { canEdit } from './access.mjs';
-import { imageSize, isSiteGenerator, validateTemplate } from '../graph.mjs';
+import { imageSize, isSiteGenerator } from '../graph.mjs';
 import { helperDownloadType } from '../src/helper-download.mjs';
 import { clipPattern } from '../src/waiting-videos.mjs';
 import { mcpApi } from './mcp.mjs';
@@ -31,6 +31,14 @@ const boardPattern = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/
 const json = (value, status = 200, headers = {}) => Response.json(value, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
 const error = (message, status) => json({ error: message }, status);
 const directory = env => env.Directory.get(env.Directory.idFromName('boards'));
+// Only this site may frame its pages (the app frames its own pose page), so another site cannot overlay them to steal
+// clicks. public/_headers says the same for the files Cloudflare serves without running this Worker.
+const pageHeaders = { 'Content-Security-Policy': "frame-ancestors 'self'", 'X-Frame-Options': 'SAMEORIGIN', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin' };
+async function page(pending) {
+  const response = await pending, next = new Response(response.body, response);
+  for (const [key, value] of Object.entries(pageHeaders)) next.headers.set(key, value);
+  return next;
+}
 
 async function body(request, limit = 64 * 1024) {
   try {
@@ -40,14 +48,6 @@ async function body(request, limit = 64 * 1024) {
   } catch (cause) {
     throw Object.assign(new Error(cause.status === 413 ? cause.message : 'Invalid JSON body.'), { status: cause.status || 400 });
   }
-}
-
-async function templateInput(value, env) {
-  let template;
-  try { template = validateTemplate(value); }
-  catch (cause) { throw Object.assign(cause, { status: 400 }); }
-  for (const asset of template.assets) if (!await env.FILES.head(`assets/${asset}`)) throw Object.assign(new Error('File not found.'), { status: 404 });
-  return template;
 }
 
 function name(value, max = 40) {
@@ -218,9 +218,7 @@ async function route(request, env) {
   }
   if (path === '/privacy') {
     if (!['GET', 'HEAD'].includes(method)) return error('Method not allowed.', 405);
-    return new Response(method === 'HEAD' ? null : privacyHtml, { headers: {
-      'Content-Type': 'text/html; charset=utf-8', 'X-Content-Type-Options': 'nosniff'
-    } });
+    return new Response(method === 'HEAD' ? null : privacyHtml, { headers: { ...pageHeaders, 'Content-Type': 'text/html; charset=utf-8' } });
   }
   // Waiting clips we may not redistribute are hosted rather than bundled: scripts/upload-waiting-clips.mjs puts them
   // in storage under clips/, so they stay out of the repository and the release packages. An empty index is the
@@ -242,7 +240,7 @@ async function route(request, env) {
   }
   // Board links load the app, which signs the person in and then opens the board.
   // The analytics page is the app: it signs the person in and shows data only to site admins; /api/analytics checks again.
-  if (/^\/b\/[^/]+\/?$/.test(path) || path === '/admin/analytics' || path === '/admin') return ['GET', 'HEAD'].includes(method) ? env.ASSETS.fetch(new Request(new URL('/', url), { method, headers: request.headers })) : error('Method not allowed.', 405);
+  if (/^\/b\/[^/]+\/?$/.test(path) || path === '/admin/analytics' || path === '/admin') return ['GET', 'HEAD'].includes(method) ? page(env.ASSETS.fetch(new Request(new URL('/', url), { method, headers: request.headers }))) : error('Method not allowed.', 405);
   if (path === '/oauth/authorize') return authorize(request, env);
   if (path === '/api/auth/google') return method === 'GET' ? googleSignIn(request, env) : error('Method not allowed.', 405);
   if (path === '/api/auth/google/callback') return method === 'GET' ? googleCallback(request, env) : error('Method not allowed.', 405);
@@ -354,22 +352,8 @@ async function route(request, env) {
     const result = await templateCopy(request, { boardId: copyMatch[1], user, store: directory(env), room: id => getServerByName(env.BoardRoom, id), input: () => body(request) });
     return result.error ? error(result.error, result.status) : json(result);
   }
-  if (path === '/api/templates') {
-    if (method === 'GET') return json({ templates: await directory(env).listTemplates() });
-    if (method === 'POST') {
-      const result = await directory(env).createTemplate(await templateInput(await body(request, 4 * 1024 * 1024), env));
-      return result.error ? error(result.error, result.status) : json(result, 201);
-    }
-    return error('Not found.', 404);
-  }
-  const templateMatch = path.match(/^\/api\/templates\/([\da-f-]{36})$/);
-  if (templateMatch && ['PUT', 'DELETE'].includes(method)) {
-    const input = await body(request, 4 * 1024 * 1024), store = directory(env);
-    const current = await store.checkTemplate(templateMatch[1], input.expected);
-    if (current.error) return error(current.error, current.status);
-    const result = await store.changeTemplate(templateMatch[1], input.expected, method === 'DELETE' ? null : await templateInput(input, env));
-    return result.error ? error(result.error, result.status) : json(result);
-  }
+  // Custom nodes belong to boards (src/board-templates.mjs). The old site-wide library has no routes any more: anyone
+  // signed in could change it. A board made before that still copies it once, when it first opens (cloud/board-room.mjs).
   if (path === '/api/cloud/boards') {
     // The boards list polls this every 30 seconds while visible: that person is online, not on a board.
     if (method === 'GET') { const store = directory(env), [boards] = await Promise.all([store.boardsFor(user.email), noteSeen(store, user.email, null)]); return json({ boards }); }
@@ -552,7 +536,7 @@ async function route(request, env) {
     }) || error('Board not found.', 404);
   }
   if (path.startsWith('/api/')) return error('Not found.', 404);
-  return env.ASSETS.fetch(request);
+  return page(env.ASSETS.fetch(request));
 }
 
 const site = {

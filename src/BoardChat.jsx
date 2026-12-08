@@ -43,12 +43,12 @@ export function BoardChatPanel({ session, onClose }) {
       {!state.messages.length && <p className="chat-empty">{state.loading ? t('Loading…') : t('Start a conversation with your teammates.')}</p>}
       <ol aria-label={t('Messages')}>
         {state.messages.map((message, index) => {
-          const previous = state.messages[index - 1], grouped = previous && previous.author.email === message.author.email && previous.agent === message.agent && Date.parse(message.time) - Date.parse(previous.time) < 300000;
+          const previous = state.messages[index - 1], grouped = previous && previous.author.id === message.author.id && previous.agent === message.agent && Date.parse(message.time) - Date.parse(previous.time) < 300000;
           return <li key={message.id} className={grouped ? 'chat-grouped' : ''}>
             {!grouped && <div className="chat-author"><Avatar user={message.author}/><b>{message.author.name}</b>{message.agent && <small>{t('via agent')}</small>}</div>}
             <div className="chat-message-body">{message.deleted ? <em>{t('Message deleted')}</em> : <><p><LinkedText text={message.text}/></p>{message.nodeId && chip(message.nodeId)}</>}
               <footer><time dateTime={message.time} title={new Date(message.time).toLocaleString()}>{shortWhen(message.time)}</time>
-                {!message.deleted && (message.author.email === chat.email || session.role === 'owner') && <button type="button" aria-label={t('Delete message')} onClick={() => chat.sendWire({ type: 'chat-delete', id: message.id })}>{t('Delete')}</button>}</footer>
+                {!message.deleted && (message.author.id === chat.me || session.role === 'owner') && <button type="button" aria-label={t('Delete message')} onClick={() => chat.sendWire({ type: 'chat-delete', id: message.id })}>{t('Delete')}</button>}</footer>
             </div>
           </li>;
         })}

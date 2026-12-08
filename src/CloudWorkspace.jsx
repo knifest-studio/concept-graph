@@ -16,7 +16,7 @@ import { CloudGeneration } from './cloud-generation.mjs';
 import { CodexSharing, sharingMessage } from './codex-sharing.mjs';
 import { CodexRequests, CodexSharingDetails, TeammateCodex } from './CodexSharing.jsx';
 import { boardAuthor, strokePath } from './annotations.mjs';
-import { peerStroke, peerTool, sharedStroke } from './peer-drawing.mjs';
+import { peerStroke, peerTool, sharedSelectionLimit, sharedStroke } from './peer-drawing.mjs';
 import { LaserMarks, ToolBadge } from './BoardAnnotations.jsx';
 import { laserGoneMs, peerLaser, sharedLaser } from './laser.mjs';
 import { generators } from '../graph.mjs';
@@ -214,6 +214,7 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
   const [call, setCall] = useState(null);
   // People whose AI agent (MCP) works on this board now, this person included; the room says so on each burst of tool calls.
   const [agents, setAgents] = useState([]);
+  const [person, setPerson] = useState(null);
   useEffect(() => {
     if (!agents.length) return;
     const next = Math.min(...agents.map(agent => agent.at)) + agentShownMs - Date.now();
@@ -371,7 +372,7 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
     next.view = view => provider.awareness.setLocalStateField('view', view);
     next.selection = selection => {
       const value = JSON.stringify(selection);
-      if (value !== lastSelection) { lastSelection = value; next.chatSelection.set(selection); provider.awareness.setLocalStateField('selection', selection); }
+      if (value !== lastSelection) { lastSelection = value; next.chatSelection.set(selection); provider.awareness.setLocalStateField('selection', selection.slice(0, sharedSelectionLimit)); }
     };
     // Calling a teammate (a presence ID) or everyone ('all') to where this person is looking. The room names the caller and
     // answers with how many it reached; each person called later says whether they are coming.
@@ -421,7 +422,11 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
     };
     const status = ({ status }) => { if (status !== 'connected') { next.feedbackLive = false; next.chat.connected(false); voice.connected(false); } setConnection(status === 'connected' ? (provider.synced ? 'live' : 'connecting') : status === 'connecting' ? 'connecting' : 'offline'); share(); };
     const sync = synced => { next.feedbackLive = synced; if (synced) { next.loaded = true; setConnection('live'); next.chat.connected(true); voice.connected(true); } share(); };
-    const hidden = () => { if (document.hidden) next.pointer(null); };
+    // The room keeps a person's newest tabs on a board. A tab that lost its place (close code 4429) stays off while nobody
+    // looks at it and joins again when it is looked at, so a row of forgotten tabs never fights over the places.
+    let parked = false;
+    const unpark = () => { if (!parked || next.closed) return; parked = false; provider.connect(); };
+    const hidden = () => { if (document.hidden) next.pointer(null); else unpark(); };
     // Background tabs throttle the awareness renewal timer until peers time us out (and end Codex grants);
     // incoming messages are not throttled, so renew from them while hidden.
     let renewed = Date.now();
@@ -446,12 +451,13 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
       let value;
       try { value = JSON.parse(message); } catch { return; }
       if (typeof value?.type === 'string' && value.type.startsWith('chat-')) next.chat.receive(value);
-      if (value?.type === 'agent-activity' && typeof value.email === 'string' && Number.isFinite(value.at)) {
-        const agent = { email: value.email, at: Math.min(Date.now(), value.at), user: { name: typeof value.name === 'string' ? value.name : '', color: typeof value.color === 'string' ? value.color : '' } };
-        setAgents(current => [...current.filter(item => item.email !== agent.email), agent]);
+      if (value?.type === 'agent-activity' && Number.isSafeInteger(value.person) && Number.isFinite(value.at)) {
+        const agent = { person: value.person, at: Math.min(Date.now(), value.at), user: { name: typeof value.name === 'string' ? value.name : '', color: typeof value.color === 'string' ? value.color : '' } };
+        setAgents(current => [...current.filter(item => item.person !== agent.person), agent]);
       }
       if (typeof value?.type === 'string' && value.type.startsWith('voice-')) voice.receive(value);
       if (value?.type === 'voice-left' && Number.isSafeInteger(value.from) && value.from !== doc.clientID) removeAwarenessStates(provider.awareness, [value.from], 'voice-left');
+      if (value?.type === 'access' && Number.isSafeInteger(value.person)) setPerson(value.person);
       if (value?.type === 'access') latest.current.onAccess(value.role);
       if (value?.type === 'access-request') {
         latest.current.refreshSharing();
@@ -466,7 +472,10 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
       if (value?.type === 'restored') next.inform?.(t('{name} restored the board to {time}.', { name: typeof value.by === 'string' && value.by ? value.by : t('Someone'), time: new Date(value.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) }), 'board_restored');
     };
     let checked = 0;
-    const closed = event => { if (event?.code === 4403 || (!provider.wsconnected && Date.now() - checked > 15000)) { checked = Date.now(); latest.current.onAccess(undefined); } };
+    const closed = event => {
+      if (event?.code === 4429) { provider.shouldConnect = false; parked = true; if (!document.hidden) setTimeout(unpark, 5000); return; }
+      if (event?.code === 4403 || (!provider.wsconnected && Date.now() - checked > 15000)) { checked = Date.now(); latest.current.onAccess(undefined); }
+    };
     provider.on('custom-message', accessMessage); provider.on('connection-close', closed);
     provider.awareness.setLocalState({ user, cursor: null });
     provider.awareness.on('change', presence); provider.awareness.on('change', greet); provider.awareness.on('change', shareLater); provider.awareness.on('update', keepAlive); provider.on('status', status); provider.on('sync', sync);
@@ -505,7 +514,7 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
   Object.assign(session, { editRequested: !!sharing?.editRequested, requestEdit, paired, pairing, pairCancel, helperStatus, connection, peers, error, codex: sharingView, nano, refreshNano: () => nanoSoon.current(), requestAccess, role, deleted: () => onDeleted(false), home: () => session.leave?.(onBack) });
   session.cursors = visible => <Cursors cursors={session.cursorStore} pings={session.pingStore} visible={visible}/>;
   session.toolbar = <>
-    <BoardPresence peers={peers} agents={agents} self={account?.email} pages={presencePages(session.doc)} onFollow={id => session.follow?.(id)} onCall={to => session.callAttention(to, peers.find(peer => peer.id === to)?.user.name)}/>
+    <BoardPresence peers={peers} agents={agents} self={person} pages={presencePages(session.doc)} onFollow={id => session.follow?.(id)} onCall={to => session.callAttention(to, peers.find(peer => peer.id === to)?.user.name)}/>
     <ChatButton session={session} open={chatOpen} button={chatButton} onClick={() => setChatOpen(value => !value)}/>
     <VoiceControl session={session} peers={peers} boardId={boardId} openOnStart={voiceLink}/>
     <button ref={shareButton} type="button" className="cloud-share-button" aria-haspopup="dialog" aria-label={asking ? `${t('Share')} · ${plural(asking, '{count} person asks for access', '{count} people ask for access')}` : undefined} onClick={() => setShareOpen(true)}>{t('Share')}{asking > 0 && <span className="share-asking" aria-hidden="true">{asking}</span>}</button>

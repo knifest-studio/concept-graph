@@ -2,6 +2,7 @@ import { ClampToEdgeWrapping, Color, Matrix3, SRGBColorSpace, TextureLoader, Vec
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { zlibSync } from 'three/examples/jsm/libs/fflate.module.js';
+import { dracoDecoderPath } from './model-assets.mjs';
 
 // Record layout: https://code.blender.org/2013/08/fbx-binary-file-format-specification/
 // Footer: https://projects.blender.org/blender/blender/raw/branch/main/scripts/addons_core/io_scene_fbx/encode_bin.py
@@ -367,7 +368,7 @@ export async function glbToFbx(glb, { name } = {}) {
     ? (glb.byteOffset === 0 && glb.byteLength === glb.buffer.byteLength ? glb.buffer :
       glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength))
     : glb;
-  const draco = new DRACOLoader().setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/');
+  const draco = new DRACOLoader().setDecoderPath(dracoDecoderPath);
   const loader = new GLTFLoader().setDRACOLoader(draco);
   // DOM image loading uses img-src for GLB blob URLs. KTX2 without a fallback is omitted.
   loader.register(parser => ({

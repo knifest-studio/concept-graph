@@ -1,5 +1,4 @@
 import { DurableObject } from 'cloudflare:workers';
-import { nextTemplateColor } from '../graph.mjs';
 import { accessModes, boardRole, canEdit, shareRoles } from './access.mjs';
 import { normalizeEmail } from './auth.mjs';
 import { nanoAllowed } from './nano-banana.mjs';
@@ -541,37 +540,9 @@ export class Directory extends DurableObject {
     this.ctx.storage.sql.exec('UPDATE boards SET updatedAt = MAX(COALESCE(updatedAt, createdAt), ?), imageCount = ?, covers = ? WHERE id = ?', updatedAt, imageCount, JSON.stringify(covers), id);
   }
 
+  // The site-wide library custom nodes lived in before they belonged to boards. Nothing writes it any more; boards
+  // made back then copy it once (libraryFor).
   listTemplates() {
     return this.ctx.storage.sql.exec('SELECT value FROM templates ORDER BY rowid').toArray().map(row => JSON.parse(row.value));
-  }
-
-  createTemplate(value) {
-    if (this.ctx.storage.sql.exec('SELECT COUNT(*) AS count FROM templates').toArray()[0].count >= 500) return { error: 'You can save at most 500 custom nodes.', status: 400 };
-    const template = { id: crypto.randomUUID(), ...value, color: value.color || nextTemplateColor(this.listTemplates()), createdAt: new Date().toISOString() };
-    this.ctx.storage.sql.exec('INSERT INTO templates (id, value) VALUES (?, ?)', template.id, JSON.stringify(template));
-    return { template };
-  }
-
-  checkTemplate(id, expected) {
-    const row = this.ctx.storage.sql.exec('SELECT value FROM templates WHERE id = ?', id).toArray()[0];
-    if (!row) return { error: 'Custom node not found.', status: 404 };
-    const template = JSON.parse(row.value);
-    if (!expected || typeof expected !== 'object' || Array.isArray(expected) || Object.keys(expected).length !== Object.keys(template).length
-      || !Object.keys(template).every(key => Object.hasOwn(expected, key) && JSON.stringify(expected[key]) === JSON.stringify(template[key]))) {
-      return { error: 'Custom node changed. Reopen it to edit the latest version.', status: 409 };
-    }
-    return { template };
-  }
-
-  changeTemplate(id, expected, value) {
-    const current = this.checkTemplate(id, expected);
-    if (current.error) return current;
-    if (value === null) {
-      this.ctx.storage.sql.exec('DELETE FROM templates WHERE id = ?', id);
-      return { ok: true };
-    }
-    const template = { id, ...value, createdAt: current.template.createdAt };
-    this.ctx.storage.sql.exec('UPDATE templates SET value = ? WHERE id = ?', JSON.stringify(template), id);
-    return { template };
   }
 }

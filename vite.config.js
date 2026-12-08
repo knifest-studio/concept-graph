@@ -22,8 +22,23 @@ const version = { name: 'concept-graph-version', apply: 'build',
     this.emitFile({ type:'asset', fileName:'version.json', source:JSON.stringify(manifest) });
   }
 };
+// The decoders three's loaders and the model viewer fetch at run time (src/model-assets.mjs) come from the installed
+// three package under fixed names, so no third party serves code that runs on the site's origin.
+const decoders = { draco: ['draco/gltf', ['draco_wasm_wrapper.js', 'draco_decoder.wasm']], basis: ['basis', ['basis_transcoder.js', 'basis_transcoder.wasm']] };
+const decoderFile = (folder, name) => readFileSync(new URL(`node_modules/three/examples/jsm/libs/${folder}/${name}`, import.meta.url));
+const decoderFiles = { name: 'concept-graph-decoders',
+  generateBundle() { for (const [target, [folder, names]] of Object.entries(decoders)) for (const name of names) this.emitFile({ type: 'asset', fileName: `static/${target}/${name}`, source: decoderFile(folder, name) }); },
+  configureServer(server) {
+    server.middlewares.use('/static/', (request, response, next) => {
+      const [, target, name] = /^\/(\w+)\/([\w.]+)(?:\?.*)?$/.exec(request.url) || [];
+      if (!decoders[target]?.[1].includes(name)) return next();
+      response.setHeader('Content-Type', name.endsWith('.wasm') ? 'application/wasm' : 'text/javascript');
+      response.end(decoderFile(decoders[target][0], name));
+    });
+  }
+};
 export default defineConfig(({ mode }) => ({
-  plugins: [version],
+  plugins: [version, decoderFiles],
   build: {
     assetsDir: 'static',
     // Vite emits assets from dynamic imports even if Rollup later drops the importing code.

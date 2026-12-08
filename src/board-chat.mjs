@@ -10,6 +10,8 @@ export class ChatClient {
     this.key = chatReadKey(boardId, email); this.lastRead = 0;
     try { const id = Number(storage.getItem(this.key)); if (Number.isSafeInteger(id) && id >= 0) this.lastRead = id; } catch {}
     this.messages = new Map(); this.deleted = new Set(); this.live = new Set(); this.pending = new Map();
+    // This person's number on the board, as the room gives it with each page of history; authors carry theirs, never an email.
+    this.me = null;
     this.latest = this.lastRead; this.snapshot = 0; this.baseUnread = 0; this.open = false; this.bottom = true; this.online = false; this.more = false; this.loading = false; this.error = '';
     this.publish();
   }
@@ -53,13 +55,14 @@ export class ChatClient {
       this.messages.set(message.id, this.deleted.has(message.id) ? { ...message, text: '', nodeId: undefined, deleted: true } : message);
       this.latest = Math.max(this.latest, message.id);
       if (value.key) this.pending.delete(value.key);
-      if (fresh && !message.deleted && message.author.email !== this.email && message.id > this.lastRead && message.id > this.snapshot) {
+      if (fresh && !message.deleted && message.author.id !== this.me && message.id > this.lastRead && message.id > this.snapshot) {
         this.live.add(message.id);
         if (!this.open || this.hidden()) this.sound();
       }
       this.read();
     } else if (value.type === 'chat-history') {
       this.loading = false; this.more = value.more; this.latest = Math.max(this.latest, value.latest);
+      if (Number.isSafeInteger(value.you)) this.me = value.you;
       // A reconnect starts at the newest page, avoiding gaps between old cached and newly fetched history.
       if (!value.before) this.messages = new Map([...this.messages].filter(([id]) => id > value.latest));
       for (const message of value.messages) {
@@ -81,7 +84,7 @@ export class ChatClient {
       this.deleted.add(value.id);
       if (message) this.messages.set(value.id, { ...message, text: '', nodeId: undefined, deleted: true });
       this.live.delete(value.id);
-      if (first && value.id > this.lastRead && value.id <= this.snapshot && value.author?.email !== this.email) this.baseUnread = Math.max(0, this.baseUnread - 1);
+      if (first && value.id > this.lastRead && value.id <= this.snapshot && value.author?.id !== this.me) this.baseUnread = Math.max(0, this.baseUnread - 1);
     } else if (value.type === 'chat-failed') {
       if (value.key && this.pending.has(value.key)) this.pending.get(value.key).error = value.reason;
       else this.error = value.reason;

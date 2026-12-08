@@ -16,6 +16,8 @@ import { noteAgentUse } from './agents.mjs';
 
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const maxRequest = 30 * 1024 * 1024, maxUpload = 20 * 1024 * 1024, maxShown = 4.5 * 1024 * 1024;
+// Calls in one request run together, so their number is bounded: hundreds at once would exhaust the Worker's memory.
+export const maxBatch = 20;
 export const instructions = 'Concept Graph team boards: prompts, images, 3D models and notes on a shared canvas. Start with list_boards, then get_board; look at images with get_image. '
   + 'Every change appears at once for everyone on the board, made in the name of the person who connected you, so ask before deleting boards, pages or much content. '
   + 'list_chat reads persistent board chat (50 per page); send_chat posts as this person, marked via agent, with an optional nodeId link. Viewers can use both. Chat is separate from canvas versions. '
@@ -253,6 +255,7 @@ export const mcpApi = {
     try { messages = JSON.parse(new TextDecoder().decode(await readBody(request, maxRequest))); }
     catch (cause) { return Response.json(rpcError(null, cause.status === 413 ? -32600 : -32700, cause.status === 413 ? 'Request is too large.' : 'Invalid JSON.'), { status: cause.status === 413 ? 413 : 400 }); }
     const batch = Array.isArray(messages);
+    if (batch && messages.length > maxBatch) return Response.json(rpcError(null, -32600, `Send at most ${maxBatch} calls in one request.`), { status: 400 });
     // A tool call means the person's agent is working now; the page shows it (cloud/agents.mjs).
     if ((batch ? messages : [messages]).some(message => message?.method === 'tools/call')) { const noted = noteAgentUse(env, user.email); if (noted) ctx.waitUntil?.(noted); }
     const answers = (await Promise.all((batch ? messages : [messages]).map(message => answer(message, env, user, new URL(request.url).origin)))).filter(Boolean);
