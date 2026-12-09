@@ -39,8 +39,9 @@ test('a prompt without settings resolves to exactly today’s requests for every
 test('Nano Banana uses its shape, size, thinking and transparent background', () => {
   const all = { aspectRatio: '8:1', imageSize: '8K', nanoThinking: 'minimal', gptQuality: 'high', background: 'transparent' };
   const resolved = resolveGeneration(prompt(all), nano);
-  assert.deepEqual(resolved.applied, { aspectRatio: '8:1', imageSize: '8K', nanoThinking: 'minimal', background: 'transparent' });
-  assert.deepEqual(resolved.unsupported, {});
+  assert.deepEqual(resolved.applied, { aspectRatio: '8:1', nanoThinking: 'minimal', background: 'transparent' });
+  assert.deepEqual(resolved.unsupported, { imageSize: generationReasons.opaque8k });
+  assert.deepEqual(resolveGeneration(prompt({ imageSize: '8K', nanoOutput: 'svg' }), nano).unsupported, { imageSize: generationReasons.svg8k });
   assert.equal(resolved.aspect, 1 / 8);
   assert.deepEqual(resolveGeneration(prompt({ nanoBackground: 'transparent', nanoOutput: 'svg' }), nano).unsupported, { background: generationReasons.nanoBackground });
   for (const model of [gpt, codexGenerator]) assert.equal(resolveGeneration(prompt({ imageSize: '8K' }), model).unsupported.imageSize, generationReasons.nanoSize);
@@ -111,6 +112,8 @@ test('Nano Banana requests carry response_format and generation_config only for 
   assert.deepEqual(body(undefined, undefined), plain);
   const chosen = resolveGeneration(prompt({ aspectRatio: '21:9', imageSize: '2K', nanoThinking: 'high' }), nano).applied;
   assert.deepEqual(body(chosen), { ...plain, response_format: { type: 'image', aspect_ratio: '21:9', image_size: '2K' }, generation_config: { thinking_level: 'high' } });
+  const opaque = resolveGeneration(prompt({ imageSize: '8K' }), nano).applied;
+  assert.deepEqual(body(opaque).response_format, { type: 'image', image_size: '8K', mime_type: 'image/jpeg' });
   const sizeOnly = resolveGeneration(prompt({ imageSize: '4K' }), nano).applied;
   assert.deepEqual(body(sizeOnly), { ...plain, response_format: { type: 'image', image_size: '4K' } });
 });

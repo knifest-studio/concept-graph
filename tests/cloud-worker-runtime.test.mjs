@@ -439,6 +439,23 @@ runtimeTest('asset upload uses magic bytes, authenticated download, private cach
   assert.equal((await request('/assets/invalid.svg', { cookie })).status, 404);
 });
 
+runtimeTest('upscale alpha inspection is authenticated and only reads the image header', async t => {
+  const { request, env } = setup(t), cookie = `cg_session=${await signSession({ name: 'Artist', email: 'artist@example.com' }, env.SESSION_SECRET)}`;
+  const asset = '00000000-0000-0000-0000-000000000001.png', path = `/assets/${asset}?inspect=alpha`, calls = [];
+  const png = new Uint8Array(41);
+  png.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+  png.set([73, 68, 65, 84], 37); // IDAT marks the end of the transparency metadata.
+  env.FILES.get = async (key, options) => { calls.push([key, options]); return { arrayBuffer: async () => png.buffer }; };
+  assert.equal((await request(path)).status, 401);
+  for (const [type, alpha] of [[6, true], [2, false]]) {
+    png[25] = type;
+    const response = await request(path, { cookie });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { alpha });
+  }
+  assert.deepEqual(calls, Array.from({ length: 2 }, () => [`assets/${asset}`, { range: { offset: 0, length: 256 * 1024 } }]));
+});
+
 runtimeTest('image previews are stored once per asset, validated, and served like assets', async t => {
   const { request, env, files } = setup(t), cookie = `cg_session=${await signSession({ name: 'Artist', email: 'artist@example.com' }, env.SESSION_SECRET)}`;
   const { asset } = await (await request('/api/assets', { method: 'POST', cookie, bytes: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]) })).json();

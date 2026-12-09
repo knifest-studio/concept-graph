@@ -1112,11 +1112,13 @@ runtimeTest('agents can select Nano Banana SVG and 8K, create Layers and downloa
       { type: 'image', mime_type: 'image/png', data: Buffer.from(png(512, 512)).toString('base64') },
     ] }],
   }));
-  const added = await call('add_text_node', { text: 'Editable title', generator: 'nano-banana', settingsFor: 'nano-banana', output: 'svg', background: 'transparent', imageSize: '8K' });
+  const added = await call('add_text_node', { text: 'Editable title', generator: 'nano-banana', settingsFor: 'nano-banana', output: 'svg', imageSize: '2K' });
   assert.ok(added.nodeId, added.error);
   const prompt = await call('get_node', { nodeId: added.nodeId });
-  assert.deepEqual(generationFor(prompt.data, 'nano-banana'), { background: 'transparent', imageSize: '8K', nanoOutput: 'svg' });
+  assert.deepEqual(generationFor(prompt.data, 'nano-banana'), { imageSize: '2K', nanoOutput: 'svg' });
   assert.match((await call('update_node', { nodeId: added.nodeId, settingsFor: 'gpt-image', imageSize: '8K' })).error, /not supported/);
+  assert.match((await call('update_node', { nodeId: added.nodeId, settingsFor: 'nano-banana', imageSize: '8K' })).error, /smaller size for SVG/);
+  assert.match((await call('add_text_node', { text: 'A cutout', generator: 'nano-banana', imageSize: '8K', background: 'transparent' })).error, /8K requires an opaque image/);
   const { runId } = await call('start_run', { nodeId: added.nodeId });
   assert.ok(runId);
   await settle();
@@ -1134,5 +1136,6 @@ runtimeTest('agents can select Nano Banana SVG and 8K, create Layers and downloa
   const upscale = await call('add_upscale_node', { imageIds: [nodeId], scale: 8 });
   assert.ok(upscale.nodeId, upscale.error);
   assert.equal((await call('get_node', { nodeId: upscale.nodeId })).data.scale, 8);
+  assert.match((await call('start_run', { nodeId: upscale.nodeId })).error, /8K requires an opaque image/);
   assert.match((await call('add_upscale_node', { imageIds: [nodeId], upscaler: 'topaz', scale: 8 })).error, /Only Nano Banana/);
 });

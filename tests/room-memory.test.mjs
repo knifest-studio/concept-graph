@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answerMemoryFactor, base64Bytes, callMemoryBytes, expectedOutputBytes, MemoryBudget, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomMemoryBudget, upscaleOutputBytes } from '../cloud/room-memory.mjs';
+import { answerMemoryFactor, base64Bytes, callMemoryBytes, expectedOutputBytes, imageResponseCap, streamImageCallBytes, maxImageResponseBytes, MemoryBudget, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomMemoryBudget, upscaleOutputBytes } from '../cloud/room-memory.mjs';
 
 test('memory leases are FIFO, including an oversized head that must run alone', async () => {
   const budget = new MemoryBudget(10), first = await budget.acquire(6), seen = [];
@@ -57,6 +57,8 @@ test('memory estimates include request copies, lean answers, upscale pixels and 
 
 test('8K calls exceed the room lane budget and transparent Nano answers use PNG weights', () => {
   assert.equal(expectedOutputBytes({ png: true, imageSize: '4K' }), expectedOutputBytes({ gpt: true, imageSize: '4K' }));
-  assert.ok(callMemoryBytes(0, expectedOutputBytes({ imageSize: '8K' })) >= roomMemoryBudget);
-  assert.ok(callMemoryBytes(0, upscaleOutputBytes({ nano: true, scale: 8 })) >= roomMemoryBudget);
+  const basic = imageResponseCap(expectedOutputBytes());
+  assert.equal(streamImageCallBytes(123, basic), 123 + basic + 2 * 1024 * 1024);
+  assert.equal(streamImageCallBytes(0, basic, true), roomMemoryBudget);
+  assert.ok(streamImageCallBytes(0, maxImageResponseBytes, true) >= roomMemoryBudget);
 });

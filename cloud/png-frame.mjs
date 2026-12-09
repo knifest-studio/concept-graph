@@ -4,6 +4,7 @@
 // alpha, RGB, RGBA, palette); anything else returns null and is used as it is.
 
 const signature = [137, 80, 78, 71, 13, 10, 26, 10], channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+export class PngFrameLimitError extends Error {}
 const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
 const crc = (type, data) => {
   let c = 0xffffffff;
@@ -11,8 +12,8 @@ const crc = (type, data) => {
   return (c ^ 0xffffffff) >>> 0;
 };
 const ascii = text => new Uint8Array([...text].map(letter => letter.charCodeAt(0)));
-function chunk(type, data) {
-  const out = new Uint8Array(12 + data.length), view = new DataView(out.buffer), name = ascii(type);
+function chunk(type, data, out = new Uint8Array(12 + data.length)) {
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength), name = ascii(type);
   view.setUint32(0, data.length); out.set(name, 4); out.set(data, 8); view.setUint32(8 + data.length, crc(name, data));
   return out;
 }
@@ -56,7 +57,14 @@ async function collect(readable) {
 
 // The source rows in order, each inflated and unfiltered only when asked for.
 function rowReader(png) {
-  const stride = png.width * png.bpp, inflated = new Blob(png.data).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
+  let part = 0, offset = 0;
+  const compressed = new ReadableStream({ pull(controller) {
+    if (part === png.data.length) { controller.close(); return; }
+    const bytes = png.data[part], end = Math.min(offset + 64 * 1024, bytes.length);
+    controller.enqueue(bytes.subarray(offset, end));
+    if (end === bytes.length) { part++; offset = 0; } else offset = end;
+  } });
+  const stride = png.width * png.bpp, inflated = compressed.pipeThrough(new DecompressionStream('deflate')).getReader();
   let pending = new Uint8Array(0), current = new Uint8Array(stride), previous = new Uint8Array(stride), y = -1;
   return {
     get y() { return y; },
@@ -81,18 +89,44 @@ function rowReader(png) {
  * A new PNG `width` × `height` whose pixel (x, y) is the source pixel (x + left, y + top), with coordinates outside the
  * source taken from its nearest edge. Offsets are measured in output pixels when a frame includes a scale.
  */
-export async function reframePng(bytes, frame) {
-  return (await reframePngs(bytes, [frame]))?.[0] || null;
+export async function reframePng(bytes, frame, maxBytes) {
+  return (await reframePngs(bytes, [frame], maxBytes))?.[0] || null;
+}
+
+// Chunk the compressed rows directly into the final file, without another assembled copy of the deflate stream.
+async function frameOutput(readable, png, width, height, maxBytes) {
+  const header = new Uint8Array(13), view = new DataView(header.buffer), parts = [];
+  view.setUint32(0, width); view.setUint32(4, height); header.set([8, png.color, 0, 0, 0], 8);
+  const before = [{ type: 'IHDR', body: header }, ...png.before], reader = readable.getReader();
+  let size = before.reduce((total, { body }) => total + 12 + body.length, signature.length + 12);
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += 12 + value.length;
+    if (size <= maxBytes) parts.push(value);
+    else parts.length = 0;
+  }
+  if (size > maxBytes) throw new PngFrameLimitError('The reframed PNG exceeds the image byte limit.');
+  const bytes = new Uint8Array(size);
+  bytes.set(signature);
+  let offset = signature.length;
+  const write = (type, body) => { chunk(type, body, bytes.subarray(offset, offset + 12 + body.length)); offset += 12 + body.length; };
+  for (const { type, body } of before) write(type, body);
+  for (const body of parts) write('IDAT', body);
+  write('IEND', new Uint8Array(0));
+  return bytes;
 }
 
 // Several frames of one PNG, read in a single pass over its rows: cutting a storyboard into 64 panels inflates it once.
-export async function reframePngs(bytes, frames) {
+export async function reframePngs(bytes, frames, maxBytes = Infinity) {
   const png = readPng(bytes);
   if (!png || !frames.length || !frames.every(({ width, height }) => width > 0 && height > 0)) return null;
   const bpp = png.bpp, rows = rowReader(png), sourceY = ({ y, top, scale }) => Math.min(png.height - 1, Math.max(0, Math.floor((y + top) / scale)));
   const outs = frames.map(({ width, height, left = 0, top = 0, scale = 1 }) => {
     const compressor = new CompressionStream('deflate');
-    return { width, height, left, top, scale, y: 0, writer: compressor.writable.getWriter(), compressed: collect(compressor.readable), row: new Uint8Array(width * bpp), above: new Uint8Array(width * bpp) };
+    const output = frameOutput(compressor.readable, png, width, height, maxBytes);
+    output.catch(() => {});
+    return { width, height, left, top, scale, y: 0, writer: compressor.writable.getWriter(), output, row: new Uint8Array(width * bpp), above: new Uint8Array(width * bpp) };
   });
   const emit = async out => {
     const { row, above, width, left, y, scale } = out, current = rows.row, line = new Uint8Array(row.length + 1);
@@ -118,14 +152,7 @@ export async function reframePngs(bytes, frames) {
     for (const out of outs) await out.writer.close();
   } catch (cause) { for (const out of outs) out.writer.abort(cause).catch(() => {}); rows.close(); throw cause; }
   rows.close();
-  return Promise.all(outs.map(async out => {
-    const deflated = await out.compressed, header = new Uint8Array(13), view = new DataView(header.buffer);
-    view.setUint32(0, out.width); view.setUint32(4, out.height); header.set([8, png.color, 0, 0, 0], 8);
-    const parts = [new Uint8Array(signature), chunk('IHDR', header), ...png.before.map(item => chunk(item.type, item.body))];
-    for (let offset = 0; offset < deflated.length; offset += 1 << 20) parts.push(chunk('IDAT', deflated.subarray(offset, offset + (1 << 20))));
-    parts.push(chunk('IEND', new Uint8Array(0)));
-    return new Uint8Array(await new Blob(parts).arrayBuffer());
-  }));
+  return Promise.all(outs.map(out => out.output));
 }
 
 // The PNG as RGBA pixels, shrunk by averaging so its longer side is at most `longest`, for looking at it (as a canvas

@@ -2,6 +2,12 @@ import { MAX_IMAGE_BYTES } from './assets.mjs';
 
 const mb = 1024 * 1024;
 export const roomMemoryBudget = 64 * mb;
+export const maxImageResponseBytes = 64 * mb;
+// Leave space for a compressed layer's chunks and assembled crop, as well as the room itself.
+export const maxLayerResponseBytes = 48 * mb;
+export const imageResponseCap = output => Math.min(maxImageResponseBytes, Math.max(4 * mb, 2 * output));
+export const streamImageCallBytes = (request, limit, exclusive = false) =>
+  Math.max(exclusive ? roomMemoryBudget : 0, request + limit + 2 * mb);
 // One 32 MiB multipart buffer plus stream chunks and the small URL request.
 export const videoMemoryBytes = 40 * mb;
 export const base64Bytes = bytes => Math.ceil(bytes / 3) * 4;
@@ -18,11 +24,8 @@ export function requestBytes(text) {
   return bytes;
 }
 export const expectedOutputBytes = ({ gpt = false, png = gpt, svg = false, imageSize = '1K', describe = false } = {}) => describe ? mb
-  : ((png ? { '1K': 4, '2K': 10, '4K': 24, '8K': 80 } : { '1K': 1, '2K': 2.5, '4K': 6, '8K': 40 })[imageSize] || (png ? 4 : 1)) * mb * (svg ? 2 : 1);
-// An answer is held as its raw bytes (4/3 of the image as base64) and the decoded image, so three times the image covers
-// what the isolate counts. Measured as RSS of a local wrangler dev (Nov 17 2026), reading a 10 MB image costs +45 MB with
-// readImageResponse against +79 MB with response.json(); RSS also counts runtime buffers and allocator slack, which the
-// half of the 128 MB the budget leaves free absorbs.
+  : ((png ? { '1K': 4, '2K': 10, '4K': 24 } : { '1K': 1, '2K': 2.5, '4K': 6, '8K': 30 })[imageSize] || (png ? 4 : 1)) * mb * (svg ? 2 : 1);
+// Non-streamed fal.ai downloads and extraction keep extra buffer and crop working space.
 export const answerMemoryFactor = 3;
 export const callMemoryBytes = (requestBytes, outputBytes) => Math.ceil(requestBytes + answerMemoryFactor * outputBytes);
 export const upscaleOutputBytes = ({ nano = false, scale, source } = {}) => nano ? expectedOutputBytes({ imageSize: `${scale}K` })
