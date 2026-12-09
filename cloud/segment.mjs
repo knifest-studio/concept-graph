@@ -9,6 +9,8 @@ import { binaryEditMask, maskBounds, objectEditPngs, readPng, reframePng } from 
 import { encoded, pngSheet } from './split-image.mjs';
 import { upscaleSettings } from './upscale.mjs';
 
+const segmentLongSide = 1024;
+
 export const segmentMessages = Object.freeze({
   setup: 'Object selection isn’t set up on this site. Ask the site owner to add a fal.ai key.',
   access: 'Object selection isn’t available for your account. Ask a site admin for access.',
@@ -23,10 +25,11 @@ const fail = (error, status = 400) => Object.assign(new Error(error), { expected
 const pointCoordinate = n => Number.isSafeInteger(n) && n >= 0;
 
 // SAM 3 API (https://fal.ai/models/fal-ai/sam-3/image/api, read 2026-12-09) leaves the units unstated.
-// Assume pixels of the image sent, so a copy reduced to 2048 px on the long side also reduces the point.
-export function segmentInput(sheet, size, sent, x, y) {
+// Assume pixels of the image sent, so a copy reduced on the long side also reduces the point (a live click on a 2336 px
+// picture sent at 2048 px selected exactly the clicked cat, Dec 9 2026).
+export function segmentInput(sheet, size, sent, x, y, mime = 'image/png') {
   const scale = (point, original, reduced) => Math.min(reduced - 1, Math.floor(point * reduced / original));
-  return { image_url: `data:image/png;base64,${base64(sheet)}`, prompt: '',
+  return { image_url: `data:${mime};base64,${base64(sheet)}`, prompt: '',
     point_prompts: [{ x: scale(x, size.width, sent.width), y: scale(y, size.height, sent.height), label: 1, object_id: 1 }],
     apply_mask: false, return_multiple_masks: false, max_masks: 1, include_boxes: true, include_scores: true, output_format: 'png' };
 }
@@ -40,24 +43,40 @@ export async function selectObject(env, store, user, { asset, x, y }, { via = 'b
   if (!await store.allowSelection(user.email)) throw fail(segmentMessages.busy, 429);
   const object = await env.FILES.get(`assets/${asset}`);
   if (!object || object.size > MAX_IMAGE_BYTES) throw fail(segmentMessages.file);
-  let sheet, size, sent, copy;
+  // A click should answer fast: live clicks took 22–25 s with a 2048 px PNG data URI (several MB) per request. SAM 3 works
+  // at about 1 K anyway, so the picture goes at 1024 px on its long side, as a JPEG through the IMAGES binding when there is one.
+  const started = Date.now(), timing = {};
+  let sheet, size, sent, copy, mime = 'image/png';
   try {
-    ({ sheet } = await pngSheet(env, new Uint8Array(await object.arrayBuffer())));
-    size = imageSize(sheet);
-    if (!size || Math.max(size.width, size.height) > 16384) throw fail(segmentMessages.file);
-    if (x >= size.width || y >= size.height) throw fail(segmentMessages.point);
-    const scale = Math.min(1, 2048 / Math.max(size.width, size.height));
-    sent = { width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)) };
-    copy = scale === 1 ? sheet : await reframePng(sheet, { ...sent, scale }, MAX_IMAGE_BYTES);
+    const original = new Uint8Array(await object.arrayBuffer());
+    const reduced = dimensions => { const scale = Math.min(1, segmentLongSide / Math.max(dimensions.width, dimensions.height)); return { scale, width: Math.max(1, Math.round(dimensions.width * scale)), height: Math.max(1, Math.round(dimensions.height * scale)) }; };
+    const header = imageSize(original);
+    if (!keepSource && env.IMAGES && header && Math.max(header.width, header.height) <= 16384) {
+      size = header;
+      if (x >= size.width || y >= size.height) throw fail(segmentMessages.point);
+      const target = reduced(size), out = await env.IMAGES.input(new Blob([original]).stream()).transform({ width: target.width, height: target.height, fit: 'scale-down' }).output({ format: 'image/jpeg', quality: 85 });
+      copy = new Uint8Array(await out.response().arrayBuffer()); mime = 'image/jpeg';
+      sent = imageSize(copy) || { width: target.width, height: target.height };
+    } else {
+      ({ sheet } = await pngSheet(env, original));
+      size = imageSize(sheet);
+      if (!size || Math.max(size.width, size.height) > 16384) throw fail(segmentMessages.file);
+      if (x >= size.width || y >= size.height) throw fail(segmentMessages.point);
+      const { scale, ...target } = reduced(size);
+      sent = target;
+      copy = scale === 1 ? sheet : await reframePng(sheet, { ...sent, scale }, MAX_IMAGE_BYTES);
+    }
     if (!copy) throw fail(segmentMessages.file);
   } catch (cause) { throw cause.expected && cause.status ? cause : fail(segmentMessages.file); }
+  timing.prep = Date.now() - started;
   const { dailyImages, monthlyUsd } = nanoSettings(env);
   const { reservation, error, status } = await store.reserveNano(user.email, { dailyImages, monthlyUsd, estimateUsd: extractUsd, images: 0, kind: 'select', via, provider: 'fal' });
   if (error) throw fail(error, status);
   let usd = 0;
   try {
-    const result = await falQueue({ key: env.FAL_KEY, endpoint: settings.endpoint, model: extractModel, input: segmentInput(copy, size, sent, x, y),
+    const result = await falQueue({ key: env.FAL_KEY, endpoint: settings.endpoint, model: extractModel, input: segmentInput(copy, size, sent, x, y, mime),
       signal, fetcher, onQueued: () => { usd = extractUsd; }, name: 'object selector' });
+    timing.fal = Date.now() - started - timing.prep;
     const [element] = extractElements(result, settings.endpoint);
     if (!element) throw fail(segmentMessages.empty, 422);
     const response = await fetcher(element.url, { signal, redirect: 'manual' });
@@ -72,7 +91,9 @@ export async function selectObject(env, store, user, { asset, x, y }, { via = 'b
     const normalized = dimensions.width === width && dimensions.height === height ? bytes : await reframePng(bytes, { ...sent, scale: height / dimensions.height, scaleX: width / dimensions.width });
     const mask = normalized && await binaryEditMask(normalized, sent, true);
     if (!mask) throw fail(segmentMessages.empty, 422);
-    return { mask, width, height, box: element.box || await maskBounds(mask, 2048), score: element.score, ...(keepSource ? { sheet, size } : {}) };
+    timing.mask = Date.now() - started - timing.prep - timing.fal;
+    console.log('Object selection timing (ms):', JSON.stringify(timing));
+    return { mask, width, height, box: element.box || await maskBounds(mask, 2048), score: element.score, timing, ...(keepSource ? { sheet, size } : {}) };
   } catch (cause) {
     if (cause.expected && cause.status) throw cause;
     if (cause instanceof NanoError && stopsKey(cause)) {
@@ -99,8 +120,9 @@ export async function segmentRoute(request, env, user, { boardId, store, room, i
     const used = await (await room()).usesImageAsset(point.asset, stamp ? Number(stamp[1]) : undefined, stamp ? Number(stamp[2]) : undefined);
     if (used === null) throw fail('Your latest edits have not reached the board yet. Try again in a moment.', 409);
     if (!used) throw fail(segmentMessages.board, 404);
-    const result = await selectObject(env, store, user, point, { fetcher });
-    return json({ ...result, mask: base64(result.mask) });
+    const { timing, ...result } = await selectObject(env, store, user, point, { fetcher });
+    // Where a slow click spent its time, readable in the browser's network panel.
+    return Response.json({ ...result, mask: base64(result.mask) }, { headers: { 'Cache-Control': 'no-store', 'Server-Timing': Object.entries(timing || {}).map(([name, ms]) => `${name};dur=${ms}`).join(', ') } });
   } catch (cause) {
     if (!cause.status) throw cause;
     return json({ error: cause.message }, cause.status);
