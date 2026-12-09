@@ -1,3 +1,4 @@
+import { hasAlpha, headerBytes } from './reference-prep.mjs';
 import { videoStatus, storeVideoMp4 } from './video.mjs';
 import { mcpUploadAge, verifyMcpFile, verifyMcpUpload, verifyModelInput, verifyVideoInput } from './auth.mjs';
 import { modelAssetPattern } from '../src/model-assets.mjs';
@@ -484,6 +485,11 @@ async function route(request, env) {
     const asset = path.slice('/assets/'.length);
     if (!assetPattern.test(asset)) return error('Asset not found.', 404);
     if (!['GET', 'HEAD'].includes(method)) return error('Method not allowed.', 405);
+    if (method === 'GET' && url.searchParams.get('inspect') === 'alpha' && imageTypes[asset.split('.').pop()]) {
+      const header = await env.FILES.get(`assets/${asset}`, { range: { offset: 0, length: headerBytes } });
+      if (!header) return error('Asset not found.', 404);
+      return json({ alpha: hasAlpha(new Uint8Array(await header.arrayBuffer())) }, 200, { 'Cache-Control': 'private, max-age=31536000, immutable' });
+    }
     // Only a request that asks for a byte range gets one (206); a plain fetch, as fal makes, gets the whole file (200).
     const ranged = asset.endsWith('.mp4') && request.headers.has('Range');
     const object = await env.FILES.get(`assets/${asset}`, ranged ? { range: request.headers } : undefined);

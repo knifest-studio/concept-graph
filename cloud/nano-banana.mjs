@@ -1,6 +1,8 @@
+import { scanImageResponse } from './image-response.mjs';
+import { maxImageResponseBytes } from './room-memory.mjs';
 import { describePrompt, describeModel, isDescribe, nanoModel, promptText, runInputs, imageAttachment, imageAttachments } from '../graph.mjs';
 import { binaryEditMask } from './png-frame.mjs';
-import { imageFormat, imageTypes } from './assets.mjs';
+import { MAX_IMAGE_BYTES, imageFormat, imageTypes } from './assets.mjs';
 import { generationReferences, imageTitle, maskInstruction } from '../src/image-edits.mjs';
 
 // Nano Banana 3 through the Gemini Interactions API, the request the image-generation guide documents (read 2026-12-09):
@@ -24,9 +26,7 @@ export const nanoTimeout = 5 * 60 * 1000;
 // some for storage, and one body per variant would not fit its memory. Each wave of lanes adds time to the run's limit,
 // which stays under the 15 minutes waitUntil keeps a room alive.
 export const variantLanes = 4;
-// Large images go fewer at a time: while a call's answer is read the room holds it several times over (the body, its
-// base64 text, the decoded bytes), and a 4K PNG from GPT Image is 15–20 MB, so four at once could pass a room's 128 MB.
-// Nano Banana's JPEGs are several times smaller at the same size.
+// Large PNGs need fewer lanes even after streaming away the base64 body. The room also caps each reply's decoded bytes.
 export const variantLanesFor = ({ gpt = false, png = gpt, imageSize } = {}) => imageSize === '8K' ? 1 : imageSize === '4K' ? png ? 1 : 2 : imageSize === '2K' && png ? 2 : variantLanes;
 export const variantRunTimeout = (count, lanes = variantLanes) => Math.min(14 * 60 * 1000, nanoTimeout + (Math.ceil(Math.max(1, count) / lanes) - 1) * 2 * 60 * 1000);
 export const maxReferenceBytes = 20 * 1024 * 1024;
@@ -210,10 +210,11 @@ export function base64(bytes) {
 const imageItem = ({ mimeType, data }, role) => ({ type: 'image', mime_type: mimeType, data,
   ...(role ? { annotations: [{ type: 'image_metadata', reference_type: role }] } : {}) });
 const textItem = text => ({ type: 'text', text });
-export function nanoRequest(prompt, references, { key, endpoint }, model = nanoModel, { aspectRatio, imageSize, nanoThinking, background, nanoOutput, task, mask, png = false } = {}) {
+export function nanoRequest(prompt, references, { key, endpoint }, model = nanoModel, { aspectRatio, imageSize, nanoThinking, background, nanoOutput, task, mask } = {}) {
   const svg = nanoOutput === 'svg', mode = svg ? 'svg_layering' : task === 'upscale' ? task : undefined;
   const format = { ...(imageSize ? { image_size: imageSize } : {}), ...(aspectRatio && task !== 'upscale' ? { aspect_ratio: aspectRatio } : {}),
-    ...(!svg && (png || background === 'transparent' || task === 'layers') ? { mime_type: 'image/png' } : {}),
+    ...(!svg && (imageSize === '8K' ? { mime_type: 'image/jpeg' }
+      : background === 'transparent' || task === 'layers' ? { mime_type: 'image/png' } : {})),
     ...(!svg && background === 'transparent' ? { background } : {}) };
   const config = { ...(mode ? { image_config: { task: mode } } : {}), ...(nanoThinking && task !== 'upscale' ? { thinking_level: nanoThinking } : {}) };
   const input = task === 'upscale' ? references.map(image => imageItem(image))
@@ -228,7 +229,11 @@ export function nanoRequest(prompt, references, { key, endpoint }, model = nanoM
   } };
 }
 
-export const nanoLayerSize = size => !size ? '4K' : Math.max(size.width, size.height) <= 1024 ? '1K' : Math.max(size.width, size.height) <= 2048 ? '2K' : '4K';
+export function nanoLayerSize(size) {
+  const pixels = size ? size.width * size.height : 1024 ** 2;
+  // Midpoints on a resolution scale: each tier quadruples the pixel count.
+  return pixels < 2 * 1024 ** 2 ? '1K' : pixels < 2 * 2048 ** 2 ? '2K' : '4K';
+}
 export const nanoNeeds2K = size => !size || (Math.max(size.width, size.height) < 4096
   && Math.ceil(size.width / 32) * Math.ceil(size.height / 32) <= 2048);
 export const nanoUpscaleTiers = (scale, size) => scale === 8 && nanoNeeds2K(size) ? ['2K', '8K'] : [`${scale}K`];
@@ -260,75 +265,21 @@ export function nanoError(status, code, message) {
   return new NanoError('upstream', `Nano Banana failed${status ? ` (${status})` : ''}. Try again.`);
 }
 
-const imageSpans = new WeakMap(), textDecoder = new TextDecoder();
-const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/', base64Values = new Int16Array(256).fill(-1);
-for (let i = 0; i < alphabet.length; i++) base64Values[alphabet.charCodeAt(i)] = i;
+const decodedImages = new WeakMap();
+export const imageResponseTooLarge = (name = 'Nano Banana') => new NanoError('upstream', `${name} returned more than the board can hold. Try a smaller size.`);
 
-function base64Length(bytes) {
-  const length = bytes.length, padding = bytes[length - 1] === 61 ? bytes[length - 2] === 61 ? 2 : 1 : 0;
-  if (length % 4 === 1 || (padding && length % 4)) throw new Error('Invalid base64');
-  for (let i = 0; i < length - padding; i++) if (base64Values[bytes[i]] < 0) throw new Error('Invalid base64');
-  return Math.floor(length * 3 / 4) - padding;
+export async function readImageResponse(response, { maxBytes = maxImageResponseBytes, name = 'Nano Banana' } = {}) {
+  const { body, images } = await scanImageResponse(response.body, maxBytes, Math.min(MAX_IMAGE_BYTES, maxBytes), () => imageResponseTooLarge(name));
+  if (body && typeof body === 'object' && images?.length) decodedImages.set(body, images);
+  return body;
 }
 
-function decodeBase64Bytes(data) {
-  const bytes = new Uint8Array(base64Length(data));
-  let bits = 0, value = 0, offset = 0;
-  for (let i = 0; offset < bytes.length; i++) {
-    value = (value << 6) | base64Values[data[i]]; bits += 6;
-    if (bits >= 8) { bits -= 8; bytes[offset++] = (value >> bits) & 255; }
-  }
-  return bytes;
-}
-
-// Keep large image strings as byte spans, so JSON.parse never makes another base64-sized string. Decode lazily: thought
-// steps may contain draft images, which must never become outputs or consume decoded-image memory.
-export async function readImageResponse(response) {
-  const raw = new Uint8Array(await response.arrayBuffer());
-  const plain = () => { try { return JSON.parse(textDecoder.decode(raw)); } catch { return null; } };
-  try {
-    const spans = [], parts = [];
-    let last = 0;
-    const space = byte => [32, 9, 10, 13].includes(byte);
-    const endOfString = start => {
-      let end = start;
-      while (end < raw.length && raw[end] !== 34) { if (raw[end] === 92) end++; end++; }
-      if (end === raw.length) throw new Error('Unterminated string');
-      return end;
-    };
-    for (let i = 0; i < raw.length; i++) {
-      if (raw[i] !== 34) continue;
-      const start = i + 1, end = endOfString(start);
-      i = end;
-      if (end - start !== 4 && end - start !== 8) continue;
-      const key = textDecoder.decode(raw.subarray(start, end));
-      if (key !== 'data' && key !== 'b64_json') continue;
-      let value = end + 1;
-      while (space(raw[value])) value++;
-      if (raw[value++] !== 58) continue;
-      while (space(raw[value])) value++;
-      if (raw[value] !== 34) continue;
-      const from = value + 1, to = endOfString(from);
-      i = to;
-      if (to - from <= 4096) continue;
-      const span = raw.subarray(from, to);
-      base64Length(span); // Escapes, whitespace and non-base64 bytes take the ordinary JSON path.
-      parts.push(textDecoder.decode(raw.subarray(last, from)), `#${spans.length}`);
-      spans.push(span); last = to;
-    }
-    if (!spans.length) return plain();
-    parts.push(textDecoder.decode(raw.subarray(last)));
-    const body = JSON.parse(parts.join(''));
-    imageSpans.set(body, spans);
-    return body;
-  } catch { return plain(); }
-}
-
-function decodeOutput(data, name, body) {
+function decodeOutput(data, name, body, consume = false) {
   let bytes;
   try {
-    const span = typeof data === 'string' && /^#\d+$/.test(data) && imageSpans.get(body)?.[Number(data.slice(1))];
-    if (span) bytes = decodeBase64Bytes(span);
+    const index = typeof data === 'string' && /^#\d+$/.test(data) ? Number(data.slice(1)) : -1;
+    const images = decodedImages.get(body), decoded = images?.[index];
+    if (decoded) { bytes = decoded; if (consume) images[index] = undefined; }
     else if (Uint8Array.fromBase64) bytes = Uint8Array.fromBase64(data);
     else { const binary = atob(data); bytes = new Uint8Array(binary.length); for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i); }
   }
@@ -336,8 +287,8 @@ function decodeOutput(data, name, body) {
   return bytes;
 }
 
-export function decodeImage(data, name = 'Nano Banana', body) {
-  const bytes = decodeOutput(data, name, body);
+export function decodeImage(data, name = 'Nano Banana', body, consume = false) {
+  const bytes = decodeOutput(data, name, body, consume);
   let format;
   try { format = imageFormat(bytes); }
   catch { throw new NanoError('upstream', `${name} returned an image format the board cannot show.`); }
@@ -356,7 +307,7 @@ export function nanoResult(status, body, { output, limit = Infinity, deferDecode
   const imageBlocks = blocks.filter(block => block?.type === 'image' && typeof block.data === 'string' && block.data);
   const isSvg = block => typeof block.mime_type === 'string' && block.mime_type.toLowerCase().includes('svg');
   const svg = output === 'svg' && imageBlocks.find(isSvg);
-  const decode = block => decodeImage(block.data, 'Nano Banana', body);
+  const decode = block => decodeImage(block.data, 'Nano Banana', body, deferDecode);
   const images = imageBlocks.filter(block => !isSvg(block)).slice(0, limit).map(block => deferDecode ? () => decode(block) : decode(block));
   if (!images.length) {
     const failure = Array.isArray(body.errors) ? body.errors[0] : undefined;

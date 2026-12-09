@@ -4,7 +4,7 @@ import * as nodeModule from 'node:module';
 import * as Y from 'yjs';
 import { signSession, userColor } from '../cloud/auth.mjs';
 import { readFile } from 'node:fs/promises';
-import { defaultDailyImages, defaultMonthlyUsd, NanoError, nanoAllowed, nanoCost, nanoEstimate, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, personalStatus, readImageResponse, staleSettings, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from '../cloud/nano-banana.mjs';
+import { defaultDailyImages, defaultMonthlyUsd, NanoError, nanoAllowed, nanoCost, nanoEstimate, nanoLayerSize, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, personalStatus, readImageResponse, staleSettings, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from '../cloud/nano-banana.mjs';
 import { gptImageResult } from '../cloud/gpt-image.mjs';
 import { answerMemoryFactor, callMemoryBytes, expectedOutputBytes, MemoryBudget, queueWaitTimeout, roomBusy, roomMemoryBudget } from '../cloud/room-memory.mjs';
 import { setLanguage, t as translate } from '../src/i18n.mjs';
@@ -211,7 +211,7 @@ test('responses give every final image with its format, and failures become clea
   fails(200, 'nonsense', 'upstream', /unreadable response/);
 });
 
-test('lean answers retain byte spans and decode only final Nano images, including GPT b64_json', async t => {
+test('streamed Nano and GPT replies retain decoded images and discard known thought drafts', async t => {
   const images = [largePng(6001), largePng(9011, 1536, 1024)], answer = interaction(images);
   answer.steps[0].summary[0].data = b64(largePng(12000));
   const body = await readImageResponse(Response.json(answer));
@@ -226,24 +226,56 @@ test('lean answers retain byte spans and decode only final Nano images, includin
   assert.deepEqual(gptImageResult(200, gpt).images[0].bytes, images[0]);
 });
 
-test('lean answers fall back for escaped or invalid base64, preserve other JSON strings, and reject non-JSON', async () => {
-  const image = largePng(7000), answer = interaction([image]), encoded = JSON.stringify(answer).replaceAll('/', '\\/');
-  assert.match(encoded, /\\\//);
-  const escaped = await readImageResponse(new Response(encoded));
-  assert.equal(escaped.steps[1].content[1].data, b64(image));
-  assert.deepEqual(nanoResult(200, escaped).images[0].bytes, image);
-  answer.steps[1].content[1].data = 'A'.repeat(5000) + '!';
-  const invalid = await readImageResponse(Response.json(answer));
-  assert.equal(invalid.steps[1].content[1].data, answer.steps[1].content[1].data);
-  assert.throws(() => nanoResult(200, invalid), /unreadable image/);
-  for (const suffix of ['===', '=', 'A']) {
-    const bad = { data: [{ b64_json: 'A'.repeat(5000) + suffix }] };
-    assert.deepEqual(await readImageResponse(Response.json(bad)), bad);
+function chunkedReply(source, chunkSize = 1, status = 200) {
+  const bytes = new TextEncoder().encode(source);
+  let at = 0;
+  const response = new Response(new ReadableStream({ pull(controller) {
+    if (at >= bytes.length) controller.close();
+    else { controller.enqueue(bytes.subarray(at, at + chunkSize)); at += chunkSize; }
+  } }), { status });
+  response.arrayBuffer = () => { throw new Error('The parser must read body chunks.'); };
+  return response;
+}
+
+test('streaming parses split keys, escapes, UTF-8, padded base64 and provider error bodies', async () => {
+  const images = [largePng(6999), largePng(7000), largePng(7001)];
+  const answer = JSON.stringify(interaction(images)).replaceAll('"mime_type"', '"mime_\\u0074ype"').replaceAll('"data"', '"d\\u0061ta"').replaceAll('/', '\\/');
+  const streamed = await readImageResponse(chunkedReply(answer));
+  assert.deepEqual(nanoResult(200, streamed).images.map(image => image.bytes), images);
+  const gpt = await readImageResponse(chunkedReply(JSON.stringify({ data: [{ b64_json: b64(images[1]) }] }), 3));
+  assert.deepEqual(gptImageResult(200, gpt).images[0].bytes, images[1]);
+  for (const suffix of ['===', '=', 'A', '!']) {
+    const bad = await readImageResponse(chunkedReply(JSON.stringify({ data: [{ b64_json: 'A'.repeat(5000) + suffix }] }), 31));
+    assert.deepEqual(bad, { data: [{ b64_json: '#0' }] });
+    assert.throws(() => gptImageResult(200, bad), /unreadable image/);
   }
-  const text = { text: 'data: "b64_json" \\ "/"', data: ['kept'], nested: { b64_json: 12 } };
-  assert.deepEqual(await readImageResponse(Response.json(text)), text);
-  assert.equal(await readImageResponse(new Response('<html>not JSON</html>')), null);
-  assert.equal(await readImageResponse(new Response('{"data":"' + 'A'.repeat(5000))), null);
+  const problem = { error: { code: 'invalid_argument', message: 'Некоректний розмір: "2К"' } };
+  assert.deepEqual(await readImageResponse(chunkedReply(JSON.stringify(problem), 1, 400)), problem);
+  const text = { text: 'data: "b64_json" \ "/"', data: ['kept'], nested: { b64_json: 12 } };
+  assert.deepEqual(await readImageResponse(chunkedReply(JSON.stringify(text))), text);
+  assert.equal(await readImageResponse(chunkedReply('<html>not JSON</html>')), null);
+  assert.equal(await readImageResponse(chunkedReply('{"data":"' + 'A'.repeat(5000))), null);
+});
+
+test('streaming drops thought payloads before and after the step type and cancels an oversized reply', async () => {
+  const images = [largePng(6001), largePng(6002)];
+  const draft = n => [{ type: 'image', data: b64(largePng(n)) }];
+  const steps = [{ type: 'thought', summary: draft(30000) }, { summary: draft(11000), type: 'thought' },
+    { type: 'model_output', content: images.map(bytes => ({ type: 'image', data: b64(bytes) })) }];
+  const body = await readImageResponse(chunkedReply(JSON.stringify({ steps }), 89), { maxBytes: 16000 });
+  assert.deepEqual(nanoResult(200, body).images.map(image => image.bytes), images);
+  let reads = 0, cancelled = false;
+  const encode = new TextEncoder(), prefix = encode.encode('{"data":[{"b64_json":"'), rest = encode.encode('A'.repeat(4096));
+  const oversized = new Response(new ReadableStream({
+    pull(controller) { controller.enqueue(reads++ ? rest : prefix); },
+    cancel() { cancelled = true; },
+  }));
+  await assert.rejects(readImageResponse(oversized, { maxBytes: 9000 }), { name: 'Error', kind: 'upstream', message: 'Nano Banana returned more than the board can hold. Try a smaller size.' });
+  assert.ok(cancelled && reads < 8);
+});
+
+test('Layers tiers follow pixel count across orientations', () => {
+  assert.deepEqual([undefined, { width: 900, height: 1200 }, { width: 2304, height: 512 }, { width: 1600, height: 2000 }, { width: 4096, height: 3072 }].map(nanoLayerSize), ['1K', '1K', '1K', '2K', '4K']);
 });
 
 test('cost follows the usage Google returns, with a conservative estimate when it does not', () => {
@@ -2139,19 +2171,21 @@ runtimeTest('Nano Banana uses an opaque binary mask and falls back for small, al
 });
 
 runtimeTest('Nano Banana direct 8K holds the room alone and bills its 2K and 8K passes', async t => {
-  const { board, boardRoom, directory, settle } = cloudSetup(t);
+  const { board, boardRoom, directory, files, settle } = cloudSetup(t);
   await boardRoom.setName(board.id);
+  const source = await realPng(640, 480);
+  files.set(`assets/${reference}`, { bytes: source, size: source.length });
   addUpscale(boardRoom, { upscaler: 'nano-banana', scale: 8 });
   const calls = fakeGemini(t, (_, index) => {
     assert.ok(boardRoom.memory.used >= roomMemoryBudget);
     const imageTokens = index === 1 ? 1680 : 11340;
-    return Response.json(interaction([png(index === 1 ? 2048 : 8192, index === 1 ? 1536 : 6144)], {
+    return Response.json(interaction([index === 1 ? png(2048, 1536) : jpeg(8192, 6144)], {
       usage: { total_input_tokens: 1120, total_output_tokens: imageTokens, output_tokens_by_modality: [{ modality: 'image', tokens: imageTokens }] },
     }));
   });
   const result = await boardRoom.startNano({ nodeId: 'u', requester: { ...user, email: 'lead@studio.example' } });
   await settle();
-  assert.deepEqual(calls.map(call => call.body.response_format), [{ type: 'image', image_size: '2K' }, { type: 'image', image_size: '8K' }]);
+  assert.deepEqual(calls.map(call => call.body.response_format), [{ type: 'image', image_size: '2K' }, { type: 'image', image_size: '8K', mime_type: 'image/jpeg' }]);
   assert.deepEqual(imageSize(Buffer.from(calls[1].body.input[0].data, 'base64')), { width: 2048, height: 1536 });
   const graph = readCloudGraph(boardRoom.document);
   assert.deepEqual(graph.nodes.find(node => node.data.runId === result.run.id).data.pixels, { width: 8192, height: 6144 });
@@ -2171,13 +2205,18 @@ runtimeTest('Layers frames each source, reserves six PNGs and folds each source 
   next.edges.push({ id: 'il', source: 'i', target: 'layers', order: 1 }, { id: 'i2l', source: 'i2', target: 'layers', order: 2 });
   applyLocalGraph(boardRoom.document, next, before, 'layers');
   const { fakeImages } = await import('../scripts/fake-gemini.mjs');
-  const held = gate(), calls = fakeGemini(t, async init => {
+  const other = await boardRoom.memory.acquire(1), held = gate(), calls = fakeGemini(t, async init => {
+    assert.ok(boardRoom.memory.used >= roomMemoryBudget);
     await held.promise;
     const body = JSON.parse(init.body), images = fakeImages({ ...body, response_format: { ...body.response_format, image_size: undefined } }, body.input, body.input[1].text);
     return Response.json(interaction([], { steps: [{ type: 'model_output', content: images }] }));
   });
   const result = await boardRoom.startNano({ nodeId: 'layers', requester: { ...user, email: 'lead@studio.example' } });
   assert.equal(directory.nanoUsage('lead@studio.example').usedToday, 12);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 0);
+  assert.equal(boardRoom.memory.queue.length, 1);
+  other.release();
   held.open(); await settle();
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[0].body.response_format, { type: 'image', mime_type: 'image/png', image_size: '1K', aspect_ratio: '16:9' });
@@ -2199,6 +2238,33 @@ runtimeTest('Layers frames each source, reserves six PNGs and folds each source 
   validateGraph(graph);
 });
 
+runtimeTest('a Layers response over the aggregate byte cap fails only its own run', async t => {
+  const { board, boardRoom, files, settle } = cloudSetup(t);
+  await boardRoom.setName(board.id);
+  const source = await realPng(48, 36);
+  files.set(`assets/${reference}`, { bytes: source, size: source.length });
+  const before = readCloudGraph(boardRoom.document), next = structuredClone(before);
+  next.nodes.push({ id: 'layers', type: 'text', position: { x: 0, y: 1200 }, data: { task: 'layers', text: '' } });
+  next.edges.push({ id: 'il', source: 'i', target: 'layers', order: 1 });
+  applyLocalGraph(boardRoom.document, next, before, 'layers');
+  const providerCall = boardRoom.providerCall.bind(boardRoom);
+  t.mock.method(boardRoom, 'providerCall', (url, init, signal, gpt) => providerCall(url, init, signal, gpt, 10000));
+  fakeGemini(t, async (_, call) => call === 1
+    ? chunkedReply(JSON.stringify(interaction([largePng(4200), largePng(4201), largePng(4202)])), 128)
+    : Response.json(interaction([source, source, source])));
+  const request = { nodeId: 'layers', requester: { ...user, email: 'lead@studio.example' } };
+  const failed = await boardRoom.startNano(request);
+  await settle();
+  const runs = boardRoom.document.getMap('runs');
+  assert.equal(runs.get(failed.run.id).status, 'failed');
+  assert.equal(runs.get(failed.run.id).error, 'Nano Banana returned more than the board can hold. Try a smaller size.');
+  assert.equal(boardRoom.memory.used, 0);
+  const retried = await boardRoom.startNano(request);
+  await settle();
+  assert.equal(runs.get(retried.run.id).status, 'completed');
+  assert.equal(runs.get(retried.run.id).count, 3);
+});
+
 runtimeTest('Layered SVG saves the preview as the image and stores a separate attachment', async t => {
   const { board, boardRoom, files, settle } = cloudSetup(t);
   await boardRoom.setName(board.id);
@@ -2206,13 +2272,15 @@ runtimeTest('Layered SVG saves the preview as the image and stores a separate at
   Object.assign(next.nodes.find(n => n.id === 'p').data, { nanoOutput: 'svg', nanoBackground: 'transparent', nanoImageSize: '8K' });
   applyLocalGraph(boardRoom.document, next, before, 'svg');
   const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg"><g id="title"><text>${'A'.repeat(5000)}</text></g></svg>`);
-  const answer = interaction([png(8192, 8192)]);
+  const answer = interaction([png(2048, 2048)]);
   answer.steps.at(-1).content.unshift({ type: 'image', mime_type: 'image/svg+xml', data: b64(svg) });
   const calls = fakeGemini(t, () => Response.json(answer));
   const result = await boardRoom.startNano({ nodeId: 'p', requester: { ...user, email: 'lead@studio.example' }, settings: true });
   await settle();
+  const graphSettings = () => readCloudGraph(boardRoom.document).runs.find(r => r.id === result.run.id).settings;
   const body = calls[0].body;
-  assert.deepEqual(body.response_format, { type: 'image', image_size: '8K' });
+  assert.deepEqual(body.response_format, { type: 'image' });
+  assert.equal(graphSettings().applied.imageSize, undefined);
   assert.deepEqual(body.generation_config, { image_config: { task: 'svg_layering' } });
   const graph = readCloudGraph(boardRoom.document), run = graph.runs.find(r => r.id === result.run.id), output = graph.nodes.find(node => node.id === run.outputIds[0]);
   assert.equal(run.status, 'completed');
@@ -2246,18 +2314,34 @@ test('the fake Gemini exercises transparent PNG, direct upscale validation and l
 });
 
 runtimeTest('a 2K panorama below the upscale patch minimum is padded for 8K, then cropped to its aspect', async t => {
-  const { board, boardRoom, files, settle } = cloudSetup(t);
+  const images = fakeImages(({ transforms }) => {
+    const { top, bottom } = transforms[0].trim;
+    return jpeg(512, 264 - top - bottom);
+  });
+  const { board, boardRoom, files, settle } = cloudSetup(t, { IMAGES: images.binding });
   await boardRoom.setName(board.id);
   const source = await realPng(512, 256);
   files.set(`assets/${reference}`, { bytes: source, size: source.length });
   addUpscale(boardRoom, { upscaler: 'nano-banana', scale: 8 });
-  const intermediate = await realPng(2048, 1024), final = await realPng(512, 264);
+  const intermediate = await realPng(2048, 1024), final = jpeg(512, 264);
   const calls = fakeGemini(t, (_, index) => Response.json(interaction([index === 1 ? intermediate : final])));
   const started = await boardRoom.startNano({ nodeId: 'u', requester: { ...user, email: 'lead@studio.example' } });
   await settle();
   assert.equal(calls.length, 2);
-  assert.deepEqual(calls[1].body.response_format, { type: 'image', image_size: '8K', mime_type: 'image/png' });
+  assert.deepEqual(calls[1].body.response_format, { type: 'image', image_size: '8K', mime_type: 'image/jpeg' });
   assert.deepEqual(imageSize(Buffer.from(calls[1].body.input[0].data, 'base64')), { width: 2048, height: 1056 });
   const graph = readCloudGraph(boardRoom.document);
   assert.deepEqual(graph.nodes.find(node => node.data.runId === started.run.id).data.pixels, { width: 512, height: 256 });
+});
+
+runtimeTest('an alpha source rejects 8K before reserving credits or sending a provider request', async t => {
+  const { boardRoom, board, directory } = cloudSetup(t);
+  await boardRoom.setName(board.id);
+  addUpscale(boardRoom, { upscaler: 'nano-banana', scale: 8 });
+  const calls = fakeGemini(t, () => { throw new Error('Unexpected request'); });
+  const result = await boardRoom.startNano({ nodeId: 'u', requester: { ...user, email: 'lead@studio.example' } });
+  assert.equal(result.status, 400);
+  assert.match(result.error, /8K requires an opaque image/);
+  assert.equal(directory.nanoUsage('lead@studio.example').usedToday, 0);
+  assert.equal(calls.length, 0);
 });

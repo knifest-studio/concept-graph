@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useStore } from '@xyflow/react';
-import { aspectRatios, codexGenerator, generationCapabilities, generationFor, generationReasons, generationUnsupported, imageSizes, generators, modelGenerationFields, ratioAspect, resolveGeneration } from '../graph.mjs';
+import { aspectRatios, codexGenerator, generationCapabilities, generationFor, generationReasons, nano8kReason, generationUnsupported, imageSizes, generators, modelGenerationFields, ratioAspect, resolveGeneration } from '../graph.mjs';
 import { costLine, generatorNames, partsText, popoverMargin, settingLabel, settingParts, settingsPosition } from './generation-settings.mjs';
 import { matchShortcut } from './shortcuts.mjs';
 import { t } from './i18n.mjs';
@@ -98,7 +98,8 @@ function SettingsPopover({ id, node, generator: chosen, models, readOnly, refere
   };
   const ratioReason = ratio => masked ? generationReasons.masked : capabilities.aspectRatio.includes(ratio) ? undefined : generationReasons.nanoOnly;
   const ratioOption = ratio => option('aspectRatio', ratio, ratio, { icon: <Shape ratio={ratio}/>, reason: ratioReason(ratio) });
-  const sizeReason = size => capabilities.imageSize.includes(size) ? undefined : generationUnsupported('imageSize', size);
+  const sizeReason = size => !capabilities.imageSize.includes(size) ? generationUnsupported('imageSize', size)
+    : size === '8K' && generator === generators.nanoBanana ? nano8kReason(requested) : undefined;
   const svg = capabilities.nanoOutput.includes('svg'), defaultSize = requested.nanoOutput === 'svg' ? '2K' : '1K';
   const row = (label, controls, note) => <div className="gen-settings-row" role="group" aria-label={label}><span className="gen-settings-label">{label}</span><div>{controls}{note && <p>{note}</p>}</div></div>;
   return createPortal(<div ref={popover} id={id} tabIndex={-1} className={`gen-settings-popover nodrag nowheel nokey${generator === generators.gptImage ? ' gpt' : ''}`} role="dialog" aria-label={t('Generation settings')}

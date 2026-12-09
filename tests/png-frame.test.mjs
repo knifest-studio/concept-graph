@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateSync, inflateSync } from 'node:zlib';
-import { pngPixels, readPng, reframePng, reframePngs } from '../cloud/png-frame.mjs';
+import { PngFrameLimitError, pngPixels, readPng, reframePng, reframePngs } from '../cloud/png-frame.mjs';
 import { imageSize } from '../graph.mjs';
 
 const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
@@ -64,6 +64,13 @@ test('PNGs that cannot be reframed row by row are left alone', async () => {
   assert.equal(readPng(new Uint8Array([255, 216, 255, 224, ...new Array(40).fill(0)])), null);
   const interlaced = png(4, 4); interlaced[28] = 1;
   assert.equal(await reframePng(interlaced, { width: 4, height: 4 }), null);
+});
+
+test('a bounded PNG crop refuses to assemble a file over its byte limit', async () => {
+  const source = png(37, 19), frame = { width: 31, height: 17 };
+  const bytes = await reframePng(source, frame);
+  await assert.rejects(reframePng(source, frame, bytes.length - 1), PngFrameLimitError);
+  assert.deepEqual(await reframePng(source, frame, bytes.length), bytes);
 });
 
 // A PNG of any colour type from raw samples, every row unfiltered.

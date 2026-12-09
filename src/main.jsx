@@ -23,7 +23,7 @@ import { XYDrag } from '@xyflow/system';
 import '@xyflow/react/dist/style.css';
 import './style.css';
 import { formatDuration, runElapsed } from '../timing.mjs';
-import { codexGenerator, withGenerator, onePromptImages, sameGeneration, withModelGeneration, inheritedGeneration, generatorOf, takesGenerationSettings, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, describeTask, isDescribe, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, uniqueModelName, modelSource, splitTask, maxSplitImages, splitGrid, extractTask, layersTask, maxLayersImages, maxExtractImages, poseTask, controlnetTask, isImageControl, poseDetectorOf, selectedMaps, mapLabels, preparedMapKind, controlRoles } from '../graph.mjs';
+import { codexGenerator, withGenerator, onePromptImages, sameGeneration, withModelGeneration, inheritedGeneration, generatorOf, takesGenerationSettings, generationReasons, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, describeTask, isDescribe, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, uniqueModelName, modelSource, splitTask, maxSplitImages, splitGrid, extractTask, layersTask, maxLayersImages, maxExtractImages, poseTask, controlnetTask, isImageControl, poseDetectorOf, selectedMaps, mapLabels, preparedMapKind, controlRoles } from '../graph.mjs';
 import { ButtonHelp } from './ButtonHelp.jsx';
 import { nodeClipboardType, selectedGraph, readNodeClipboard, cloneSelection, copyImageToClipboard } from './clipboard.mjs';
 import { historyPeople as peopleInHistory, runsBy } from './history-filter.mjs';
@@ -397,25 +397,45 @@ const upscaleOptions = [[upscalers.topaz, 'Topaz'], [upscalers.seedvr, 'SeedVR2'
 // Topaz and SeedVR2 are offered only while the site's fal.ai upscalers are on.
 const offeredUpscalers = fal => fal ? upscaleOptions : upscaleOptions.filter(([value]) => value === upscalers.nanoBanana);
 const upscaleHints = { [upscalers.topaz]: 'Keeps the image as it is, as in Krea · about $0.08 an image', [upscalers.seedvr]: 'Restores fine detail · about $0.02 an image', [upscalers.nanoBanana]: '≈ $0.05 (2K) · $0.11 (4K) · $0.34 (8K)' };
+// The Worker reads the original header for older images too. The asset ID changes when the image does.
+function useUpscaleAlpha(assets) {
+  const [checked, setChecked] = React.useState(null);
+  useEffect(() => {
+    if (!assets) return;
+    let active = true;
+    Promise.all(assets.split(' ').map(async asset => {
+      if (asset.endsWith('.gif')) return true;
+      try {
+        const response = await fetch(tokenUrl(`/assets/${asset}?inspect=alpha`));
+        return response.ok && (await response.json()).alpha === true;
+      } catch { return false; }
+    })).then(values => { if (active) setChecked({ assets, alpha: values.some(Boolean) }); });
+    return () => { active = false; };
+  }, [assets]);
+  return !!checked && checked.assets === assets && checked.alpha;
+}
+
 function UpscaleNode({ id, data, selected }) {
   const canvas = useCanvas();
-  const view = useCanvasValue(state => ({ ...runView(state, id), userName: state.userName, images: (state.inputs.get(id) || noInputs).images, nanoReady: state.nanoReady, nanoNote: state.nanoNote, falReady: state.falReady, readOnly: state.readOnly, focus: state.focusId === id }), shallowEqual);
+  const view = useCanvasValue(state => ({ ...runView(state, id), userName: state.userName, sources: state.upscaleSources?.get(id), images: (state.inputs.get(id) || noInputs).images, nanoReady: state.nanoReady, nanoNote: state.nanoNote, falReady: state.falReady, readOnly: state.readOnly, focus: state.focusId === id }), shallowEqual);
   const pending = view.active || view.starting, canCancel = view.starting || view.byName === view.userName;
   // A new node has no text to type into, so the focus request just ends.
   useEffect(() => { if (view.focus) canvas.clearFocus(); }, [view.focus]);
   const upscaler = upscalerOf({ data }), scale = upscaleScale({ data }), redraw = upscaler === upscalers.nanoBanana, unset = !redraw && !view.falReady;
+  const sourceHasAlpha = useUpscaleAlpha(redraw && view.sources), blocked8k = redraw && scale === 8 && sourceHasAlpha;
+  const opaqueReason = sourceHasAlpha ? t(generationReasons.opaque8k) : undefined;
   const blocked = unset || !view.nanoReady, canRun = view.images > 0 && view.images <= maxUpscaleImages, note = unset ? t('Topaz and SeedVR2 are off on this site for now. Choose Nano Banana.') : view.nanoNote;
   const sizes = redraw ? [[2, '2K'], [4, '4K'], [8, '8K']] : [[2, '×2'], [4, '×4']];
   return <NodeContextMenu id={id} type="text" actions={canvas}><article className={`node-card text-node describe-node upscale-node ${pending ? 'working' : ''}`}>
     <Handle type="target" position={Position.Left} aria-label={t('Connect images to upscale')}/>
     <header className="node-drag"><span className="describe-label"><Icon name="upscale" size={14}/>{t('Upscale image')}</span><button className="text-node-collapse nodrag" type="button" aria-label={t('Collapse text node')} data-tooltip={t('Collapse node')} onClick={() => canvas.toggleNodeCollapsed(id)}><Icon name="collapse" size={15}/></button>
       <div className="run-controls nodrag"><div className="generate-slot">{pending && <span className="generation-label" role="status">{view.starting && !view.active ? t('Starting…') : canCancel ? `${t('Upscaling')}… ${view.timer}` : `${t('Upscaling')}… (${view.byName})`}</span>}
-        <button className={`run-button nano${pending ? ' run-pending' : ''}`} type="button" aria-label={t('Upscale connected images')} onClick={event => canvas.run(id, null, event)} disabled={pending || !canRun || view.readOnly}
-          data-tooltip={!view.images ? t('Connect an image first') : !canRun ? t('Connect at most {count} images', { count: maxUpscaleImages }) : blocked ? note : t('Upscale connected images')}><Icon name="play" size={12}/><span>{t('Upscale')}</span></button></div>
+        <button className={`run-button nano${pending ? ' run-pending' : ''}`} type="button" aria-label={t('Upscale connected images')} onClick={event => canvas.run(id, null, event)} disabled={pending || !canRun || view.readOnly || blocked8k}
+          data-tooltip={!view.images ? t('Connect an image first') : !canRun ? t('Connect at most {count} images', { count: maxUpscaleImages }) : blocked8k ? opaqueReason : blocked ? note : t('Upscale connected images')}><Icon name="play" size={12}/><span>{t('Upscale')}</span></button></div>
         {pending && canCancel && view.active && <button className="run-cancel" type="button" disabled={view.starting} onClick={() => canvas.cancel(view.runId)}>{t('Cancel')}</button>}</div></header>
     <div className="upscale-settings nodrag">
       <div className="upscale-options" role={unset || view.falReady ? 'radiogroup' : undefined} aria-label={t('Upscaler')}>{!view.falReady && !unset ? <span data-on>Nano Banana</span> : offeredUpscalers(view.falReady).map(([value, label]) => <button type="button" role="radio" key={value} data-analytics-name={`Upscaler: ${label}`} aria-checked={upscaler === value} disabled={view.readOnly || pending} onClick={() => canvas.setUpscale(id, { upscaler: value })}>{label}</button>)}</div>
-      <div className="upscale-sizes" role="radiogroup" aria-label={t('Size')}>{sizes.map(([value, label]) => <button type="button" role="radio" key={value} data-analytics-name={`Upscale size: ${label}`} aria-checked={scale === value} disabled={view.readOnly || pending} onClick={() => canvas.setUpscale(id, { scale: value })}>{label}</button>)}</div>
+      <div className="upscale-sizes" role="radiogroup" aria-label={t('Size')}>{sizes.map(([value, label]) => <button type="button" role="radio" key={value} data-analytics-name={`Upscale size: ${label}`} aria-checked={scale === value} disabled={view.readOnly || pending || value === 8 && sourceHasAlpha} data-tooltip={value === 8 ? opaqueReason : undefined} onClick={() => canvas.setUpscale(id, { scale: value })}>{label}</button>)}</div>
       <small>{unset ? note : t(upscaleHints[upscaler])}</small>
     </div>
     <div className="node-inputs">{view.images ? plural(view.images, '{count} image to upscale', '{count} images to upscale') : t('Connect images, then click Upscale')}</div>
@@ -3776,7 +3796,17 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     return new Map(nodes.filter(node => node.type === 'text' && ([extractTask, layersTask].includes(node.data?.task) || isImageControl(node))).map(node => [node.id, connectedSources(edges, node.id).map(source => byId.get(source)).filter(source => source?.type === 'image')
       .map((source, index) => { const { mask, ...image } = imageReference(source); return { ...image, pixels: source.data.pixels, mapKind: preparedMapKind(source.data), fromPose: lookups.runById.get(source.data.runId)?.task === poseTask, number: index + 1 }; })]));
   }, [nodes, edges, lookups.runById]);
-  const canvasState = { videoInputs, model3dInputs, retopoInputs, meshyToolInputs, mocapInputs, mocapReady: mocap.ready, mocapNote: mocap.note, videoIds, splitInputs, extractInputs, imageControl, splitting, videoReady: video.ready, videoNote: video.note, imageIds, modelViewIds, latestRun: lookups.latestRun, modelRuns: lookups.modelRuns, activeNodes: lookups.activeNodes, nanoKnown: !!cloudSession?.nano, codexReady: codexReadiness.key === 'ready', runById: lookups.runById, now, starting, focusId, focusControl, highlight, renaming, readinessKey: readiness.key, readinessAction: readiness.action,
+  const upscaleSources = useMemo(() => {
+    const targets = new Set(nodes.filter(node => node.data?.task === upscaleTask).map(node => node.id));
+    const assets = new Map(nodes.filter(node => node.type === 'image' && /\.(png|webp|gif)$/.test(node.data.asset)).map(node => [node.id, node.data.asset]));
+    const sources = new Map();
+    for (const { source, target } of edges) {
+      const asset = assets.get(source);
+      if (asset && targets.has(target)) sources.set(target, [...(sources.get(target) || []), asset]);
+    }
+    return new Map([...sources].map(([id, assets]) => [id, [...new Set(assets)].sort().join(' ')]));
+  }, [nodes, edges]);
+  const canvasState = { upscaleSources, videoInputs, model3dInputs, retopoInputs, meshyToolInputs, mocapInputs, mocapReady: mocap.ready, mocapNote: mocap.note, videoIds, splitInputs, extractInputs, imageControl, splitting, videoReady: video.ready, videoNote: video.note, imageIds, modelViewIds, latestRun: lookups.latestRun, modelRuns: lookups.modelRuns, activeNodes: lookups.activeNodes, nanoKnown: !!cloudSession?.nano, codexReady: codexReadiness.key === 'ready', runById: lookups.runById, now, starting, focusId, focusControl, highlight, renaming, readinessKey: readiness.key, readinessAction: readiness.action,
     nanoSelectable: nano.selectable, nanoReady: nano.ready, nanoNote: nano.note, nanoShort: nano.short, nanoRequestable: nano.requestable, nanoBudget: nano.budget, falReady: nano.fal, model3dReady: model3d.ready, model3dNote: model3d.note, extractReady: extract.ready, extractNote: extract.note, model3dTripo: cloudSession?.nano?.model3d?.tripo === true, model3dMeshy: cloudSession?.nano?.model3d?.meshy === true, gptSelectable: gpt.selectable, gptReady: gpt.ready, gptNote: gpt.note, gptShort: gpt.short, gptBudget: gpt.budget, userName: cloudSession?.user?.name, inputs: inputs.counts, templates, readOnly, effectNodes: effects.nodes, pending: effects.pending, pendingIds: [...effects.pending.keys()].join(' '), crowded, waitingVideos: waiting.enabled, reducedMotion: waiting.reducedMotion };
   const [canvasStore] = useState(() => createCanvasStore({ detail: 'full', ...canvasState }));
   const [canvas] = useState(() => ({ ...latestCommands(latest), store: canvasStore, dictationLanguage, upscale: cloud, extract: cloud, imageEditing: cloud, model3d: cloud, video: cloud, nodeLinks: !!cloudSession }));

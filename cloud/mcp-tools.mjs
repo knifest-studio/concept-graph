@@ -10,7 +10,7 @@ import { controlModels, controlModes, controlRoles, controlSettings, controlnetT
 // board. Board tools run inside the board's room (BoardRoom.mcp), so every edit reaches the people on the board at once.
 import { alignNodes, captureSections, detachArrows, estimatedSize, moveCaptured, moveGroup, pruneGroups, sectionContents, wrapBounds } from '../src/canvas.mjs';
 import { arrowPalette, boardAuthor, canAttachArrow, canAttachStamp, drawingFromStroke, penPalette, penWidths, reconcileArrows, shapeDefault, shapeKinds, shapePalette, shiftArrow, stamps, stickyPalette, textboxPalette, textboxSize, textboxSizes, textboxWidths, arrowPosition } from '../src/annotations.mjs';
-import { withModelGeneration, withSharedGeneration, aspectRatios, byConnection, captionHeight, describeTask, duplicateNodes, generationCapabilities, generationFields, generators, isModel3d, imageSize, imageSizes, maxUpscaleImages, maxModel3dImages, model3dTask, modelers, maxVariants, nanoOnlyRatios, reconcileStampGraph, templatePalette, templateSnapshot, upscalers, upscalerOf, isUpscale, upscaleTask, validateGraph, imageName, uniqueImageName, uniqueModelName } from '../graph.mjs';
+import { withModelGeneration, withSharedGeneration, aspectRatios, byConnection, captionHeight, describeTask, duplicateNodes, generationCapabilities, generationFields, generationFor, generationReasons, nano8kReason, generators, isModel3d, imageSize, imageSizes, maxUpscaleImages, maxModel3dImages, model3dTask, modelers, maxVariants, nanoOnlyRatios, reconcileStampGraph, templatePalette, templateSnapshot, upscalers, upscalerOf, isUpscale, upscaleTask, validateGraph, imageName, uniqueImageName, uniqueModelName } from '../graph.mjs';
 import { boardPages, defaultPages, maxPages, nextPageName, nodePage, pageContent, pageField, pageName, targetPage } from '../src/pages.mjs';
 import { maxSections, nextSectionName, sectionDefault, sectionMinimum, sectionPalette } from '../src/sections.mjs';
 import { maxLayer, nextLayer } from '../src/layers.mjs';
@@ -55,7 +55,7 @@ const variants = integer(`How many images one nano-banana or gpt-image run makes
 const generationArgs = {
   settingsFor: choice('Apply these generation settings only to this image model. Omit to set shared values for all models', Object.keys(generationCapabilities)),
   aspectRatio: choice(`Image shape, width:height. nano-banana draws all of them; gpt-image and codex not ${nanoOnlyRatios.join(', ')}; codex takes it as a request in the prompt. default lets the generator choose (the edited image's shape, else square)`, ['default', ...aspectRatios]),
-  imageSize: choice('Output size for nano-banana and gpt-image (codex picks its own, about 1.5 MP). nano-banana costs about $0.03 at 1K, $0.05 at 2K $0.11 at 4K and $0.34 at 8K per image (8K is Nano Banana only); gpt-image costs grow with size and quality, and its 4K is experimental. A 4K image still counts as one daily image. default is about 1K', ['default', ...imageSizes]),
+  imageSize: choice('Output size for nano-banana and gpt-image (codex picks its own, about 1.5 MP). nano-banana costs about $0.03 at 1K, $0.05 at 2K, $0.11 at 4K and $0.34 at 8K per image (8K is Nano Banana opaque image output only); gpt-image costs grow with size and quality, and its 4K is experimental. A 4K image still counts as one daily image. default is about 1K', ['default', ...imageSizes]),
   nanoThinking: choice('How long nano-banana thinks before drawing: minimal is fastest, high is most careful (a little more thinking cost); medium is the default', ['minimal', 'medium', 'high']),
   gptQuality: choice('gpt-image render quality: low is cheapest, high costs about four times medium; medium is the default', ['low', 'medium', 'high']),
   nanoOutput: choice('Nano Banana output: image (default) or SVG with editable layers and text', ['image', 'svg']),
@@ -77,6 +77,10 @@ function setGeneration(data, args) {
   }
   const change = Object.fromEntries(given.map(key => [key, args[key]]));
   const next = model ? withModelGeneration(data, model, change) : withSharedGeneration(data, change);
+  if ((!model || model === generators.nanoBanana) && (args.imageSize !== undefined || args.background !== undefined || args.nanoOutput !== undefined)) {
+    const nano = generationFor(next, generators.nanoBanana), reason = nano.imageSize === '8K' && nano8kReason(nano);
+    if (reason) fail(reason);
+  }
   for (const key of Object.keys(data)) if (!Object.hasOwn(next, key)) delete data[key];
   Object.assign(data, next);
 }
@@ -326,12 +330,13 @@ define('add_text_node', 'Add a prompt. Connect images or other prompts into it w
   } });
 const upscaleSize = integer('2 or 4, or 8 with Nano Banana', { enum: [2, 4, 8] });
 const upscaleProvider = choice('Who upscales', Object.values(upscalers));
-define('add_upscale_node', 'Add an upscale node fed by images on the board, then run it with start_run: each image comes back larger, beside the node, labelled with its new size. nano-banana directly upsamples to 2K, 4K or 8K (about $0.05, $0.11 or $0.34, plus a 2K pass for smaller 8K inputs); when the site has them on, topaz keeps the image as it is (about $0.08 an image, as in Krea) and seedvr restores detail (about $0.02). scale is 2 or 4, or 8 with nano-banana. It runs on the team’s keys within the person’s daily images.',
+define('add_upscale_node', 'Add an upscale node fed by images on the board, then run it with start_run: each image comes back larger, beside the node, labelled with its new size. nano-banana directly upsamples to 2K, 4K or 8K (about $0.05, $0.11 or $0.34, plus a 2K pass for smaller 8K inputs); when the site has them on, topaz keeps the image as it is (about $0.08 an image, as in Krea) and seedvr restores detail (about $0.02). scale is 2 or 4, or 8 with nano-banana and opaque sources. It runs on the team’s keys within the person’s daily images.',
   { imageIds: array('Images to upscale, on one page', itemId, { minItems: 1, maxItems: maxUpscaleImages, uniqueItems: true }), upscaler: upscaleProvider, scale: upscaleSize, position: at }, ['imageIds'], { prepare: async (args, env) => ({ fal: upscaleSettings(env).fal }), run: ctx => {
     const { args, graph } = ctx, found = ensure(graph.nodes, args.imageIds, 'Node'), upscaler = args.upscaler || (ctx.prepared.fal && args.scale !== 8 ? upscalers.topaz : upscalers.nanoBanana);
     if (args.scale === 8 && upscaler !== upscalers.nanoBanana) fail('Only Nano Banana supports 8K upscaling.');
     if (upscaler !== upscalers.nanoBanana && !ctx.prepared.fal) fail('Topaz and SeedVR2 are off on this site for now. Use nano-banana.');
     if (args.imageIds.some(nodeId => found.get(nodeId).type !== 'image')) fail('Upscale images only.');
+    if (args.scale === 8 && args.imageIds.some(id => /\.gif$/i.test(found.get(id).data.asset))) fail(generationReasons.opaque8k);
     const page = targetPage(graph, undefined, args.imageIds), source = found.get(args.imageIds[0]);
     const where = args.position || { x: Math.round(source.position.x + sizeOf(source).width + 90), y: Math.round(source.position.y) };
     const added = addNode(ctx, 'text', { text: '', task: upscaleTask, upscaler, scale: args.scale || 2 }, page, where, { author: false });

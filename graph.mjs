@@ -257,6 +257,8 @@ export const generationReasons = Object.freeze({
   masked: 'A masked edit keeps the shape of the image it changes.',
   codexSize: 'Codex picks the size (~1.5 MP). Add an Upscale node for 2K/4K.',
   nanoSize: 'Only Nano Banana makes 8K images.',
+  opaque8k: '8K requires an opaque image. Choose a smaller size for transparency.',
+  svg8k: '8K is available for image output. Choose a smaller size for SVG.',
   nanoOutput: 'Only Nano Banana makes layered SVGs.',
   nanoBackground: 'Transparent background is unavailable for SVG output.',
   thinking: 'Only Nano Banana has a thinking setting.',
@@ -265,6 +267,9 @@ export const generationReasons = Object.freeze({
 const unsupportedReasons = { aspectRatio: generationReasons.nanoOnly, imageSize: generationReasons.codexSize, nanoThinking: generationReasons.thinking, gptQuality: generationReasons.quality, background: generationReasons.nanoBackground, nanoOutput: generationReasons.nanoOutput };
 
 export const generationUnsupported = (key, value) => key === 'imageSize' && value === '8K' ? generationReasons.nanoSize : unsupportedReasons[key];
+
+export const nano8kReason = ({ background, nanoOutput } = {}) => nanoOutput === 'svg' ? generationReasons.svg8k
+  : background === 'transparent' ? generationReasons.opaque8k : undefined;
 
 // Each generator's own field for each setting it uses, so Nano Banana and GPT Image can differ in shape, size and the
 // rest. Nov 27 2026: people asked to set every model from one prompt's settings, not only the one used last. Thinking
@@ -355,6 +360,7 @@ export function resolveGeneration(node, generator = generatorOf(node), { referen
   for (const [key, value] of Object.entries(requested)) {
     // GPT Image and Nano Banana's hard mask edit in place and keep the base's shape.
     const reason = !capabilities[key].includes(value) ? generationUnsupported(key, value)
+      : key === 'imageSize' && value === '8K' && generator === generators.nanoBanana ? nano8kReason(requested)
       : key === 'background' && requested.nanoOutput === 'svg' && generator === generators.nanoBanana ? generationReasons.nanoBackground
       : key === 'aspectRatio' && mask && (generator === generators.gptImage || generator === generators.nanoBanana) ? generationReasons.masked : null;
     if (reason) unsupported[key] = reason; else applied[key] = value;
