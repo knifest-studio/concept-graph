@@ -1121,7 +1121,7 @@ export class BoardRoom extends YServer {
         result.usd += estimate;
         const response = await fetch(url, { ...init, signal: AbortSignal.any([signal, AbortSignal.timeout(nanoTimeout)]) });
         if (!response.ok) result.usd -= estimate;
-        const { images, usage } = nanoResult(response.status, await readImageResponse(response, { maxBytes: job.responseCap }), { limit: 1 });
+        const { images, usage } = nanoResult(response.status, await readImageResponse(response, { maxBytes: job.responseCap, ...(job.imageCap ? { imageLimit: job.imageCap } : {}) }), { limit: 1 });
         if (usage) result.usd += nanoCost(usage, { references: 1, imageSize: tier, thinking: false }) - estimate;
         image = images[0];
         if (tier === '8K' && image.format !== 'jpg') throw new NanoError('upstream', 'Nano Banana returned a non-JPEG 8K image. Try a smaller size.');
@@ -1264,10 +1264,10 @@ export class BoardRoom extends YServer {
 
   // One provider call. GPT answers refused for where the call came from are sent again (gpt-image.mjs); a failed answer
   // leaves its status, codes and this room's data centre on the error, and the run's record keeps them as `failure`.
-  async providerCall(url, init, signal, gpt, maxBytes) {
+  async providerCall(url, init, signal, gpt, maxBytes, imageLimit) {
     for (let attempt = 1; ; attempt++) {
       const response = await fetch(url, { ...init, signal });
-      const body = await readImageResponse(response, { maxBytes, name: gpt ? 'GPT Image' : 'Nano Banana' });
+      const body = await readImageResponse(response, { maxBytes, name: gpt ? 'GPT Image' : 'Nano Banana', ...(imageLimit ? { imageLimit } : {}) });
       signal.throwIfAborted();
       if (response.ok) return { response, body };
       const pause = gpt && retriesForbidden(response.status, body) ? this.retryDelays[attempt - 1] : undefined;
@@ -1333,7 +1333,7 @@ export class BoardRoom extends YServer {
     try {
       // The provider may bill even without an answer, so the estimate stands until the answer says otherwise.
       result.usd = job.estimateUsd;
-      let { response, body, failure } = await this.providerCall(url, init, controller.signal, gpt, job.responseCap);
+      let { response, body, failure } = await this.providerCall(url, init, controller.signal, gpt, job.responseCap, job.imageCap);
       result.usd = response.ok ? cost(body?.usage, { ...fallback, images: gpt ? 1 : 0 }) : 0;
       const output = job.run.settings?.applied.nanoOutput;
       const { images, usage, svg } = withFailure(() => parse(response.status, body, { output, limit: output === 'svg' ? 1 : Infinity }), failure);
@@ -1482,6 +1482,8 @@ export class BoardRoom extends YServer {
         const exclusive = request.layers || applied?.imageSize === '8K' || (nanoUpscale && request.scale === 8);
         job.responseCap = exclusive ? Math.min(request.layers ? maxLayerResponseBytes : maxImageResponseBytes, maxImageResponseBytes - encoded)
           : imageResponseCap(nanoUpscale ? upscaleOutputBytes({ nano: true, scale: request.scale }) : output);
+        // An 8K JPEG can pass the 30 MB a board image normally holds; such calls run alone, so one image may use the cap.
+        job.imageCap = exclusive && !request.layers ? job.responseCap : undefined;
         const imageWeight = bytes => streamImageCallBytes(bytes, job.responseCap, exclusive);
         const layerWeights = request.layers && request.tiers.map(() => imageWeight(2 * encoded));
         const upscaleWeights = request.upscale && infos.map(info => {
