@@ -1,22 +1,21 @@
 import { falHost, falQueue, falResultUrl, safeFalEndpoint } from './fal-queue.mjs';
 import { runInputs, nanoModel, seedvrModel, topazModel, upscalerOf, upscalers, upscaleScale } from '../graph.mjs';
 import { imageFormat, imageTypes } from './assets.mjs';
-import { NanoError, nanoPrices } from './nano-banana.mjs';
+import { NanoError, nanoImageTokens, nanoUpscaleEstimate, nanoUpscaleTiers } from './nano-banana.mjs';
 
 // Upscaling, run by the board's room like Nano Banana and paid the same way (the person's daily images, the team's month).
 // Topaz and SeedVR2 run on fal.ai's queue API (https://fal.ai/docs/model-apis/model-endpoints/queue, read 2026-11-05):
 // POST https://queue.fal.run/<model> with `Authorization: Key <FAL_KEY>`, poll the returned status_url until COMPLETED,
-// then GET the response_url; image inputs may be base64 data URIs. Nano Banana redraws the image at 2K or 4K
-// (`response_format.image_size`, https://aistudio.google.com/docs/image-generation).
+// then GET the response_url; image inputs may be base64 data URIs. Nano Banana uses direct upsampling at 2K, 4K or 8K
+// (https://aistudio.google.com/docs/image-generation#direct-upsampling, read 2026-12-09).
 export const upscaleModels = Object.freeze({ [upscalers.topaz]: topazModel, [upscalers.seedvr]: seedvrModel, [upscalers.nanoBanana]: nanoModel });
 // Nothing larger than 8K on its long side: bigger files would be slow for everyone on the board to open.
 export const maxUpscaleSide = 8192;
 
 
 // Prices read 2026-11-05 from the fal.ai model pages: Topaz is $0.08 per image up to 24 MP of output, doubling with each
-// size step to $1.36 at 512 MP; SeedVR2 is $0.001 per output megapixel. Nano Banana 2.1 bills 1,680 output tokens at 2K
-// and 3,780 at 4K (https://aistudio.google.com/docs/pricing).
-export const upscalePrices = Object.freeze({ readOn: '2026-11-05', topaz: [[24, .08], [48, .16], [96, .32], [192, .64], [512, 1.36]], seedvrPerMegapixel: .001, nanoTokens: { 2: 1680, 4: 3780 } });
+// size step to $1.36 at 512 MP; SeedVR2 is $0.001 per output megapixel. Nano Banana 3 tiers follow Google pricing read 2026-12-09.
+export const upscalePrices = Object.freeze({ readOn: '2026-11-05', topaz: [[24, .08], [48, .16], [96, .32], [192, .64], [512, 1.36]], seedvrPerMegapixel: .001, nanoTokens: { 2: nanoImageTokens['2K'], 4: nanoImageTokens['4K'], 8: nanoImageTokens['8K'] } });
 
 const localEndpoint = value => {
   try { const url = new URL(value); return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) && ['http:', 'https:'].includes(url.protocol) ? url.origin : null; }
@@ -41,14 +40,15 @@ export function upscaleFactor({ width, height }, scale) {
 
 const megapixels = (width, height) => width * height / 1e6;
 export function upscaleCost(upscaler, scale, pixels) {
-  // The source image as input, the output image, and room for thinking.
-  if (upscaler === upscalers.nanoBanana) return (nanoPrices.imageTokens * nanoPrices.input + upscalePrices.nanoTokens[scale] * nanoPrices.imageOutput + 2000 * nanoPrices.textOutput) / 1e6;
+  if (upscaler === upscalers.nanoBanana) return nanoUpscaleEstimate(`${scale}K`);
   const size = pixels ? megapixels(pixels.width, pixels.height) : megapixels(maxUpscaleSide, maxUpscaleSide);
   if (upscaler === upscalers.seedvr) return Math.max(.001, size * upscalePrices.seedvrPerMegapixel);
   return (upscalePrices.topaz.find(([most]) => size <= most) || upscalePrices.topaz.at(-1))[1];
 }
 // Reserved before the call: the largest output the chosen size can produce (an 8K square at worst).
-export const upscaleEstimate = (upscaler, scale, source) => upscaleCost(upscaler, scale, source ? (factor => ({ width: Math.round(source.width * factor), height: Math.round(source.height * factor) }))(Math.min(scale, maxUpscaleSide / Math.max(source.width, source.height))) : null);
+export const upscaleEstimate = (upscaler, scale, source) => upscaler === upscalers.nanoBanana
+  ? nanoUpscaleTiers(scale, source).reduce((total, tier) => total + nanoUpscaleEstimate(tier), 0)
+  : upscaleCost(upscaler, scale, source ? (factor => ({ width: Math.round(source.width * factor), height: Math.round(source.height * factor) }))(Math.min(scale, maxUpscaleSide / Math.max(source.width, source.height))) : null);
 
 // Topaz's precision model keeps the picture as it is; SeedVR2 restores detail. Both return JPEG to keep 4K files small.
 export function falInput(upscaler, factor, dataUri) {
@@ -56,7 +56,7 @@ export function falInput(upscaler, factor, dataUri) {
   return { image_url: dataUri, model: 'Standard V2', upscale_factor: factor, output_format: 'jpeg' };
 }
 
-// The shapes Nano Banana 2.1 draws (https://aistudio.google.com/docs/image-generation, read 2026-11-05).
+// The shapes Nano Banana 3 draws (https://aistudio.google.com/docs/image-generation, read 2026-12-09).
 const nanoRatios = [['1:1', 1], ['2:3', 2 / 3], ['3:2', 3 / 2], ['3:4', 3 / 4], ['4:3', 4 / 3], ['4:5', 4 / 5], ['5:4', 5 / 4], ['9:16', 9 / 16], ['16:9', 16 / 9], ['21:9', 21 / 9], ['1:4', 1 / 4], ['4:1', 4], ['1:8', 1 / 8], ['8:1', 8]];
 const nearestRatio = ({ width, height }) => nanoRatios.reduce((best, item) => Math.abs(Math.log(item[1] * height / width)) < Math.abs(Math.log(best[1] * height / width)) ? item : best);
 export const nanoAspect = size => nearestRatio(size)[0];
@@ -78,9 +78,14 @@ export function nanoContent(plan, source, size) {
   const height = Math.min(size.height, Math.round(size.width * source.height / source.width));
   return { left: 0, top: Math.min(size.height - height, Math.round(plan.top * size.height / plan.frame.height)), width: size.width, height };
 }
-export const nanoUpscalePrompt = 'Upscale this image to a higher resolution. Keep the composition, framing, subjects, colours, lighting, style and every detail exactly as they are, in the same place: only add resolution, sharpness and fine texture. Do not crop, zoom, reframe, add, remove or change anything, and do not add text or borders.';
-// The answer comes back as a JPEG; Google accepts no other mime_type here.
-export const nanoUpscaleFormat = (scale, frame) => ({ type: 'image', image_size: scale === 4 ? '4K' : '2K', ...(frame ? { aspect_ratio: nanoAspect(frame) } : {}) });
+// A 2K-long panorama can still miss the 8K patch minimum. Pad only its short side so the final cut retains the long edge.
+export function nanoUpscaleFrame({ width, height }) {
+  const scale = Math.max(1, 2048 / Math.max(width, height));
+  const size = { width: Math.round(width * scale), height: Math.round(height * scale) };
+  const long = Math.max(size.width, size.height), short = 32 * Math.ceil(2049 / Math.ceil(long / 32));
+  const frame = size.width >= size.height ? { width: long, height: Math.max(short, size.height) } : { width: Math.max(short, size.width), height: long };
+  return { size, frame, scale, left: Math.floor((frame.width - size.width) / 2), top: Math.floor((frame.height - size.height) / 2) };
+}
 
 export async function falUpscale(options) {
   const { endpoint, signal, fetcher = fetch } = options, result = await falQueue(options);

@@ -12,6 +12,7 @@ export const generatorNames = Object.freeze({ [generators.nanoBanana]: 'Nano Ban
 const quality = word => { const key = `${word} (quality)`, shown = t(key); return shown === key ? word : shown; };
 // A setting's value as the chip and popover name it; ratios and sizes read the same in every language.
 export function settingLabel(key, value) {
+  if (key === 'nanoOutput') return 'SVG';
   if (key === 'background') return value === 'transparent' ? t('Transparent') : t('Normal');
   if (key === 'nanoThinking') return value === 'minimal' ? t('Fast') : value === 'high' ? t('Thorough') : t('Normal');
   if (key === 'gptQuality') return quality(value === 'low' ? 'Low' : value === 'high' ? 'High' : 'Medium');
@@ -44,7 +45,7 @@ export function costLine(node, generator, { references = 0, cloud = true } = {})
   if (generator === codexGenerator) return cloud ? t('Uses your ChatGPT, not the team budget') : t('Uses your ChatGPT');
   const generation = resolveGeneration(node, generator), measure = { promptLength: String(node.data?.text || '').length, references };
   const each = generator === generators.gptImage ? gptImageEstimate({ ...measure, quality: generation.gpt.quality, megapixels: generation.gpt.megapixels })
-    : nanoEstimate({ ...measure, imageSize: generation.applied.imageSize, thinking: generation.applied.nanoThinking });
+    : nanoEstimate({ ...measure, imageSize: generation.applied.imageSize || (generation.applied.nanoOutput === 'svg' ? '2K' : undefined), thinking: generation.applied.nanoThinking });
   const count = promptVariants(node), price = t('≈ {price} per image', { price: dollars(each) });
   return count > 1 ? `${price} · ${plural(count, '{count} variant', '{count} variants')} ≈ ${dollars(each * count)}` : price;
 }

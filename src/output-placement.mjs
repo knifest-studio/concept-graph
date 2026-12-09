@@ -1,8 +1,8 @@
-import { captionHeight, controlnetTask, maxControlCount, maxExtractImages, poseTask, isSiteGenerator, maxDescription, model3dTask, retopoTask, mocapTask, meshyToolTask, nodeSize, ratioAspect, runOutputPage, textNodeSize } from '../graph.mjs';
+import { captionHeight, extractTask, layersTask, upscaleTask, controlnetTask, maxControlCount, maxExtractImages, poseTask, isSiteGenerator, maxDescription, model3dTask, retopoTask, mocapTask, meshyToolTask, nodeSize, ratioAspect, runOutputPage, textNodeSize } from '../graph.mjs';
 import { canAttachStamp } from './annotations.mjs';
 import { frameBox, groupBounds } from './canvas.mjs';
 import { nextLayer } from './layers.mjs';
-import { nearestFreePosition } from './node-placement.mjs';
+import { boundingBox, nearestFreePosition } from './node-placement.mjs';
 import { boardPages, defaultPageId, pageContent, pageResolver } from './pages.mjs';
 
 // Where generated results land: right beside their prompt, top-aligned with it, a run's results one above another in
@@ -34,7 +34,7 @@ const runOrder = (a, b) => runKey(a) < runKey(b) ? -1 : runKey(a) > runKey(b) ? 
  */
 export function expectedOutputs(graph, run, prompt = graph.nodes.find(node => node.id === run.nodeId)) {
   const task = run.task || prompt?.data?.task, describe = task === 'describe', video = task === 'video', model3d = task === model3dTask || task === retopoTask || task === mocapTask || task === meshyToolTask;
-  const control = task === controlnetTask, upscale = task === 'upscale' || task === 'extract' || task === poseTask || control || model3d, outputIds = run.outputIds || [];
+  const control = task === controlnetTask, upscale = task === upscaleTask || task === extractTask || task === layersTask || task === poseTask || control || model3d, outputIds = run.outputIds || [];
   let connected;
   const sources = () => connected ||= [...new Set(graph.edges.filter(edge => edge.target === run.nodeId).map(edge => edge.source))]
     .map(id => graph.nodes.find(node => node.id === id)).filter(node => node?.type === (task === retopoTask || task === meshyToolTask ? 'model' : task === mocapTask ? 'video' : 'image'));
@@ -43,11 +43,13 @@ export function expectedOutputs(graph, run, prompt = graph.nodes.find(node => no
   const perInput = mapCount || (control && Number.isInteger(run.controlCount) && run.controlCount >= 1 && run.controlCount <= maxControlCount ? run.controlCount : 1);
   const imageCount = () => run.inputs?.length || run.images?.length || run.snapshot?.filter(node => node.type === 'image').length || sources().length || 1;
   const controlCount = control && Number.isInteger(run.outputCount) && run.outputCount > 0 && run.outputCount <= maxExtractImages * maxControlCount && run.outputCount;
-  const count = describe ? 1 : upscale ? modelCount || controlCount || (control || mapCount ? (run.controlCombine ? 1 : Math.min(maxExtractImages, imageCount())) * perInput : imageCount())
+  const count = describe || task === extractTask ? 1 : upscale ? modelCount || controlCount || (control || mapCount ? (run.controlCombine ? 1 : Math.min(maxExtractImages, imageCount())) * perInput : imageCount())
     : isSiteGenerator(run.provider) ? run.variants || 1 : Math.max(run.variants || 1, codexImageActive(run) ? outputIds.length + 1 : 1);
   const target = run.target || prompt, inputs = run.snapshot ? run.snapshot.filter(node => node.type === 'image') : sources();
   const maps = control ? inputs.filter(node => run.controlRoles?.[node.id] !== 'reference') : inputs;
-  const sizedInputs = maps.length ? maps : inputs;
+  const sizedInputs = task === layersTask && run.inputs?.length
+    ? run.inputs.map(input => graph.nodes.find(node => node.id === input?.nodeId))
+    : maps.length ? maps : inputs;
   // A shape the run asked for and its generator uses (run.settings, written when it started) is the shape it will have.
   const chosen = ratioAspect(video ? run.settings?.applied?.videoAspectRatio : run.settings?.applied?.aspectRatio);
   return Array.from({ length: count }, (_, slot) => ({ type: describe ? 'text' : video ? 'video' : model3d ? 'model' : 'image',
@@ -56,8 +58,10 @@ export function expectedOutputs(graph, run, prompt = graph.nodes.find(node => no
 
 // A prompt's text and Inputs row are estimated as the canvas draws them, so a server without browser measurements agrees.
 const sizer = edges => {
-  const fed = new Set(edges.map(edge => edge.target));
-  return node => node.type === 'text' && !node.data?.collapsed ? textNodeSize(node, fed.has(node.id) || !!node.data?.template?.assets?.length) : nodeSize(node);
+  const fed = new Map();
+  for (const { target } of edges) fed.set(target, (fed.get(target) || 0) + 1);
+  return node => node.type === 'text' && !node.data?.collapsed
+    ? textNodeSize(node, fed.has(node.id) || !!node.data?.template?.assets?.length, fed.get(node.id) || 1) : nodeSize(node);
 };
 const cardBox = (node, measure) => { const caption = captionHeight(node), { width, height } = measure(node); return { x: node.position.x, y: node.position.y - caption, width, height: height + caption }; };
 const cardSize = (node, measure) => ({ ...measure(node), caption: captionHeight(node) });
@@ -125,7 +129,7 @@ export function startView(value) {
   return { x: Math.round(value.x), y: Math.round(value.y), width: Math.round(value.width), height: Math.round(value.height) };
 }
 
-function placeBlock(anchor, slots, lists, promptId, prompts = [], under = false, view, fresh = () => false) {
+function placeBlock(anchor, slots, lists, promptId, prompts = [], under = false, view, fresh = () => false, strict = false) {
   const framed = slots.length > 1, side = framed ? frameSide : 0, top = slots[0].caption + (framed ? frameHeader : 0);
   const stack = slots.reduce((sum, slot, index) => sum + slot.height + (index ? stackGap + slot.caption : 0), 0);
   const block = { x: -side, y: -top, width: Math.max(...slots.map(slot => slot.width)) + 2 * side, height: top + stack + (framed ? frameSide : 0) };
@@ -147,12 +151,14 @@ function placeBlock(anchor, slots, lists, promptId, prompts = [], under = false,
     const near = box => box.x < view.x + view.width + card.width && box.x + box.width > view.x - card.width && box.y < view.y + view.height + card.height && box.y + box.height > view.y - card.height;
     const [obstacles, reserved = []] = lists, boxes = lists.flat().filter(near);
     if (own.x >= limits.minX && own.x <= limits.maxX && own.y >= limits.minY && own.y <= limits.maxY && !boxes.some(box => hits(own, box))) return { x: anchor.x, y: anchor.y };
-    const spot = nearestFreePosition(own, card, boxes, limits) || leastCovered();
+    const spot = nearestFreePosition(own, card, boxes, limits) || (!strict && leastCovered());
     if (spot) return { x: spot.x - block.x, y: spot.y - block.y };
     // Pulling the result onto the screen must not lay it over a prompt (its own included, whose Generate and fields would
     // be hidden): then it stays beside the prompt, partly off screen, where the person can scroll to it.
-    const pulled = { x: clamp(start.x, limits.minX, limits.maxX), y: clamp(start.y, limits.minY, limits.maxY) };
-    return lists.flat().some(box => box.walls?.length && hits({ ...pulled, width: card.width, height: card.height }, unpadded(box))) ? { x: anchor.x, y: anchor.y } : { x: pulled.x - block.x, y: pulled.y - block.y };
+    if (!strict) {
+      const pulled = { x: clamp(start.x, limits.minX, limits.maxX), y: clamp(start.y, limits.minY, limits.maxY) };
+      return lists.flat().some(box => box.walls?.length && hits({ ...pulled, width: card.width, height: card.height }, unpadded(box))) ? { x: anchor.x, y: anchor.y } : { x: pulled.x - block.x, y: pulled.y - block.y };
+    }
     // No free spot on screen: the spot to the prompt's right or below it that covers the least of the earlier cards and
     // keeps the most of itself on screen, so the result sits in the emptiest part of the view instead of exactly on an old
     // one. Prompts, other runs' waiting slots and the results that have since filled them are never covered; those count at
@@ -235,14 +241,60 @@ const arrivedSince = (board, run) => {
 const stacked = (board, run, runs, graph) => [...new Map([...(graph.runs || []), ...runs].map(other => [other.id, other])).values()]
   .some(other => other.nodeId === run.nodeId && other.id !== run.id && runOrder(other, run) < 0 && (active(other) || (other.outputIds || []).some(id => board.byId.has(id))));
 
+const foldedTask = task => task === layersTask || task === extractTask;
+// Layers output IDs have six possible PNG slots per source image.
+export function layerSlot(runId, id) {
+  const prefix = `${runId}-output-`;
+  return typeof id === 'string' && id.startsWith(prefix) ? Math.floor(Number(id.slice(prefix.length)) / 6) : -1;
+}
+
+function slideshowFootprint(node, measure, standalone) {
+  const members = [node], group = { collapsed: true, slideshow: true, nodeIds: [node.id] };
+  const frame = frameBox(group, members, undefined, measure);
+  return { frame, room: standalone ? boundingBox([frame, cardBox(node, measure)]) : frame };
+}
+
+// Layers has one visible card per source. Extract starts with a single image and folds the whole run on its second cut.
+function planSlides(graph, board, run, task, anchor, reserved, delivered) {
+  const extract = task === extractTask, slots = [], view = startView(run.view);
+  const own = run.outputIds || [], filled = new Set(own.map(id => extract ? 0 : layerSlot(run.id, id)));
+  if (extract && own.length === 1 && !run.autoGroupId && !board.hidden.has(own[0])) {
+    const first = board.byId.get(own[0]);
+    if (first) reserved.push({ ...padded(slideshowFootprint(first, board.measure, true).room), ids: own, walls: [] });
+  }
+  for (const [slot, spec] of expectedOutputs(graph, run).entries()) {
+    if (filled.has(slot)) continue;
+    const id = `${run.id}-pending-${slot}`, member = { ...(delivered?.slot === slot ? delivered.node : { id, type: 'image', data: { aspect: spec.aspect } }), position: { x: 0, y: 0 } };
+    const { frame, room } = slideshowFootprint(member, board.measure, extract);
+    const wanted = { x: anchor.x + room.x - frame.x, y: anchor.y + room.y - frame.y };
+    const obstacles = [...board.obstacles, ...reserved], limits = { minX: anchor.left ?? anchor.x, minY: anchor.y };
+    const onScreen = view && nearestFreePosition(wanted, room, obstacles, {
+      minX: Math.max(limits.minX, view.x), minY: Math.max(limits.minY, view.y),
+      maxX: view.x + view.width - room.width, maxY: view.y + view.height - room.height,
+    });
+    const spot = onScreen || nearestFreePosition(wanted, room, obstacles, limits);
+    if (delivered?.slot === slot) return { x: spot.x - room.x, y: spot.y - room.y };
+    const position = { x: spot.x + frame.x - room.x, y: spot.y + frame.y - room.y };
+    slots.push({ ...spec, id, slot, position, size: { width: frame.width, height: frame.height } });
+    reserved.push({ ...padded({ ...room, ...spot }), ids: [id], walls: [] });
+  }
+  return slots;
+}
+
 function planRuns(graph, board, runs, page, until) {
   const reserved = [], plans = new Map();
   const order = runs.filter(run => active(run) && run.id !== until?.id && board.byId.has(run.nodeId) && runOutputPage(graph, run) === page && (!until || runOrder(run, until) < 0)).sort(runOrder);
   for (const run of order) {
+    const task = run.task || board.byId.get(run.nodeId)?.data.task;
+    if (foldedTask(task)) {
+      plans.set(run.id, planSlides(graph, board, run, task, runAnchor(board, graph, run, runs, page), reserved));
+      continue;
+    }
+    const strict = task === upscaleTask;
     const expected = expectedOutputs(graph, run, board.byId.get(run.nodeId)), sizes = expected.map(spec => slotSize(spec, board.measure));
     const own = new Set(run.outputIds || []), cards = outputCards(board, own), slots = [], lists = [board.obstacles, reserved];
     for (let slot = run.outputIds?.length || 0; slot < expected.length; slot++) {
-      const position = cards.length ? placeNext(cards, sizes[slot], lists, own, !!startView(run.view)) : placeBlock(runAnchor(board, graph, run, runs, page), sizes.slice(slot), lists, run.nodeId, board.prompts, stacked(board, run, runs, graph), startView(run.view), arrivedSince(board, run));
+      const position = cards.length ? placeNext(cards, sizes[slot], lists, own, !strict && !!startView(run.view)) : placeBlock(runAnchor(board, graph, run, runs, page), sizes.slice(slot), lists, run.nodeId, board.prompts, stacked(board, run, runs, graph), startView(run.view), arrivedSince(board, run), strict);
       const id = `${run.id}-pending-${slot}`;
       slots.push({ id, position, size: { width: sizes[slot].width, height: sizes[slot].height }, ...expected[slot] });
       cards.push(placedCard(position, sizes[slot])); own.add(id);
@@ -266,16 +318,24 @@ export function plannedOutputs(graph, runs, page) {
  * Places one new result of `run` on the run's page, above everything else there. `runs` are the board's runs: those
  * started earlier and still working keep their slots.
  */
-export function positionRunOutput(node, graph, run, runs = graph.runs || []) {
+export function positionRunOutput(node, graph, run, runs = graph.runs || [], slot = 0) {
   const page = runOutputPage(graph, run);
   if (page === defaultPageId) delete node.page; else node.page = page;
   // Each new result appears above everything already on the board.
   node.z = nextLayer(graph.nodes);
   const board = placementBoard(graph, page), { reserved } = planRuns(graph, board, runs, page, run), lists = [board.obstacles, reserved];
-  const own = new Set(run.outputIds || []), cards = outputCards(board, own), size = cardSize(node, board.measure);
-  if (cards.length) { node.position = placeNext(cards, size, lists, own, !!startView(run.view)); return; }
+  const task = run.task || board.byId.get(run.nodeId)?.data.task, slideshow = foldedTask(task), strict = slideshow || task === upscaleTask;
+  const outputIds = run.outputIds || [], own = new Set(task === layersTask ? outputIds.filter(id => layerSlot(run.id, id) === slot) : outputIds);
+  const cards = outputCards(board, own), size = cardSize(node, board.measure);
+  if (cards.length) { node.position = placeNext(cards, size, lists, own, !strict && !!startView(run.view)); return; }
+  if (slideshow) {
+    // When old results were deleted, their series has no visible anchor and can be placed again.
+    const visible = outputIds.filter(id => board.byId.has(id));
+    node.position = planSlides(graph, board, { ...run, outputIds: visible }, task, runAnchor(board, graph, run, runs, page) || node.position, reserved, { slot, node });
+    return;
+  }
   const [expected, ...rest] = expectedOutputs(graph, run).slice(run.outputIds?.length || 0).map(spec => slotSize(spec, board.measure));
   // A description keeps the room its placeholder showed, so it lands there however long it turns out.
   const first = node.type === 'text' && expected?.height > size.height ? { ...size, height: expected.height } : size;
-  node.position = placeBlock(runAnchor(board, graph, run, runs, page) || node.position, [first, ...rest], lists, run.nodeId, board.prompts, stacked(board, run, runs, graph), startView(run.view), arrivedSince(board, run));
+  node.position = placeBlock(runAnchor(board, graph, run, runs, page) || node.position, [first, ...rest], lists, run.nodeId, board.prompts, stacked(board, run, runs, graph), startView(run.view), arrivedSince(board, run), strict);
 }

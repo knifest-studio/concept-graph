@@ -94,7 +94,7 @@ test('upscaler, size, 3D generator and variant buttons inside a prompt carry fix
   const { UpscaleNode } = run(code, env, '{ UpscaleNode }');
   const names = element => [...renderToStaticMarkup(element).matchAll(/data-analytics-name="([^"]+)"/g)].map(match => match[1]);
   assert.deepEqual(names(React.createElement(UpscaleNode, { id: 'u', data: { task: 'upscale', text: '' } })), ['Upscaler: Topaz', 'Upscaler: SeedVR2', 'Upscaler: Nano Banana', 'Upscale size: ×2', 'Upscale size: ×4']);
-  assert.deepEqual(names(React.createElement(UpscaleNode, { id: 'u', data: { task: 'upscale', upscaler: 'nano-banana', text: '' } })).slice(-2), ['Upscale size: 2K', 'Upscale size: 4K']);
+  assert.deepEqual(names(React.createElement(UpscaleNode, { id: 'u', data: { task: 'upscale', upscaler: 'nano-banana', text: '' } })).slice(-3), ['Upscale size: 2K', 'Upscale size: 4K', 'Upscale size: 8K']);
   // Each 3D generator chip uses a fixed analytics name.
   const card = await readFile(new URL('../src/Model3dPrompt.jsx', import.meta.url), 'utf8');
   assert.match(card, /data-analytics-name=\{`3D generator: \$\{modelerAnalytics\[key\]\}`\}/);

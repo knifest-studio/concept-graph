@@ -553,7 +553,7 @@ runtimeTest('settingsFor edits one image model while preserving other models and
   const data = async id => (await lead.tool('get_board', { boardId })).nodes.find(node => node.id === id).data;
   await update({ settingsFor: 'gpt-image', aspectRatio: '16:9', imageSize: '1K', gptQuality: 'high', background: 'normal' });
   assert.deepEqual(generationFor(await data(nodeId), 'gpt-image'), { aspectRatio: '16:9', imageSize: '1K', gptQuality: 'high' });
-  assert.deepEqual(generationFor(await data(nodeId), 'nano-banana'), { aspectRatio: '3:4', imageSize: '2K' });
+  assert.deepEqual(generationFor(await data(nodeId), 'nano-banana'), { aspectRatio: '3:4', imageSize: '2K', background: 'transparent' });
   assert.deepEqual(generationFor(await data(nodeId), 'codex'), { aspectRatio: '3:4', background: 'transparent' });
   assert.equal((await data(nodeId)).generator, 'nano-banana');
   assert.match((await update({ settingsFor: 'gpt-image', aspectRatio: '8:1' })).error, /not supported/);
@@ -1099,4 +1099,40 @@ runtimeTest('cloud MCP adds a Split grid node, sets its grid and runs it to plac
   assert.notDeepEqual((await lead.tool('get_board', { boardId })).nodes.find(item => item.id === again.images[0].panels[0].nodeId).position, board.nodes.find(item => item.id === run.images[0].panels[0].nodeId).position);
   const prompt = await lead.tool('add_text_node', { boardId, text: 'A shot' });
   assert.match((await lead.tool('add_split_node', { boardId, imageIds: [prompt.nodeId] })).error, /Split images only/);
+});
+
+runtimeTest('agents can select Nano Banana SVG and 8K, create Layers and download SVG results', async t => {
+  const { request, settle } = setup(t, { GEMINI_API_KEY: 'test-key', NANO_BANANA_ALLOWED: '@studio.example' });
+  const lead = await connect(request, 'lead@studio.example'), { board: { id: boardId } } = await lead.tool('create_board', { name: 'Nano Banana 3' });
+  const call = (name, args) => lead.tool(name, { boardId, ...args });
+  const bytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><text>Title</text></svg>');
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    steps: [{ type: 'model_output', content: [
+      { type: 'image', mime_type: 'image/svg+xml', data: bytes.toString('base64') },
+      { type: 'image', mime_type: 'image/png', data: Buffer.from(png(512, 512)).toString('base64') },
+    ] }],
+  }));
+  const added = await call('add_text_node', { text: 'Editable title', generator: 'nano-banana', settingsFor: 'nano-banana', output: 'svg', background: 'transparent', imageSize: '8K' });
+  assert.ok(added.nodeId, added.error);
+  const prompt = await call('get_node', { nodeId: added.nodeId });
+  assert.deepEqual(generationFor(prompt.data, 'nano-banana'), { background: 'transparent', imageSize: '8K', nanoOutput: 'svg' });
+  assert.match((await call('update_node', { nodeId: added.nodeId, settingsFor: 'gpt-image', imageSize: '8K' })).error, /not supported/);
+  const { runId } = await call('start_run', { nodeId: added.nodeId });
+  assert.ok(runId);
+  await settle();
+  const run = await call('get_run', { runId });
+  assert.equal(run.status, 'completed', run.error);
+  const nodeId = run.outputIds[0], attachment = run.svgFiles[0], node = await call('get_node', { nodeId });
+  assert.equal(attachment.asset, node.data.svg.asset);
+  assert.match(attachment.url, /\/api\/mcp-files\/.+\.svg\?token=/);
+  const links = await call('get_file_links', { assets: [attachment.asset] });
+  assert.equal(links.files[0].bytes, bytes.length);
+  const layers = await call('add_layers_node', { imageIds: [nodeId] });
+  assert.ok(layers.nodeId, layers.error);
+  const edited = await call('update_node', { nodeId: layers.nodeId, text: 'Typography' });
+  assert.deepEqual([edited.text, edited.imageIds], ['Typography', [nodeId]]);
+  const upscale = await call('add_upscale_node', { imageIds: [nodeId], scale: 8 });
+  assert.ok(upscale.nodeId, upscale.error);
+  assert.equal((await call('get_node', { nodeId: upscale.nodeId })).data.scale, 8);
+  assert.match((await call('add_upscale_node', { imageIds: [nodeId], upscaler: 'topaz', scale: 8 })).error, /Only Nano Banana/);
 });

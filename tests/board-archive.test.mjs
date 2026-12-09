@@ -187,7 +187,7 @@ test('invalid archives, missing/history images, checksums and malformed history 
   const originalFiles = await unpack(await collect(await exportBoardArchive(board, source)));
   await assert.rejects(importBoardArchive(Buffer.from('not a zip'), destination), /damaged/);
   const invalid = [Buffer.from('not a zip'), Buffer.from('PK')];
-  const version = new Map(originalFiles), future = JSON.parse(version.get('board.json')); future.version = 13;
+  const version = new Map(originalFiles), future = JSON.parse(version.get('board.json')); future.version = 14;
   version.set('board.json', Buffer.from(JSON.stringify(future))); invalid.push(await pack(version));
   const missing = new Map(originalFiles); missing.delete(`assets/${historical}`); invalid.push(await pack(missing));
   const corrupt = new Map(originalFiles); corrupt.set(`assets/${historical}`, Buffer.alloc(corrupt.get(`assets/${historical}`).length)); invalid.push(await pack(corrupt));
@@ -371,4 +371,18 @@ test('format 11 retains video assets, historical posters and roles, and refuses 
   assert.deepEqual(restored.graph.runs[0].inputs[1], { nodeId: 'video', asset: result.data.asset, kind: 'video', role: 'reference', number: 2, duration: 5.125 });
   const old = new Map(files); manifest.version = 10; old.set('board.json', Buffer.from(JSON.stringify(manifest))); await assert.rejects(importBoardArchive(await pack(old), destination), /video.*newer/);
   await writeFile(path.join(source, video), Buffer.from('not an mp4')); const bad = await collect(await exportBoardArchive(saved, source)); await assert.rejects(importBoardArchive(bad, destination), /MP4/);
+});
+
+test('board archive v13 round-trips the SVG attachment and remaps its asset', async t => {
+  const { source, destination } = await fixture(t), saved = structuredClone(board);
+  const svg = '33333333-3333-3333-3333-333333333333.svg', bytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><text>Title</text></svg>');
+  await writeFile(path.join(source, svg), bytes);
+  saved.graph.nodes.find(node => node.id === 'output').data.svg = { asset: svg, bytes: bytes.length };
+  const archive = await collect(await exportBoardArchive(saved, source)), entries = await unpack(archive);
+  assert.equal(JSON.parse(entries.get('board.json')).version, 13);
+  assert.deepEqual(entries.get(`assets/${svg}`), bytes);
+  const restored = await importBoardArchive(archive, destination), attachment = restored.graph.nodes.find(node => node.id === 'output').data.svg;
+  assert.notEqual(attachment.asset, svg);
+  assert.equal(attachment.bytes, bytes.length);
+  assert.deepEqual(await readFile(path.join(destination, attachment.asset)), bytes);
 });

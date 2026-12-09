@@ -4,13 +4,13 @@ import { isRetopo, retopoTask, retopoDefaults, retopoPresets, retopoProviders, r
 import { guideTopics } from './guides.mjs';
 import { isMeshyTool, maxMeshyActions, maxMeshyEditImages, meshyBends, meshyBodies, meshyCarvings, meshyLayouts, meshyPrinters, meshyReliefs, meshySplitModes, meshyFpsOptions, meshyMotionModes, meshyMotionSources, meshyOpOf, meshyOps, meshySkeletons, meshyTextureModels, meshyToolDefaults, meshyToolTask, meshyUvModes, resolveMeshyTool } from '../src/meshy-tools.mjs';
 import { isMocap, mocapDefaults, mocapFpsOptions, mocapTask, mocapTypes, resolveMocap } from '../src/mocap-generation.mjs';
-import { connectionProblem, connectedSources, imageWidths, modelSource, nameImageConnections, videoConnectionInputs, videoSource, isSplit, maxSplitImages, splitGrid, splitTask, extractModes, extractTask, extractUsd, isExtract, maxExtractImages, extractModeOf } from '../graph.mjs';
+import { connectionProblem, connectedSources, imageWidths, modelSource, nameImageConnections, videoConnectionInputs, videoSource, isSplit, maxSplitImages, splitGrid, splitTask, extractModes, extractTask, extractUsd, isExtract, isLayers, layersTask, maxLayersImages, maxExtractImages, extractModeOf } from '../graph.mjs';
 import { controlModels, controlModes, controlRoles, controlSettings, controlnetTask, controlnetUsdPerMegapixel, isControlNet, isImageControl, isPose, maxControlCount, poseTask, poseUsd, poseDetectors, poseDetectorOf, preprocessMaps } from '../graph.mjs';
 // What an agent connected over MCP may do. It acts as the person who connected it, with that person's role on each
 // board. Board tools run inside the board's room (BoardRoom.mcp), so every edit reaches the people on the board at once.
 import { alignNodes, captureSections, detachArrows, estimatedSize, moveCaptured, moveGroup, pruneGroups, sectionContents, wrapBounds } from '../src/canvas.mjs';
 import { arrowPalette, boardAuthor, canAttachArrow, canAttachStamp, drawingFromStroke, penPalette, penWidths, reconcileArrows, shapeDefault, shapeKinds, shapePalette, shiftArrow, stamps, stickyPalette, textboxPalette, textboxSize, textboxSizes, textboxWidths, arrowPosition } from '../src/annotations.mjs';
-import { withModelGeneration, withSharedGeneration, aspectRatios, byConnection, captionHeight, describeTask, duplicateNodes, generationCapabilities, generationFields, generators, isModel3d, imageSize, imageSizes, maxUpscaleImages, maxModel3dImages, model3dTask, modelers, maxVariants, nanoOnlyRatios, reconcileStampGraph, templatePalette, templateSnapshot, upscalers, upscaleTask, validateGraph, imageName, uniqueImageName, uniqueModelName } from '../graph.mjs';
+import { withModelGeneration, withSharedGeneration, aspectRatios, byConnection, captionHeight, describeTask, duplicateNodes, generationCapabilities, generationFields, generators, isModel3d, imageSize, imageSizes, maxUpscaleImages, maxModel3dImages, model3dTask, modelers, maxVariants, nanoOnlyRatios, reconcileStampGraph, templatePalette, templateSnapshot, upscalers, upscalerOf, isUpscale, upscaleTask, validateGraph, imageName, uniqueImageName, uniqueModelName } from '../graph.mjs';
 import { boardPages, defaultPages, maxPages, nextPageName, nodePage, pageContent, pageField, pageName, targetPage } from '../src/pages.mjs';
 import { maxSections, nextSectionName, sectionDefault, sectionMinimum, sectionPalette } from '../src/sections.mjs';
 import { maxLayer, nextLayer } from '../src/layers.mjs';
@@ -41,7 +41,7 @@ const itemId = text('Node, connection, group or section ID from get_board', { mi
 const assetId = text('Image asset ID, as in image nodes or from upload_image', { pattern: '^[\\da-f-]{36}\\.(png|jpg|webp|gif)$' });
 const modelAssetId = text('GLB asset ID from upload_model', { pattern: '^[\\da-f-]{36}\\.glb$' });
 const videoAssetId = text('MP4 asset ID from upload_video', { pattern: '^[\\da-f-]{36}\\.mp4$' });
-const fileAssetId = text('Asset ID of an image, GLB or FBX model, or MP4 video, as in get_board', { pattern: '^[\\da-f-]{36}\\.(png|jpg|webp|gif|glb|fbx|mp4)$' });
+const fileAssetId = text('Asset ID of an image, GLB or FBX model, MP4 video or layered SVG, as in get_board', { pattern: '^[\\da-f-]{36}\\.(png|jpg|webp|gif|glb|fbx|mp4|svg)$' });
 const runId = text('Run ID from list_runs', { pattern: uuid });
 const templateId = text('Custom node ID from list_templates', { pattern: uuid });
 const position = object({ x: number('Canvas x'), y: number('Canvas y') }, ['x', 'y']);
@@ -55,12 +55,18 @@ const variants = integer(`How many images one nano-banana or gpt-image run makes
 const generationArgs = {
   settingsFor: choice('Apply these generation settings only to this image model. Omit to set shared values for all models', Object.keys(generationCapabilities)),
   aspectRatio: choice(`Image shape, width:height. nano-banana draws all of them; gpt-image and codex not ${nanoOnlyRatios.join(', ')}; codex takes it as a request in the prompt. default lets the generator choose (the edited image's shape, else square)`, ['default', ...aspectRatios]),
-  imageSize: choice('Output size for nano-banana and gpt-image (codex picks its own, about 1.5 MP). nano-banana costs about $0.03 at 1K, $0.05 at 2K and $0.11 at 4K per image; gpt-image costs grow with size and quality, and its 4K is experimental. A 4K image still counts as one daily image. default is about 1K', ['default', ...imageSizes]),
+  imageSize: choice('Output size for nano-banana and gpt-image (codex picks its own, about 1.5 MP). nano-banana costs about $0.03 at 1K, $0.05 at 2K $0.11 at 4K and $0.34 at 8K per image (8K is Nano Banana only); gpt-image costs grow with size and quality, and its 4K is experimental. A 4K image still counts as one daily image. default is about 1K', ['default', ...imageSizes]),
   nanoThinking: choice('How long nano-banana thinks before drawing: minimal is fastest, high is most careful (a little more thinking cost); medium is the default', ['minimal', 'medium', 'high']),
   gptQuality: choice('gpt-image render quality: low is cheapest, high costs about four times medium; medium is the default', ['low', 'medium', 'high']),
-  background: choice('transparent asks gpt-image or codex for a transparent background (nano-banana makes JPEGs and cannot); normal is the default', ['normal', 'transparent']),
+  nanoOutput: choice('Nano Banana output: image (default) or SVG with editable layers and text', ['image', 'svg']),
+  output: choice('Alias for nanoOutput', ['image', 'svg']),
+  background: choice('transparent requests an alpha background on nano-banana, gpt-image or codex. It is unavailable with SVG output; normal is the default', ['normal', 'transparent']),
 };
 function setGeneration(data, args) {
+  if (args.output !== undefined) {
+    if (args.nanoOutput !== undefined && args.nanoOutput !== args.output) fail('output and nanoOutput must match.');
+    args = { ...args, nanoOutput: args.output };
+  }
   const given = Object.keys(generationFields).filter(key => args[key] !== undefined);
   const model = args.settingsFor, capabilities = generationCapabilities[model];
   if ((model || given.length) && data.task !== undefined) fail(`${model ? 'settingsFor' : given[0]} applies to image prompts only.`);
@@ -290,11 +296,11 @@ const linkAdvice = 'Leave out data to get a one-time upload link instead: send t
 define('upload_image', `Upload a PNG, JPEG, WebP or GIF and get its asset ID for add_image_node, a custom node or a model poster. ${linkAdvice} Through the link an image can be 30 MB, as base64 20 MB.`, { data: text('The image file, base64-encoded. Leave out to get an upload link', { minLength: 8, maxLength: 28 * 1024 * 1024 }) }, [], { account: true });
 define('upload_model', `Upload a GLB for a cloud board you can edit and get its asset ID for add_model_node. No generator access or cost. ${linkAdvice} Through the link a model can be 80 MB, as base64 20 MB.`, { boardId, data: text('GLB file, base64-encoded. Leave out to get an upload link', { minLength: 8, maxLength: 28 * 1024 * 1024 }) }, ['boardId'], { account: true });
 define('upload_video', 'Get a one-time link to upload an MP4 (at most 128 MB) for a cloud board you can edit: send the file from your shell with the curl command it gives (the link lasts 15 minutes), then place the asset ID from its answer with add_video_clip. No generator access or cost.', { boardId }, ['boardId'], { account: true });
-define('get_file_links', `Get hour-long download links for files used on a board you can open: images, GLB or FBX models, and MP4 videos by asset ID. Your shell can save the files without passing bytes through your context. format: fbx exports GLBs up to ${fbxExportMaxMiB} MiB, subject to a geometry limit, and caches the result. Draco, meshopt and KTX2 without an embedded PNG/JPEG fallback are unsupported. Stored FBX, images and videos download as usual. To look at an image, use get_image.`,
+define('get_file_links', `Get hour-long download links for files used on a board you can open: images, layered SVGs, GLB or FBX models, and MP4 videos by asset ID. Your shell can save the files without passing bytes through your context. format: fbx exports GLBs up to ${fbxExportMaxMiB} MiB, subject to a geometry limit, and caches the result. Draco, meshopt and KTX2 without an embedded PNG/JPEG fallback are unsupported. Stored FBX, images and videos download as usual. To look at an image, use get_image.`,
   { boardId, assets: array('Asset IDs used on that board (from get_board, get_run or list_templates)', fileAssetId, { minItems: 1, maxItems: 20, uniqueItems: true }), format: choice('Convert stored GLB models to FBX', ['fbx']) }, ['boardId', 'assets'], { access: 'view', account: true, writes: false });
 define('get_image', 'Look at images on a board you can open: returns each as image content. Pass boardId with nodeId, or with asset IDs used on that board (image nodes, model or video posters, custom-node references). Uses the board preview (at most 1024 px) when one exists; pass original for full size.', { boardId, nodeId: itemId, assets: array('Image asset IDs from image nodes or poster IDs from model nodes', assetId, { minItems: 1, maxItems: 6, uniqueItems: true }), original: boolean('Return the original files instead of previews') }, ['boardId'], { access: 'view', account: true });
 
-define('get_board', 'Read a board as it is now: pages, nodes (each with its page and estimated size on the canvas), connections, groups, sections, custom nodes and recent generations, plus the revision apply_graph needs. Prompts are text nodes; their generation settings may be per generator (nanoImageSize, gptAspectRatio and the like) over the shared aspectRatio, imageSize and background. Images are image nodes whose asset get_image shows. An editable skeleton stores its normalized body/hand/face coordinates in data.poseMap.parts and its PNG in data.asset. Preprocessed image cards can have data.mapKind depth, canny or normal. Video nodes have an MP4 asset, optional poster, duration and optional width/height/fps. Uploaded videos have uploaded:true and fileName; generated videos have videoModel, videoResolution, endpoint and approximate usd. Connect either to a Video prompt; #n numbers images and videos together. A 3D prompt has a modeler (hunyuan/trellis/rodin/tripo/tripoSmart/meshy/meshySmart) and any requested mesh settings and views; a Meshy one’s text is its Text to 3D prompt when no image is connected, else its texture prompt. A Retopology node has task retopo and its requested retopo settings. A Meshy tools node has task meshyTool, meshyOp (edit, retexture, rig, animate; retexture when absent), its text and tool* settings, one connected model card and optional image cards; its model cards keep meshyTask (and meshyRig on clips), toolSettings, animated:true on clips that play, and fbx for Meshy’s own FBX. A Mocap node has task mocap, one connected video and optional mocapType (upper_body) and mocapFps (24/60/120). Models have a GLB or FBX asset, name, optional poster, applied meshSettings or retopoSettings, uploaded (boolean), fileName (original upload name), source {nodeId, name}, bytes (file size), usd (per-model charge), createdAt and author. A Mocap result is an FBX with animated:true, mocapSettings {mocapType, fps, durationSec}, preview (AIMoCap’s MP4, previewBytes) and source naming its video; get_file_links downloads both. Older models may lack these facts; recent runs can supply generator and timing. get_image with boardId and nodeId shows their poster. A section holds whatever lies inside it and stores no member list.',
+define('get_board', 'Read a board as it is now: pages, nodes (each with its page and estimated size on the canvas), connections, groups, sections, custom nodes and recent generations, plus the revision apply_graph needs. Prompts are text nodes; their generation settings may be per generator (nanoImageSize, gptAspectRatio and the like) over the shared aspectRatio, imageSize and background. Images are image nodes whose asset get_image shows. Layered output adds data.svg.asset, which get_file_links downloads. An editable skeleton stores its normalized body/hand/face coordinates in data.poseMap.parts and its PNG in data.asset. Preprocessed image cards can have data.mapKind depth, canny or normal. Video nodes have an MP4 asset, optional poster, duration and optional width/height/fps. Uploaded videos have uploaded:true and fileName; generated videos have videoModel, videoResolution, endpoint and approximate usd. Connect either to a Video prompt; #n numbers images and videos together. A 3D prompt has a modeler (hunyuan/trellis/rodin/tripo/tripoSmart/meshy/meshySmart) and any requested mesh settings and views; a Meshy one’s text is its Text to 3D prompt when no image is connected, else its texture prompt. A Retopology node has task retopo and its requested retopo settings. A Meshy tools node has task meshyTool, meshyOp (edit, retexture, rig, animate; retexture when absent), its text and tool* settings, one connected model card and optional image cards; its model cards keep meshyTask (and meshyRig on clips), toolSettings, animated:true on clips that play, and fbx for Meshy’s own FBX. A Mocap node has task mocap, one connected video and optional mocapType (upper_body) and mocapFps (24/60/120). Models have a GLB or FBX asset, name, optional poster, applied meshSettings or retopoSettings, uploaded (boolean), fileName (original upload name), source {nodeId, name}, bytes (file size), usd (per-model charge), createdAt and author. A Mocap result is an FBX with animated:true, mocapSettings {mocapType, fps, durationSec}, preview (AIMoCap’s MP4, previewBytes) and source naming its video; get_file_links downloads both. Older models may lack these facts; recent runs can supply generator and timing. get_image with boardId and nodeId shows their poster. A section holds whatever lies inside it and stores no member list.',
   { pageId: text('Only this page', { minLength: 1, maxLength: 120 }), runs: integer('How many recent generations to include (default 20)', { minimum: 0, maximum: 500 }) }, [], { access: 'view', run: ctx => {
     const { graph, args } = ctx, pages = boardPages(graph);
     if (args.pageId !== undefined && !pages.some(page => page.id === args.pageId)) fail(`Page not found: ${args.pageId}.`);
@@ -304,7 +310,12 @@ define('get_board', 'Read a board as it is now: pages, nodes (each with its page
       templates: ctx.templates.map(({ id: templateId, name, color }) => ({ id: templateId, name, color })), runCount: graph.runs.length, runs: graph.runs.slice(-(args.runs ?? 20)).map(runBrief) };
   } });
 define('list_runs', 'List recent generations with their status, newest last.', { limit: integer('How many (1–200, default 50)', { minimum: 1, maximum: 200 }) }, [], { access: 'view', run: ({ graph, args }) => ({ total: graph.runs.length, runs: graph.runs.slice(-(args.limit || 50)).map(runBrief) }) });
-define('get_run', 'Get one generation in full: its prompt, input images, settings, outputs and errors.', { runId }, ['runId'], { access: 'view', run: ({ graph, args }) => graph.runs.find(run => run.id === args.runId) || fail('Generation not found.') });
+define('get_node', 'Read a node on the board, including a download link if its image has an editable SVG.', { nodeId: itemId }, ['nodeId'], { access: 'view', run: ctx => shownNode(node(ctx, ctx.args.nodeId), boardPages(ctx.graph)) });
+define('get_run', 'Get one generation in full, including downloadable SVGs on its outputs.', { runId }, ['runId'], { access: 'view', run: ({ graph, args }) => {
+  const run = graph.runs.find(run => run.id === args.runId) || fail('Generation not found.');
+  const ids = new Set(run.outputIds || []), svgFiles = graph.nodes.filter(node => ids.has(node.id) && node.type === 'image' && node.data.svg).map(node => ({ nodeId: node.id, ...node.data.svg }));
+  return svgFiles.length ? { ...run, svgFiles } : run;
+} });
 define('list_templates', 'List the board’s custom nodes: reusable prompts with instructions and reference images.', {}, [], { access: 'view', run: ctx => ({ templates: ctx.templates }) });
 
 define('add_text_node', 'Add a prompt. Connect images or other prompts into it with connect_nodes, then generate with start_run. With describe, it writes a description of the images connected to it instead.',
@@ -313,9 +324,12 @@ define('add_text_node', 'Add a prompt. Connect images or other prompts into it w
     setGenerator(data, args.generator); setVariants(data, args.variants); setGeneration(data, args);
     return addNode(ctx, 'text', data, targetPage(ctx.graph, args.pageId), args.position, { author: false });
   } });
-define('add_upscale_node', 'Add an upscale node fed by images on the board, then run it with start_run: each image comes back larger, beside the node, labelled with its new size. nano-banana redraws it at 2K or 4K (about $0.05 or $0.11); when the site has them on, topaz keeps the image as it is (about $0.08 an image, as in Krea) and seedvr restores detail (about $0.02). scale is 2 or 4 (for nano-banana, 2K or 4K). It runs on the team’s keys within the person’s daily images.',
-  { imageIds: array('Images to upscale, on one page', itemId, { minItems: 1, maxItems: maxUpscaleImages, uniqueItems: true }), upscaler: choice('Who upscales', Object.values(upscalers)), scale: integer('2 or 4', { enum: [2, 4], minimum: 2, maximum: 4 }), position: at }, ['imageIds'], { prepare: async (args, env) => ({ fal: upscaleSettings(env).fal }), run: ctx => {
-    const { args, graph } = ctx, found = ensure(graph.nodes, args.imageIds, 'Node'), upscaler = args.upscaler || (ctx.prepared.fal ? upscalers.topaz : upscalers.nanoBanana);
+const upscaleSize = integer('2 or 4, or 8 with Nano Banana', { enum: [2, 4, 8] });
+const upscaleProvider = choice('Who upscales', Object.values(upscalers));
+define('add_upscale_node', 'Add an upscale node fed by images on the board, then run it with start_run: each image comes back larger, beside the node, labelled with its new size. nano-banana directly upsamples to 2K, 4K or 8K (about $0.05, $0.11 or $0.34, plus a 2K pass for smaller 8K inputs); when the site has them on, topaz keeps the image as it is (about $0.08 an image, as in Krea) and seedvr restores detail (about $0.02). scale is 2 or 4, or 8 with nano-banana. It runs on the team’s keys within the person’s daily images.',
+  { imageIds: array('Images to upscale, on one page', itemId, { minItems: 1, maxItems: maxUpscaleImages, uniqueItems: true }), upscaler: upscaleProvider, scale: upscaleSize, position: at }, ['imageIds'], { prepare: async (args, env) => ({ fal: upscaleSettings(env).fal }), run: ctx => {
+    const { args, graph } = ctx, found = ensure(graph.nodes, args.imageIds, 'Node'), upscaler = args.upscaler || (ctx.prepared.fal && args.scale !== 8 ? upscalers.topaz : upscalers.nanoBanana);
+    if (args.scale === 8 && upscaler !== upscalers.nanoBanana) fail('Only Nano Banana supports 8K upscaling.');
     if (upscaler !== upscalers.nanoBanana && !ctx.prepared.fal) fail('Topaz and SeedVR2 are off on this site for now. Use nano-banana.');
     if (args.imageIds.some(nodeId => found.get(nodeId).type !== 'image')) fail('Upscale images only.');
     const page = targetPage(graph, undefined, args.imageIds), source = found.get(args.imageIds[0]);
@@ -470,6 +484,17 @@ define('add_extract_node', `Add an Extract node: SAM 3 on fal.ai finds every ins
     for (const nodeId of imageIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
     return { ...added, mode: args.mode || 'cutout', imageIds };
   } });
+define('add_layers_node', 'Add a Layers node on Nano Banana 3. Connect up to four images and optionally name what to separate. Run with start_run. Each source produces its own slideshow of 3–6 PNGs in z-order, with an inpainted background first. Each placed layer uses one daily image.', {
+  text: text('What to separate', { maxLength: 200 }), imageIds: array('Images to separate, on one page, in order', itemId, { maxItems: maxLayersImages, uniqueItems: true }), position: at, pageId,
+}, [], { run: ctx => {
+  const { args, graph } = ctx, imageIds = args.imageIds || [], found = ensure(graph.nodes, imageIds, 'Node');
+  if (imageIds.some(nodeId => found.get(nodeId).type !== 'image')) fail('Layers takes images only.');
+  const page = targetPage(graph, args.pageId, imageIds), source = found.get(imageIds[0]);
+  const where = args.position || (source && { x: Math.round(source.position.x + sizeOf(source).width + 90), y: Math.round(source.position.y) });
+  const added = addNode(ctx, 'text', { task: layersTask, text: args.text?.trim() || '' }, page, where, { author: false });
+  for (const nodeId of imageIds) graph.edges.push({ id: id(), source: nodeId, target: added.nodeId });
+  return { ...added, imageIds };
+} });
 const preprocessArgs = {
   poseDetector: choice('Local skeleton detector. DWPose-L (default) or MediaPipe Lite.', Object.keys(poseDetectors)),
   poseHands: boolean('Include hands and face in the skeleton (default false)'),
@@ -550,7 +575,7 @@ define('add_drawing', 'Draw a freehand line through points on the canvas.', { po
 
 define('update_node', 'Edit, move, restack or fold a node. Set controlMode and controlMap on ControlNet nodes, mocapBody and mocapFps on Mocap nodes. For 3D, Retopology, Mocap and Video nodes, generation shows the resolved run, including prices and issues.',
   { nodeId: itemId, pageId, position, z: layer, collapsed: boolean('Folded'), text: text('Prompt, sticky, shape or text box text; on a Meshy 3D node, its Text to 3D or texture prompt (at most 800 characters)', { maxLength: 100000 }), generator, variants, ...generationArgs, describe: boolean('Prompt describes its images instead of making new ones'),
-    ...model3dArgs, ...splitArgs, extractMode, ...preprocessArgs, ...controlArgs, provider: retopoProvider, retopoSettings, operation: meshyOperation, toolSettings: meshyToolSettings, mocapBody, mocapFps, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
+    ...model3dArgs, ...splitArgs, extractMode, upscaler: upscaleProvider, scale: upscaleSize, ...preprocessArgs, ...controlArgs, provider: retopoProvider, retopoSettings, operation: meshyOperation, toolSettings: meshyToolSettings, mocapBody, mocapFps, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
     playbackRate: number('On-board video speed; 1 clears the override', { enum: videoSpeeds }),
     caption: text('Image caption; empty clears it', { maxLength: 120 }), label: text('Image label', { maxLength: 100000 }), color: hex('Sticky, shape, arrow, drawing or text box colour'), size: number(`Text box font size: ${textboxSizes.join(', ')}`, { enum: [...textboxSizes] }), shape: choice('Shape', shapeKinds),
     width: number(`Shape width; text box width (${textboxWidths.min}–${textboxWidths.max}, then it wraps); image card width (${imageWidths.min}–${imageWidths.max}, default ${imageWidths.standard}, height follows)`, { minimum: 20, maximum: 4000 }), fitWidth: boolean('Text box grows with its text again; image card back to its default width'), height: number('Shape height', { minimum: 20, maximum: 4000 }), dashed: boolean('Dashed arrow'), startArrow: boolean('Arrowhead at the start'), endArrow: boolean('Arrowhead at the end'), kind: choice('Stamp', Object.keys(stamps)) }, ['nodeId'], { prepare: model3dSetup, run: ctx => {
@@ -565,6 +590,15 @@ define('update_node', 'Edit, move, restack or fold a node. Set controlMode and c
     if (!retopo && (args.provider !== undefined || args.retopoSettings !== undefined)) fail('provider and retopoSettings apply to Retopology nodes only.');
     if (!isMocap(item) && (args.mocapBody !== undefined || args.mocapFps !== undefined)) fail('mocapBody and mocapFps apply to Mocap nodes only.');
     if (!split && Object.keys(splitArgs).some(key => args[key] !== undefined)) fail('rows, columns and trim apply to Split grid nodes only.');
+    if (args.upscaler !== undefined || args.scale !== undefined) {
+      if (!isUpscale(item)) fail('upscaler and scale apply to Upscale nodes only.');
+      if (args.upscaler !== undefined) data.upscaler = args.upscaler;
+      if (args.scale !== undefined) data.scale = args.scale;
+      if (data.scale === 8 && upscalerOf(item) !== upscalers.nanoBanana) {
+        if (args.scale === 8) fail('Only Nano Banana supports 8K upscaling.');
+        data.scale = 4;
+      }
+    }
     if (args.extractMode !== undefined) {
       if (!isExtract(item)) fail('extractMode applies to Extract nodes only.');
       if (args.extractMode === 'box') data.extractMode = 'box'; else delete data.extractMode;
@@ -646,7 +680,7 @@ define('update_node', 'Edit, move, restack or fold a node. Set controlMode and c
       }
       return { nodeId: item.id, generation: resolveVideo(item, roleVideoInputs(item, inputs)) };
     }
-    if (isExtract(item)) return { nodeId: item.id, text: item.data.text, mode: extractModeOf(item), imageIds: connectedSources(graph.edges, item.id).filter(source => graph.nodes.some(node => node.id === source && node.type === 'image')) };
+    if (isExtract(item) || isLayers(item)) return { nodeId: item.id, text: item.data.text, ...(isExtract(item) ? { mode: extractModeOf(item) } : {}), imageIds: connectedSources(graph.edges, item.id).filter(source => graph.nodes.some(node => node.id === source && node.type === 'image')) };
     if (isImageControl(item)) return imageControlSummary(graph, item);
     return { nodeId: item.id };
   } });

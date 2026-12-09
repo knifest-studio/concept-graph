@@ -17,7 +17,7 @@ test('settings are optional flat fields on text nodes, validated against their o
   validateGraph({ nodes: [prompt()], edges: [] });
   for (const [key, values] of Object.entries(generationFields)) {
     for (const value of values) validateGraph({ nodes: [prompt({ [key]: value })], edges: [] });
-    for (const value of ['', 'auto', 2, null, 'medium', '3:7']) assert.throws(() => validateGraph({ nodes: [prompt({ [key]: value })], edges: [] }), /^Error: Invalid (aspect ratio|output size|thinking level|image quality|image background)\.$/);
+    for (const value of ['', 'auto', 2, null, 'medium', '3:7']) assert.throws(() => validateGraph({ nodes: [prompt({ [key]: value })], edges: [] }), /^Error: Invalid (aspect ratio|output size|thinking level|image quality|image background|image output)\.$/);
   }
   // The middle levels are the defaults and are never stored.
   assert.ok(!generationFields.nanoThinking.includes('medium') && !generationFields.gptQuality.includes('medium'));
@@ -29,7 +29,6 @@ test('a prompt without settings resolves to exactly today’s requests for every
     const resolved = resolveGeneration(prompt(), generator);
     assert.deepEqual([resolved.requested, resolved.applied, resolved.unsupported, resolved.aspect], [{}, {}, {}, undefined]);
   }
-  assert.deepEqual(resolveGeneration(prompt(), nano).nano, {});
   assert.deepEqual(resolveGeneration(prompt(), gpt).gpt, { quality: 'medium' });
   assert.deepEqual(resolveGeneration(prompt(), codexGenerator).codex, { lines: [] });
   assert.deepEqual(runSettings(resolveGeneration(prompt(), nano)), {});
@@ -37,16 +36,14 @@ test('a prompt without settings resolves to exactly today’s requests for every
   for (const task of ['describe', 'upscale', 'model3d']) assert.deepEqual(resolveGeneration(prompt({ task, aspectRatio: '16:9' }), nano).requested, {});
 });
 
-test('Nano Banana uses every shape, size and thinking level, and cannot make a transparent background', () => {
-  const all = { aspectRatio: '8:1', imageSize: '4K', nanoThinking: 'minimal', gptQuality: 'high', background: 'transparent' };
+test('Nano Banana uses its shape, size, thinking and transparent background', () => {
+  const all = { aspectRatio: '8:1', imageSize: '8K', nanoThinking: 'minimal', gptQuality: 'high', background: 'transparent' };
   const resolved = resolveGeneration(prompt(all), nano);
-  assert.deepEqual(resolved.applied, { aspectRatio: '8:1', imageSize: '4K', nanoThinking: 'minimal' });
-  // GPT Image's quality is GPT Image's own: Nano Banana neither uses nor records it.
-  assert.deepEqual(resolved.unsupported, { background: generationReasons.nanoBackground });
-  assert.deepEqual(resolved.nano, { format: { type: 'image', aspect_ratio: '8:1', image_size: '4K' }, config: { thinking_level: 'minimal' } });
+  assert.deepEqual(resolved.applied, { aspectRatio: '8:1', imageSize: '8K', nanoThinking: 'minimal', background: 'transparent' });
+  assert.deepEqual(resolved.unsupported, {});
   assert.equal(resolved.aspect, 1 / 8);
-  assert.deepEqual(resolveGeneration(prompt({ imageSize: '2K' }), nano).nano, { format: { type: 'image', image_size: '2K' } });
-  assert.deepEqual(resolveGeneration(prompt({ nanoThinking: 'high' }), nano).nano, { config: { thinking_level: 'high' } });
+  assert.deepEqual(resolveGeneration(prompt({ nanoBackground: 'transparent', nanoOutput: 'svg' }), nano).unsupported, { background: generationReasons.nanoBackground });
+  for (const model of [gpt, codexGenerator]) assert.equal(resolveGeneration(prompt({ imageSize: '8K' }), model).unsupported.imageSize, generationReasons.nanoSize);
   const { gptQuality, ...asked } = all;
   assert.deepEqual(runSettings(resolved), { settings: { requested: asked, applied: resolved.applied } });
 });
@@ -112,10 +109,10 @@ test('Nano Banana requests carry response_format and generation_config only for 
   const plain = body();
   assert.deepEqual(Object.keys(plain), ['model', 'input', 'store']);
   assert.deepEqual(body(undefined, undefined), plain);
-  const chosen = resolveGeneration(prompt({ aspectRatio: '21:9', imageSize: '2K', nanoThinking: 'high' }), nano).nano;
-  assert.deepEqual(body(chosen.format, chosen.config), { ...plain, response_format: { type: 'image', aspect_ratio: '21:9', image_size: '2K' }, generation_config: { thinking_level: 'high' } });
-  const sizeOnly = resolveGeneration(prompt({ imageSize: '4K' }), nano).nano;
-  assert.deepEqual(body(sizeOnly.format, sizeOnly.config), { ...plain, response_format: { type: 'image', image_size: '4K' } });
+  const chosen = resolveGeneration(prompt({ aspectRatio: '21:9', imageSize: '2K', nanoThinking: 'high' }), nano).applied;
+  assert.deepEqual(body(chosen), { ...plain, response_format: { type: 'image', aspect_ratio: '21:9', image_size: '2K' }, generation_config: { thinking_level: 'high' } });
+  const sizeOnly = resolveGeneration(prompt({ imageSize: '4K' }), nano).applied;
+  assert.deepEqual(body(sizeOnly), { ...plain, response_format: { type: 'image', image_size: '4K' } });
 });
 
 test('GPT Image requests take the resolved size, quality and transparent background', () => {
@@ -190,7 +187,7 @@ test('agents set, clear and are refused settings like the board does', () => {
 test('the chip names stored settings for the current generator, dims the ones it cannot use and prices a run', () => {
   const node = prompt({ generator: nano, aspectRatio: '3:4', imageSize: '2K', gptQuality: 'high', background: 'transparent', variants: 4 });
   const parts = settingParts(node, nano);
-  assert.deepEqual(parts.map(part => [part.key, part.text, part.off]), [['aspectRatio', '3:4', false], ['imageSize', '2K', false], ['background', 'Transparent', true]]);
+  assert.deepEqual(parts.map(part => [part.key, part.text, part.off]), [['aspectRatio', '3:4', false], ['imageSize', '2K', false], ['background', 'Transparent', false]]);
   assert.equal(partsText(parts), '3:4 · 2K · Transparent');
   assert.equal(partsText(settingParts(node, gpt)), '3:4 · 2K · High · Transparent');
   assert.deepEqual(settingParts(node, gpt).map(part => part.off), [false, false, false, false]);
@@ -202,7 +199,7 @@ test('the chip names stored settings for the current generator, dims the ones it
   assert.equal(costLine(prompt(), codexGenerator), 'Uses your ChatGPT, not the team budget');
   setLanguage('uk');
   try {
-    assert.equal(partsText(settingParts(prompt({ nanoThinking: 'high', background: 'transparent' }), nano)), 'Ретельне · Прозоре');
+    assert.equal(partsText(settingParts(prompt({ nanoThinking: 'high', background: 'transparent' }), nano)), 'Ретельне · Прозорий фон');
     // "Якість" is feminine, unlike the other levels that share these English words.
     assert.equal(partsText(settingParts(prompt({ gptQuality: 'high' }), gpt)), 'Висока');
     assert.equal(partsText(settingParts(prompt(), nano)), 'Типово');
@@ -245,8 +242,8 @@ test('the popover opens under its card, else above, else beside, keeps its side 
 
 test('each generator keeps its own settings; older shared ones become each one’s own on the first choice', () => {
   // Own fields hold only what their generator can use.
-  for (const [field, value] of [['nanoAspectRatio', '8:1'], ['nanoImageSize', '4K'], ['gptAspectRatio', '16:9'], ['gptImageSize', '4K'], ['gptBackground', 'transparent'], ['codexAspectRatio', '3:4'], ['codexBackground', 'transparent']]) validateGraph({ nodes: [prompt({ [field]: value })], edges: [] });
-  for (const [data, error] of [[{ gptAspectRatio: '1:8' }, /Invalid aspect ratio/], [{ codexAspectRatio: '8:1' }, /Invalid aspect ratio/], [{ nanoImageSize: '8K' }, /Invalid output size/], [{ gptBackground: 'white' }, /Invalid image background/]])
+  for (const [field, value] of [['nanoAspectRatio', '8:1'], ['nanoImageSize', '8K'], ['nanoBackground', 'transparent'], ['nanoOutput', 'svg'], ['gptAspectRatio', '16:9'], ['gptImageSize', '4K'], ['gptBackground', 'transparent'], ['codexAspectRatio', '3:4'], ['codexBackground', 'transparent']]) validateGraph({ nodes: [prompt({ [field]: value })], edges: [] });
+  for (const [data, error] of [[{ gptAspectRatio: '1:8' }, /Invalid aspect ratio/], [{ codexAspectRatio: '8:1' }, /Invalid aspect ratio/], [{ gptImageSize: '8K' }, /Invalid output size/], [{ gptBackground: 'white' }, /Invalid image background/]])
     assert.throws(() => validateGraph({ nodes: [prompt(data)], edges: [] }), error);
   assert.deepEqual(Object.keys(modelGenerationFields).sort(), [codexGenerator, gpt, nano].sort());
   // Until a choice is made, every generator reads the shared values, as before.
@@ -255,24 +252,24 @@ test('each generator keeps its own settings; older shared ones become each one�
   assert.deepEqual(generationFor(legacy, gpt), { aspectRatio: '1:8', imageSize: '2K', gptQuality: 'high', background: 'transparent' });
   // GPT Image back to 1K: Nano Banana keeps its 2K and shape; values a generator could not use (and never sent) go.
   const split = withModelGeneration(legacy, gpt, { imageSize: undefined });
-  assert.deepEqual(split, { text: 'x', nanoThinking: 'high', gptQuality: 'high', nanoAspectRatio: '1:8', nanoImageSize: '2K', gptBackground: 'transparent', codexBackground: 'transparent' });
+  assert.deepEqual(split, { text: 'x', nanoThinking: 'high', gptQuality: 'high', nanoAspectRatio: '1:8', nanoImageSize: '2K', nanoBackground: 'transparent', gptBackground: 'transparent', codexBackground: 'transparent' });
   for (const generator of [nano, codexGenerator]) assert.deepEqual(resolveGeneration(prompt(split), generator).applied, resolveGeneration(prompt(legacy), generator).applied);
   assert.deepEqual(resolveGeneration(prompt(split), gpt).applied, { gptQuality: 'high', background: 'transparent' });
   // Later choices touch only their own generator.
   const later = withModelGeneration(split, nano, { aspectRatio: '16:9', imageSize: '4K' });
-  assert.deepEqual(generationFor(later, nano), { aspectRatio: '16:9', imageSize: '4K', nanoThinking: 'high' });
+  assert.deepEqual(generationFor(later, nano), { aspectRatio: '16:9', imageSize: '4K', nanoThinking: 'high', background: 'transparent' });
   for (const generator of [gpt, codexGenerator]) assert.deepEqual(generationFor(later, generator), generationFor(split, generator));
   // A value the generator cannot use clears its choice; another generator's setting is not its to change.
   assert.deepEqual(withModelGeneration(later, gpt, { aspectRatio: '1:8', nanoThinking: 'minimal' }), later);
   assert.ok(sameGeneration(later, { ...later, text: 'y' }) && !sameGeneration(later, split));
   // A Generate button's tooltip names that model's own settings.
-  assert.deepEqual([settingsSummary(prompt(later), nano), settingsSummary(prompt(later), gpt), settingsSummary(prompt(), nano)], ['16:9 · 4K · Thorough', 'High · Transparent', '']);
+  assert.deepEqual([settingsSummary(prompt(later), nano), settingsSummary(prompt(later), gpt), settingsSummary(prompt(), nano)], ['16:9 · 4K · Thorough · Transparent', 'High · Transparent', '']);
   // An agent's value is every generator's again, and a prompt made from this one copies every choice.
   const agent = withSharedGeneration(later, { aspectRatio: '3:4', imageSize: 'default' });
   for (const generator of [nano, gpt, codexGenerator]) assert.equal(generationFor(agent, generator).aspectRatio, '3:4');
   assert.equal(generationFor(agent, nano).imageSize, undefined);
   assert.deepEqual(inheritedGeneration(prompt(later)), storedGeneration(later));
-  assert.deepEqual(storedGeneration(later), { nanoThinking: 'high', gptQuality: 'high', nanoAspectRatio: '16:9', nanoImageSize: '4K', gptBackground: 'transparent', codexBackground: 'transparent' });
+  assert.deepEqual(storedGeneration(later), { nanoThinking: 'high', gptQuality: 'high', nanoAspectRatio: '16:9', nanoImageSize: '4K', nanoBackground: 'transparent', gptBackground: 'transparent', codexBackground: 'transparent' });
 });
 
 test('a prompt started from a result asks for the settings that made it, and one from a prompt for that prompt’s', () => {

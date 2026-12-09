@@ -319,3 +319,10 @@ test('an explicit Codex click retains its provider in the pending pairing intent
   assert.deepEqual(tab.defaults, [['nano', null, false]]);
   doc.destroy();
 });
+
+test('Layers and legacy Nano Banana upscales keep their Google provider in analytics', () => {
+  const layers = { generator: 'nano-banana', model: 'gemini-nano-banana-3', task: 'layers', variants: 1 };
+  assert.deepEqual(siteKind({ type: 'text', data: { task: 'layers' } }), layers);
+  assert.deepEqual(recordedKind({ model: layers.model, task: 'layers', provider: 'nano-banana' }), layers);
+  assert.equal(recordedKind({ task: 'upscale', model: 'gemini-nano-banana-2.1' }).generator, 'nano-banana');
+});

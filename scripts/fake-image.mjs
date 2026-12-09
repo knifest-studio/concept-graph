@@ -23,9 +23,9 @@ export function picture(seed, width = 512, height = 512) {
   return rgbPng(width, height, rows);
 }
 
-export function rgbPng(width, height, rows) {
+export function rgbPng(width, height, rows, color = 2) {
   const header = Buffer.alloc(13);
-  header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 2;
+  header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = color;
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
 }
 

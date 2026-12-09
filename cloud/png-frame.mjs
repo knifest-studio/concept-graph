@@ -79,7 +79,7 @@ function rowReader(png) {
 
 /**
  * A new PNG `width` × `height` whose pixel (x, y) is the source pixel (x + left, y + top), with coordinates outside the
- * source taken from its nearest edge. A negative left or top pads (repeating the edge), a positive one crops.
+ * source taken from its nearest edge. Offsets are measured in output pixels when a frame includes a scale.
  */
 export async function reframePng(bytes, frame) {
   return (await reframePngs(bytes, [frame]))?.[0] || null;
@@ -89,15 +89,15 @@ export async function reframePng(bytes, frame) {
 export async function reframePngs(bytes, frames) {
   const png = readPng(bytes);
   if (!png || !frames.length || !frames.every(({ width, height }) => width > 0 && height > 0)) return null;
-  const bpp = png.bpp, rows = rowReader(png), sourceY = y => Math.min(png.height - 1, Math.max(0, y));
-  const outs = frames.map(({ width, height, left = 0, top = 0 }) => {
+  const bpp = png.bpp, rows = rowReader(png), sourceY = ({ y, top, scale }) => Math.min(png.height - 1, Math.max(0, Math.floor((y + top) / scale)));
+  const outs = frames.map(({ width, height, left = 0, top = 0, scale = 1 }) => {
     const compressor = new CompressionStream('deflate');
-    return { width, height, left, top, y: 0, writer: compressor.writable.getWriter(), compressed: collect(compressor.readable), row: new Uint8Array(width * bpp), above: new Uint8Array(width * bpp) };
+    return { width, height, left, top, scale, y: 0, writer: compressor.writable.getWriter(), compressed: collect(compressor.readable), row: new Uint8Array(width * bpp), above: new Uint8Array(width * bpp) };
   });
   const emit = async out => {
-    const { row, above, width, left, y } = out, current = rows.row, line = new Uint8Array(row.length + 1);
+    const { row, above, width, left, y, scale } = out, current = rows.row, line = new Uint8Array(row.length + 1);
     for (let x = 0; x < width; x++) {
-      const from = Math.min(png.width - 1, Math.max(0, x + left)) * bpp;
+      const from = Math.min(png.width - 1, Math.max(0, Math.floor((x + left) / scale))) * bpp;
       for (let k = 0; k < bpp; k++) row[x * bpp + k] = current[from + k];
     }
     // Paeth suits illustrations and photos alike.
@@ -111,9 +111,9 @@ export async function reframePngs(bytes, frames) {
       const waiting = outs.filter(out => out.y < out.height);
       if (!waiting.length) break;
       // Every frame wants rows in order, so the next row read is the lowest one any of them still needs.
-      const wanted = Math.min(...waiting.map(out => sourceY(out.y + out.top)));
+      const wanted = Math.min(...waiting.map(sourceY));
       while (rows.y < wanted) await rows.next();
-      for (const out of waiting) while (out.y < out.height && sourceY(out.y + out.top) === rows.y) await emit(out);
+      for (const out of waiting) while (out.y < out.height && sourceY(out) === rows.y) await emit(out);
     }
     for (const out of outs) await out.writer.close();
   } catch (cause) { for (const out of outs) out.writer.abort(cause).catch(() => {}); rows.close(); throw cause; }
@@ -218,12 +218,43 @@ export async function maskedPng(bytes, frame, maskBytes, maskFrame) {
     await writer.close();
   } catch (cause) { writer.abort(cause).catch(() => {}); throw cause; }
   finally { rows.close(); maskRows.close(); }
-  const deflated = await compressed, header = new Uint8Array(13), view = new DataView(header.buffer);
-  view.setUint32(0, width); view.setUint32(4, frame.height); header.set([8, 6, 0, 0, 0], 8);
+  return framePng(await compressed, width, frame.height, 6);
+}
+
+async function framePng(deflated, width, height, color) {
+  const header = new Uint8Array(13), view = new DataView(header.buffer);
+  view.setUint32(0, width); view.setUint32(4, height); header.set([8, color, 0, 0, 0], 8);
   const parts = [new Uint8Array(signature), chunk('IHDR', header)];
   for (let offset = 0; offset < deflated.length; offset += 1 << 20) parts.push(chunk('IDAT', deflated.subarray(offset, offset + (1 << 20))));
   parts.push(chunk('IEND', new Uint8Array(0)));
   return new Uint8Array(await new Blob(parts).arrayBuffer());
+}
+
+// The board stores transparent pixels where the edit is allowed. Gemini reads an opaque white-on-black mask.
+export async function binaryEditMask(bytes, size) {
+  const png = readPng(bytes), { width, height } = size;
+  if (!png || png.width !== width || png.height !== height) return null;
+  const rgba = rgbaRows(png);
+  if (!rgba) return null;
+  const rows = rowReader(png), compressor = new CompressionStream('deflate'), writer = compressor.writable.getWriter();
+  const compressed = collect(compressor.readable);
+  let marked = false;
+  try {
+    for (let y = 0; y < height; y++) {
+      const row = rgba(await rows.next()), line = new Uint8Array(width + 1);
+      for (let x = 0; x < width; x++) {
+        if (row[x * 4 + 3] < 128) { line[x + 1] = 255; marked = true; }
+      }
+      await writer.write(line);
+    }
+    await writer.close();
+    const deflated = await compressed;
+    return marked ? framePng(deflated, width, height, 0) : null;
+  } catch (cause) {
+    await writer.abort(cause).catch(() => {});
+    await compressed.catch(() => {});
+    throw cause;
+  } finally { rows.close(); }
 }
 
 // Where a mask is on: the smallest rectangle holding every pixel at least half on, in the mask's own pixels, found on a

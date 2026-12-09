@@ -23,8 +23,8 @@ export function runPlaceholders(graph, runs, page, spawns) {
     // A run of many variants starts a few calls at a time and counts them in variantsStarted; the slots after them are queued.
     // Codex draws a chosen count one image after another in its single turn, so only its next slot is generating.
     const first = run.outputIds?.length || 0, started = run.variantsStarted ?? (run.variants > 1 && !isSiteGenerator(run.provider) ? first + 1 : Infinity);
-    for (const [index, { id, position, size, type, aspect }] of slots.entries()) {
-      const slot = first + index, describe = type === 'text', spawnAt = spawns?.get(run.id)?.get(id), animation = Number.isFinite(spawnAt) ? { spawnAt } : {};
+    for (const [index, { id, position, size, type, aspect, slot = first + index }] of slots.entries()) {
+      const describe = type === 'text', spawnAt = spawns?.get(run.id)?.get(id), animation = Number.isFinite(spawnAt) ? { spawnAt } : {};
       const status = run.status === 'queued' || slot >= started ? 'Queued' : describe ? 'Describing' : task === 'video' ? 'Generating video' : task === mocapTask ? 'Capturing motion' : task === 'model3d' || task === retopoTask || task === meshyToolTask ? 'Generating 3D' : task === 'upscale' ? 'Upscaling' : 'Generating';
       nodes.push({ id, type: 'pending', position, ...pageFields, z: z + index, selectable: false, draggable: false, connectable: false, deletable: false, focusable: false,
         measured: size, style: size, data: { aspect, runId: run.id, ...animation, describe, slot, status, seed: describe ? undefined : waitingSeed(id) } });

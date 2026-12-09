@@ -10,7 +10,7 @@ import { referenceCopy } from './image-resize.mjs';
 
 const timestamp = () => new Date().toISOString();
 const outdatedHelper = 'Update the Concept Graph helper to describe images.';
-const specialTask = task => ['upscale', 'model3d', retopoTask, mocapTask, meshyToolTask, 'video'].includes(task);
+const specialTask = task => ['upscale', 'model3d', retopoTask, mocapTask, meshyToolTask, 'video', 'layers'].includes(task);
 // The helper reports the settings it used; older helpers do not, so the submitted defaults stay.
 const jobSettings = job => ({ ...(typeof job.model === 'string' && /^[\w.\/:+-]{1,128}$/.test(job.model) ? { model: job.model } : {}),
   ...(typeof job.effort === 'string' && /^[a-z0-9_-]{1,32}$/.test(job.effort) ? { effort: job.effort } : {}) });

@@ -103,6 +103,7 @@ export function NodeContextMenu({ children, id, type, actions, slideshow, skelet
     {position && createPortal(<div ref={menu} className="node-context-menu" data-analytics-area="context-menu" role="menu" aria-label={Object.hasOwn(menuNames, type) ? t(menuNames[type]) : t('{name} options', { name: type })} onContextMenu={event => event.preventDefault()} onKeyDown={onKeyDown}>
       {menuSections([
         [type === 'image' && <button key="copy" type="button" role="menuitem" onClick={() => choose(actions.copyImage)}><span>{t('Copy image')}</span><Key id="edit.copy"/></button>,
+          type === 'image' && actions.hasNodeSvg?.(id) && <button key="svg" type="button" role="menuitem" onClick={() => choose(actions.downloadNodeSvg)}>{t('Download SVG')}</button>,
           downloads > 0 && <button key="download" type="button" role="menuitem" data-analytics-name={downloads > 1 ? 'Download images' : 'Download image'} onClick={() => choose(actions.downloadImages)}>{downloads > 1 ? plural(downloads, 'Download {count} image', 'Download {count} images') : t('Download image')}</button>],
         // New nodes made from this one.
         !readOnly && (type === 'image' ? [<button key="describe" type="button" role="menuitem" onClick={() => choose(actions.describeImage)}>{t('Describe image')}</button>,
@@ -111,6 +112,7 @@ export function NodeContextMenu({ children, id, type, actions, slideshow, skelet
           actions.video && <button key="video" type="button" role="menuitem" onClick={() => choose(actions.videoImage)}>{t('Make a video')}</button>,
           <button key="split-grid" type="button" role="menuitem" onClick={() => choose(actions.splitGridImage)}>{t('Split grid')}</button>,
           actions.extract && <button key="extract" type="button" role="menuitem" onClick={() => choose(actions.extractImage)}>{t('Extract')}</button>,
+          actions.extract && <button key="layers" type="button" role="menuitem" onClick={() => choose(actions.layersImage)}>{t('Layers')}</button>,
           actions.extract && <button key="pose" type="button" role="menuitem" onClick={() => choose(actions.poseImage)}>{t('Preprocessor')}</button>,
           actions.extract && <button key="controlnet" type="button" role="menuitem" onClick={() => choose(actions.controlnetImage)}>{t('ControlNet')}</button>]
           : type === 'model' && actions.model3d ? [<button key="retopo" type="button" role="menuitem" onClick={() => choose(actions.retopoModel)}>{t('Retopology')}</button>,

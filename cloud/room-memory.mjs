@@ -17,15 +17,15 @@ export function requestBytes(text) {
   }
   return bytes;
 }
-export const expectedOutputBytes = ({ gpt = false, imageSize = '1K', describe = false } = {}) => describe ? mb
-  : ((gpt ? { '1K': 4, '2K': 10, '4K': 24 } : { '1K': 1, '2K': 2.5, '4K': 6 })[imageSize] || (gpt ? 4 : 1)) * mb;
+export const expectedOutputBytes = ({ gpt = false, png = gpt, svg = false, imageSize = '1K', describe = false } = {}) => describe ? mb
+  : ((png ? { '1K': 4, '2K': 10, '4K': 24, '8K': 80 } : { '1K': 1, '2K': 2.5, '4K': 6, '8K': 40 })[imageSize] || (png ? 4 : 1)) * mb * (svg ? 2 : 1);
 // An answer is held as its raw bytes (4/3 of the image as base64) and the decoded image, so three times the image covers
 // what the isolate counts. Measured as RSS of a local wrangler dev (Nov 17 2026), reading a 10 MB image costs +45 MB with
 // readImageResponse against +79 MB with response.json(); RSS also counts runtime buffers and allocator slack, which the
 // half of the 128 MB the budget leaves free absorbs.
 export const answerMemoryFactor = 3;
 export const callMemoryBytes = (requestBytes, outputBytes) => Math.ceil(requestBytes + answerMemoryFactor * outputBytes);
-export const upscaleOutputBytes = ({ nano = false, scale, source } = {}) => nano ? expectedOutputBytes({ imageSize: scale === 4 ? '4K' : '2K' })
+export const upscaleOutputBytes = ({ nano = false, scale, source } = {}) => nano ? expectedOutputBytes({ imageSize: `${scale}K` })
   : source ? source.width * source.height * Math.min(scale, 8192 / Math.max(source.width, source.height)) ** 2 * 3 : 8192 ** 2 * 3;
 // An extract cut holds the original as a PNG, a mask and one cut-out being written: rows stream, files do not.
 export const extractCallBytes = 48 * mb;

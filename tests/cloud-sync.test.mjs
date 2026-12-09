@@ -287,3 +287,27 @@ test('a saved 3D view stays connected to its model, while other links into plain
   applyLocalGraph(doc, graph, { nodes: [], edges: [], groups: [] }, 'test');
   assert.deepEqual(readCloudGraph(doc).edges.map(edge => edge.id), ['saved']);
 });
+
+test('Layers image links and editable SVG attachments survive cloud reload and version restore', async () => {
+  const { pack, unpack, restoreDocument } = await import('../cloud/versions.mjs');
+  const doc = new Y.Doc(), replica = new Y.Doc();
+  const asset = '11111111-1111-1111-1111-111111111111.png', svg = { asset: asset.replace(/png$/, 'svg'), bytes: 42 };
+  const target = { ...node('layers'), data: { task: 'layers', text: '' } };
+  const image = { id: 'output', type: 'image', position: { x: 400, y: 0 }, data: { asset, svg } };
+  const graph = { ...empty(), nodes: [target, image], edges: [{ id: 'out', source: 'layers', target: 'output' }] };
+  try {
+    applyLocalGraph(doc, graph, empty(), 'seed');
+    exchange(doc, replica);
+    const reloaded = readCloudGraph(replica);
+    assert.equal(reloaded.edges[0].target, 'output');
+    assert.deepEqual(reloaded.nodes.find(node => node.id === 'output').data.svg, svg);
+    const snapshot = new Y.Doc();
+    try {
+      Y.applyUpdate(snapshot, await unpack(await pack(Y.encodeStateAsUpdate(replica))));
+      applyLocalGraph(doc, empty(), readCloudGraph(doc), 'delete');
+      assert.equal(readCloudGraph(doc).nodes.length, 0);
+      restoreDocument(doc, snapshot, 'restore');
+      assert.deepEqual(readCloudGraph(doc).nodes.find(node => node.id === 'output').data.svg, svg);
+    } finally { snapshot.destroy(); }
+  } finally { doc.destroy(); replica.destroy(); }
+});
