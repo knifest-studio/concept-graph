@@ -8,11 +8,11 @@ const malformed = () => new SyntaxError('Malformed image response JSON.');
 // Thought signatures are long opaque strings the board never reads; they stay out of the envelope.
 const skippedKeys = new Set(['signature', 'thought_signature', 'thoughtSignature']);
 
-export async function scanImageResponse(stream, limit, imageLimit, tooLarge, onProgress) {
+export async function scanImageResponse(stream, limit, imageLimit, tooLarge) {
   if (!stream) return { body: null };
   const reader = stream.getReader(), envelope = new Uint8Array(maxEnvelopeBytes), prefix = new Uint8Array(inlineBytes);
   const stack = [], images = [];
-  let length = 0, held = 0, string, done = false, read = 0, reported = 0;
+  let length = 0, held = 0, string, done = false;
   const append = byte => {
     if (length === envelope.length) throw tooLarge({ where: 'envelope', key: string?.frame?.key, length, held, images: images.length });
     envelope[length++] = byte;
@@ -100,8 +100,6 @@ export async function scanImageResponse(stream, limit, imageLimit, tooLarge, onP
     for (;;) {
       const chunk = await reader.read();
       if (chunk.done) { done = true; break; }
-      read += chunk.value.length;
-      if (onProgress && read >= reported + 4 * 1024 * 1024) { reported = read; onProgress({ read, held, envelope: length, images: images.length }); }
       for (let i = 0; i < chunk.value.length; i++) {
         const byte = chunk.value[i];
         if (string) {
