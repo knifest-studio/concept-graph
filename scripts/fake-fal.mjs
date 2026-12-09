@@ -142,7 +142,7 @@ export function fakeFalHandler({ delay = 2000 } = {}) {
       const id = randomUUID(), url = `${origin}/requests/${id}`;
       // SAM 3: the things on a plain background, found now and answered once the job completes.
       if (model === 'fal-ai/sam-3/image') {
-        const found = await findThings(Buffer.from(image.slice(image.indexOf(',') + 1), 'base64'), input.max_masks || 3).catch(() => null);
+        const found = await findThings(Buffer.from(image.slice(image.indexOf(',') + 1), 'base64'), input.max_masks || 3, input.point_prompts).catch(() => null);
         if (!found) return send(response, 422, { detail: 'The fake SAM 3 reads PNG images only.' });
         const files = found.masks.map(mask => { const file = randomUUID(); pngFiles.set(file, mask.png); return { url: `${origin}/masks/${file}.png`, content_type: 'image/png', width: mask.width, height: mask.height }; });
         jobs.set(id, { model, at: Date.now(), cancelled: false, result: { masks: files, ...(input.include_boxes ? { boxes: found.boxes } : {}), ...(input.include_scores ? { scores: found.scores } : {}), metadata: found.boxes.map((box, index) => ({ index, box, score: found.scores[index] })) } });

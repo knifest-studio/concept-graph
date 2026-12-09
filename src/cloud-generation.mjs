@@ -97,6 +97,12 @@ export class CloudGeneration {
       return run.id;
     } finally { this.starting.delete(key); }
   }
+  async segment(point, signal) {
+    if (!this.ready()) throw new Error(t('Wait for a live board connection before selecting an object.'));
+    const client = this.doc.clientID, clock = getState(this.doc.store, client);
+    return this.api(`/api/boards/${this.boardId}/segment`, { method: 'POST', signal,
+      headers: { 'Content-Type': 'application/json', 'X-Concept-Graph-Clock': `${client}:${clock}` }, body: JSON.stringify(point) });
+  }
   // Site API generators share this route; the click owns the provider and the room places the images.
   // The room first waits for this client's own latest edits (its clock), so it reads the prompt as it is shown here.
   async startNano(nodeId, generator, view) {

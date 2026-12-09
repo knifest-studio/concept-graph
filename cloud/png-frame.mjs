@@ -1,3 +1,4 @@
+import { dilateLine, objectTint, objectTintAlpha, onMask } from '../src/object-edits.mjs';
 // Reframes a PNG without holding its pixels in memory: rows are inflated, unfiltered, re-filtered and deflated one at a
 // time, so even an 8K image fits the board room's 128 MB. Used to give Nano Banana an image padded to a ratio it can
 // draw, then to cut its larger answer back to the original's shape, and to cut a storyboard into panels (split_image). Handles 8-bit, non-interlaced PNGs (grey, grey with
@@ -122,16 +123,16 @@ export async function reframePngs(bytes, frames, maxBytes = Infinity) {
   const png = readPng(bytes);
   if (!png || !frames.length || !frames.every(({ width, height }) => width > 0 && height > 0)) return null;
   const bpp = png.bpp, rows = rowReader(png), sourceY = ({ y, top, scale }) => Math.min(png.height - 1, Math.max(0, Math.floor((y + top) / scale)));
-  const outs = frames.map(({ width, height, left = 0, top = 0, scale = 1 }) => {
+  const outs = frames.map(({ width, height, left = 0, top = 0, scale = 1, scaleX = scale }) => {
     const compressor = new CompressionStream('deflate');
     const output = frameOutput(compressor.readable, png, width, height, maxBytes);
     output.catch(() => {});
-    return { width, height, left, top, scale, y: 0, writer: compressor.writable.getWriter(), output, row: new Uint8Array(width * bpp), above: new Uint8Array(width * bpp) };
+    return { width, height, left, top, scale, scaleX, y: 0, writer: compressor.writable.getWriter(), output, row: new Uint8Array(width * bpp), above: new Uint8Array(width * bpp) };
   });
   const emit = async out => {
-    const { row, above, width, left, y, scale } = out, current = rows.row, line = new Uint8Array(row.length + 1);
+    const { row, above, width, left, y, scaleX } = out, current = rows.row, line = new Uint8Array(row.length + 1);
     for (let x = 0; x < width; x++) {
-      const from = Math.min(png.width - 1, Math.max(0, Math.floor((x + left) / scale))) * bpp;
+      const from = Math.min(png.width - 1, Math.max(0, Math.floor((x + left) / scaleX))) * bpp;
       for (let k = 0; k < bpp; k++) row[x * bpp + k] = current[from + k];
     }
     // Paeth suits illustrations and photos alike.
@@ -258,7 +259,7 @@ async function framePng(deflated, width, height, color) {
 }
 
 // The board stores transparent pixels where the edit is allowed. Gemini reads an opaque white-on-black mask.
-export async function binaryEditMask(bytes, size) {
+export async function binaryEditMask(bytes, size, binary = false) {
   const png = readPng(bytes), { width, height } = size;
   if (!png || png.width !== width || png.height !== height) return null;
   const rgba = rgbaRows(png);
@@ -270,7 +271,7 @@ export async function binaryEditMask(bytes, size) {
     for (let y = 0; y < height; y++) {
       const row = rgba(await rows.next()), line = new Uint8Array(width + 1);
       for (let x = 0; x < width; x++) {
-        if (row[x * 4 + 3] < 128) { line[x + 1] = 255; marked = true; }
+        if (binary ? onMask(row, x * 4) : row[x * 4 + 3] < 128) { line[x + 1] = 255; marked = true; }
       }
       await writer.write(line);
     }
@@ -298,4 +299,54 @@ export async function maskBounds(maskBytes, longest = 1024) {
   if (right < 0) return null;
   const sx = seen.source.width / seen.width, sy = seen.source.height / seen.height;
   return { x: left * sx / seen.source.width, y: top * sy / seen.source.height, width: (right - left + 1) * sx / seen.source.width, height: (bottom - top + 1) * sy / seen.source.height };
+}
+
+// Keep only the 8 px dilation window at full size. The source and both outputs are processed a row at a time.
+export async function objectEditPngs(bytes, maskBytes, maxBytes, radius = 8) {
+  const png = readPng(bytes), mask = await pngPixels(maskBytes, 2048);
+  const source = png && rgbaRows(png);
+  if (!source || !mask) return null;
+  const { width, height } = png, rows = rowReader(png);
+  const counts = new Uint8Array(width), window = Array.from({ length: 2 * radius + 1 }, () => new Uint8Array(width));
+  const maskX = Uint16Array.from({ length: width }, (_, x) => Math.floor((x + .5) * mask.width / width));
+  const outputs = [0, 6].map(color => {
+    const compressor = new CompressionStream('deflate');
+    const output = frameOutput(compressor.readable, { color, depth: 8, before: [] }, width, height, maxBytes);
+    output.catch(() => {});
+    return { writer: compressor.writable.getWriter(), output };
+  });
+  const add = y => {
+    const row = window[y % window.length], at = Math.floor((y + .5) * mask.height / height) * mask.width;
+    dilateLine(width, radius, x => Number(onMask(mask.data, (at + maskX[x]) * 4)), (x, on) => { row[x] = on; counts[x] += on; });
+  };
+  try {
+    for (let y = 0; y < Math.min(radius, height); y++) add(y);
+    for (let y = 0; y < height; y++) {
+      if (y > radius) {
+        const past = window[(y - radius - 1) % window.length];
+        for (let x = 0; x < width; x++) counts[x] -= past[x];
+      }
+      if (y + radius < height) add(y + radius);
+      const rgba = source(await rows.next()), marked = new Uint8Array(rgba.length + 1), binary = new Uint8Array(width + 1);
+      // Sub filtering keeps the marked copy compact, including when most pixels are unchanged.
+      marked[0] = 1;
+      for (let x = 0; x < width; x++) {
+        const at = x * 4, selected = counts[x] > 0;
+        if (selected) {
+          binary[x + 1] = 255;
+          const background = rgba[at + 3] / 255 * (1 - objectTintAlpha), alpha = background + objectTintAlpha;
+          for (let c = 0; c < 3; c++) rgba[at + c] = Math.round((rgba[at + c] * background + objectTint[c] * objectTintAlpha) / alpha);
+          rgba[at + 3] = Math.round(alpha * 255);
+        }
+        for (let c = 0; c < 4; c++) marked[at + c + 1] = rgba[at + c] - (x ? rgba[at + c - 4] : 0);
+      }
+      await Promise.all([outputs[0].writer.write(binary), outputs[1].writer.write(marked)]);
+    }
+    await Promise.all(outputs.map(({ writer }) => writer.close()));
+    const [mask, marked] = await Promise.all(outputs.map(({ output }) => output));
+    return { mask, marked };
+  } catch (cause) {
+    await Promise.allSettled(outputs.map(({ writer }) => writer.abort(cause)));
+    throw cause;
+  } finally { rows.close(); }
 }

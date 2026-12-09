@@ -187,7 +187,7 @@ test('invalid archives, missing/history images, checksums and malformed history 
   const originalFiles = await unpack(await collect(await exportBoardArchive(board, source)));
   await assert.rejects(importBoardArchive(Buffer.from('not a zip'), destination), /damaged/);
   const invalid = [Buffer.from('not a zip'), Buffer.from('PK')];
-  const version = new Map(originalFiles), future = JSON.parse(version.get('board.json')); future.version = 14;
+  const version = new Map(originalFiles), future = JSON.parse(version.get('board.json')); future.version = 15;
   version.set('board.json', Buffer.from(JSON.stringify(future))); invalid.push(await pack(version));
   const missing = new Map(originalFiles); missing.delete(`assets/${historical}`); invalid.push(await pack(missing));
   const corrupt = new Map(originalFiles); corrupt.set(`assets/${historical}`, Buffer.alloc(corrupt.get(`assets/${historical}`).length)); invalid.push(await pack(corrupt));
@@ -385,4 +385,27 @@ test('board archive v13 round-trips the SVG attachment and remaps its asset', as
   assert.notEqual(attachment.asset, svg);
   assert.equal(attachment.bytes, bytes.length);
   assert.deepEqual(await readFile(path.join(destination, attachment.asset)), bytes);
+});
+
+test('object-edit archives remap every asset and preserve history even if a prompt is deleted', async t => {
+  const { source, destination } = await fixture(t), saved = structuredClone(board);
+  const base = '44444444-4444-4444-4444-444444444444.png';
+  await writeFile(path.join(source, base), png);
+  const objectEdit = { action: 'move', source: current, mask: unused, marked: historical, base };
+  saved.graph.nodes[1].data.objectEdit = objectEdit;
+  saved.graph.runs[0].target = structuredClone(saved.graph.nodes[1]);
+  const archive = await collect(await exportBoardArchive(saved, source)), files = await unpack(archive);
+  const manifest = JSON.parse(files.get('board.json'));
+  assert.equal(manifest.version, 14);
+  const result = await importBoardArchive(archive, destination), remapped = result.graph.nodes[1].data.objectEdit;
+  assert.equal(remapped.source, result.graph.nodes[0].data.asset);
+  assert.deepEqual(remapped, result.graph.runs[0].target.data.objectEdit);
+  assert.ok(result.assets.includes(remapped.base) && result.assets.includes(remapped.mask) && result.assets.includes(remapped.marked));
+  assert.notEqual(remapped.base, base);
+  assert.deepEqual(await readFile(path.join(destination, remapped.base)), png);
+  saved.graph.nodes = saved.graph.nodes.filter(node => node.id !== 'prompt'); saved.graph.edges = []; saved.graph.groups = [];
+  const historyOnly = await unpack(await collect(await exportBoardArchive(saved, source)));
+  assert.ok(historyOnly.has(`assets/${base}`));
+  manifest.version = 13; files.set('board.json', Buffer.from(JSON.stringify(manifest)));
+  await assert.rejects(importBoardArchive(await pack(files), destination), /uses object edits/);
 });

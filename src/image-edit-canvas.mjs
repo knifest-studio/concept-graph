@@ -1,9 +1,9 @@
 import { cropRect, croppedImageData, fullRect, hasSelection, maskFromSelection, maskPlacement, resetImageData, selectionFromMask } from './image-edits.mjs';
 import { t } from './i18n.mjs';
 
-export function imageCanvas(width, height) {
+export function imageCanvas(width, height, options) {
   const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
-  if (!canvas.getContext('2d')) throw new Error(t('This browser could not create the image editor.'));
+  if (!canvas.getContext('2d', options)) throw new Error(t('This browser could not create the image editor.'));
   return canvas;
 }
 export function loadEditImage(url) {

@@ -1,3 +1,4 @@
+import { objectEditNanoOnly } from './object-edits.mjs';
 import { codexGenerator, describeTask, generators, isSiteGenerator, referenceCapOf, upscaleTask, model3dTask, retopoTask, mocapTask, meshyToolTask, poseTask, controlnetTask } from '../graph.mjs';
 import { t } from './i18n.mjs';
 
@@ -16,7 +17,12 @@ export function withReferenceCaps(models, references) {
   });
 }
 
-export function promptGenerators({ cloud, describe = false, codexReady, known, nano, gpt }) {
+export function promptGenerators({ cloud, describe = false, codexReady, known, nano, gpt, objectEdit = false }) {
+  if (objectEdit) return { models: [
+    { generator: generators.nanoBanana, name: 'Nano Banana', disabled: !cloud || !nano?.ready, note: nano?.note },
+    { generator: generators.gptImage, name: 'GPT Image', disabled: true, note: t(objectEditNanoOnly) },
+    { generator: codexGenerator, name: 'Codex', disabled: true, note: t(objectEditNanoOnly) },
+  ], connect: false, request: !!cloud && !!nano?.requestable };
   const models = cloud && known ? [[generators.nanoBanana, describe ? 'Gemini' : 'Nano Banana', nano], [generators.gptImage, describe ? 'GPT' : 'GPT Image', gpt]]
     .filter(([, , status]) => status?.selectable).map(([generator, name, status]) => ({ generator, name, disabled: !(describe ? status.selectable : status.ready), note: status.note })) : [];
   if (!cloud || codexReady || !models.length) models.unshift({ generator: codexGenerator, name: 'Codex', disabled: false, note: '' });

@@ -46,6 +46,7 @@ What it is for (game, film or render, 3D print, concept only), the style, the po
 
 ## 2. Concepts
 - Make one small batch, 4–8 variants in one consistent style: \`add_text_node\` with \`text\`, \`generator\` (\`nano-banana\` about ${money(nanoEstimate({ promptLength: 400 }))} an image, \`gpt-image\` about ${money(gptImageEstimate({ promptLength: 400 }))}, or \`codex\` free on their own computer) and \`variants\`, then \`start_run\`. Their own sketch or photo: \`upload_image\`, then \`add_image_node\`, and connect it with \`connect_nodes\` as a reference.
+- To edit a specific object, use \`get_image\` to locate it, then \`edit_object\` with natural pixel coordinates and font, colour, material, remove or custom. This starts Nano Banana immediately. Selection adds $0.005 to the normal generation cost. For a move, write a normal prompt.
 - Show the results and let them pick, combine or ask for more. Don't start 3D until they choose.
 - A character that will be rigged: one clean full-body image, A- or T-pose, arms clear of the body, plain background, facing front. When detail matters, make front, side and back views of the same object for Multiview; the board's custom nodes (\`list_templates\`, then \`add_template_node\`) may hold one such as "Character multiview".
 
