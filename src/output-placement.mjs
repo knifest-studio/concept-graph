@@ -129,7 +129,9 @@ export function startView(value) {
   return { x: Math.round(value.x), y: Math.round(value.y), width: Math.round(value.width), height: Math.round(value.height) };
 }
 
-function placeBlock(anchor, slots, lists, promptId, prompts = [], under = false, view, fresh = () => false, strict = false) {
+const runInputIds = run => new Set((Array.isArray(run?.inputs) ? run.inputs : []).map(input => input?.nodeId).filter(Boolean));
+
+function placeBlock(anchor, slots, lists, promptId, prompts = [], under = false, view, fresh = () => false, strict = false, inputs = new Set()) {
   const framed = slots.length > 1, side = framed ? frameSide : 0, top = slots[0].caption + (framed ? frameHeader : 0);
   const stack = slots.reduce((sum, slot, index) => sum + slot.height + (index ? stackGap + slot.caption : 0), 0);
   const block = { x: -side, y: -top, width: Math.max(...slots.map(slot => slot.width)) + 2 * side, height: top + stack + (framed ? frameSide : 0) };
@@ -150,6 +152,8 @@ function placeBlock(anchor, slots, lists, promptId, prompts = [], under = false,
     const partly = { minX: anchor.left ?? start.x, maxX: Math.max(anchor.left ?? start.x, view.x + view.width - Math.min(peek, card.width)), minY: high, maxY: Math.max(high, view.y + view.height - Math.min(peek, first)) };
     const near = box => box.x < view.x + view.width + card.width && box.x + box.width > view.x - card.width && box.y < view.y + view.height + card.height && box.y + box.height > view.y - card.height;
     const [obstacles, reserved = []] = lists, boxes = lists.flat().filter(near);
+    // The run's own input images are never covered either: a result laid over the picture it was made from hides both.
+    const input = box => box.ids.some(id => inputs.has(id));
     if (own.x >= limits.minX && own.x <= limits.maxX && own.y >= limits.minY && own.y <= limits.maxY && !boxes.some(box => hits(own, box))) return { x: anchor.x, y: anchor.y };
     const spot = nearestFreePosition(own, card, boxes, limits) || (!strict && leastCovered());
     if (spot) return { x: spot.x - block.x, y: spot.y - block.y };
@@ -157,15 +161,15 @@ function placeBlock(anchor, slots, lists, promptId, prompts = [], under = false,
     // be hidden): then it stays beside the prompt, partly off screen, where the person can scroll to it.
     if (!strict) {
       const pulled = { x: clamp(start.x, limits.minX, limits.maxX), y: clamp(start.y, limits.minY, limits.maxY) };
-      return lists.flat().some(box => box.walls?.length && hits({ ...pulled, width: card.width, height: card.height }, unpadded(box))) ? { x: anchor.x, y: anchor.y } : { x: pulled.x - block.x, y: pulled.y - block.y };
+      return lists.flat().some(box => (box.walls?.length || input(box)) && hits({ ...pulled, width: card.width, height: card.height }, unpadded(box))) ? { x: anchor.x, y: anchor.y } : { x: pulled.x - block.x, y: pulled.y - block.y };
     }
     // No free spot on screen: the spot to the prompt's right or below it that covers the least of the earlier cards and
     // keeps the most of itself on screen, so the result sits in the emptiest part of the view instead of exactly on an old
     // one. Prompts, other runs' waiting slots and the results that have since filled them are never covered; those count at
     // their own size, so a second model still fits beside the first and lands where its placeholder showed.
     function leastCovered() {
-      const hard = [...obstacles.filter(box => box.walls.length), ...[...obstacles.filter(box => !box.walls.length && fresh(box)), ...reserved].map(unpadded)].filter(near);
-      const soft = obstacles.filter(box => !box.walls.length && !fresh(box)).map(unpadded).filter(near);
+      const hard = [...obstacles.filter(box => box.walls.length || input(box)), ...[...obstacles.filter(box => !box.walls.length && !input(box) && fresh(box)), ...reserved].map(unpadded)].filter(near);
+      const soft = obstacles.filter(box => !box.walls.length && !input(box) && !fresh(box)).map(unpadded).filter(near);
       const area = (a, b) => Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
       // About 60 steps a side whatever the zoom, so a zoomed-out screen costs no more to search than a close one.
       const stepX = Math.max(16, (partly.maxX - partly.minX) / 60), stepY = Math.max(16, (partly.maxY - partly.minY) / 60);
@@ -294,7 +298,7 @@ function planRuns(graph, board, runs, page, until) {
     const expected = expectedOutputs(graph, run, board.byId.get(run.nodeId)), sizes = expected.map(spec => slotSize(spec, board.measure));
     const own = new Set(run.outputIds || []), cards = outputCards(board, own), slots = [], lists = [board.obstacles, reserved];
     for (let slot = run.outputIds?.length || 0; slot < expected.length; slot++) {
-      const position = cards.length ? placeNext(cards, sizes[slot], lists, own, !strict && !!startView(run.view)) : placeBlock(runAnchor(board, graph, run, runs, page), sizes.slice(slot), lists, run.nodeId, board.prompts, stacked(board, run, runs, graph), startView(run.view), arrivedSince(board, run), strict);
+      const position = cards.length ? placeNext(cards, sizes[slot], lists, own, !strict && !!startView(run.view)) : placeBlock(runAnchor(board, graph, run, runs, page), sizes.slice(slot), lists, run.nodeId, board.prompts, stacked(board, run, runs, graph), startView(run.view), arrivedSince(board, run), strict, runInputIds(run));
       const id = `${run.id}-pending-${slot}`;
       slots.push({ id, position, size: { width: sizes[slot].width, height: sizes[slot].height }, ...expected[slot] });
       cards.push(placedCard(position, sizes[slot])); own.add(id);
@@ -337,5 +341,5 @@ export function positionRunOutput(node, graph, run, runs = graph.runs || [], slo
   const [expected, ...rest] = expectedOutputs(graph, run).slice(run.outputIds?.length || 0).map(spec => slotSize(spec, board.measure));
   // A description keeps the room its placeholder showed, so it lands there however long it turns out.
   const first = node.type === 'text' && expected?.height > size.height ? { ...size, height: expected.height } : size;
-  node.position = placeBlock(runAnchor(board, graph, run, runs, page) || node.position, [first, ...rest], lists, run.nodeId, board.prompts, stacked(board, run, runs, graph), startView(run.view), arrivedSince(board, run), strict);
+  node.position = placeBlock(runAnchor(board, graph, run, runs, page) || node.position, [first, ...rest], lists, run.nodeId, board.prompts, stacked(board, run, runs, graph), startView(run.view), arrivedSince(board, run), strict, runInputIds(run));
 }
