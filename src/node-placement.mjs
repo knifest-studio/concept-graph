@@ -1,8 +1,10 @@
-import { captionHeight, nodeSize as graphNodeSize } from '../graph.mjs';
+import { captionHeight, nodeSize as graphNodeSize, textNodeSize } from '../graph.mjs';
 import { groupBounds } from './canvas.mjs';
 
 // A card's size before the canvas measures it; an open prompt keeps the size it was last drawn at.
-export const cardSize = node => node.type === 'text' && !node.data.collapsed ? { width: node.measured?.width || 310, height: node.measured?.height || node.data.height || 150 } : graphNodeSize(node);
+// An unmeasured prompt is as tall as its text lays out, with room for an Inputs row (Dec 9 2026: a flat 150px let a new
+// object-edit prompt land over the lower part of the one before it).
+export const cardSize = node => node.type === 'text' && !node.data.collapsed ? { width: node.measured?.width || 310, height: node.measured?.height || node.data.height || Math.max(150, textNodeSize(node, true).height) } : graphNodeSize(node);
 
 // Free positions lie at the wanted coordinates or an obstacle's edge. Search columns nearest first.
 export function nearestFreePosition(wanted, size, boxes, limits = {}) {

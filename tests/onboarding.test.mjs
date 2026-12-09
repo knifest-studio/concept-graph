@@ -42,10 +42,19 @@ test('new nodes prefer an available spot inside the viewport and fall back nearb
   assert.ok(portrait.y >= 0 && portrait.y + 500 <= 600);
 });
 
+test('a new prompt never lands over the lower part of an unmeasured long prompt', () => {
+  // Dec 9 2026: an object-edit prompt (text, generator row, Inputs row: 235px) counted as 150px tall, so the next edit's
+  // prompt was placed 55px over it.
+  const long = 'Change the font of the text inside the masked area to Bebas Neue. Keep the same words, size, position and colour, and keep everything outside the mask identical.';
+  const board = { nodes: [{ ...text('edit', long, 400, 0), data: { text: long, generator: 'nano-banana', objectEdit: { action: 'font', value: 'Bebas Neue' } } }], edges: [], groups: [] };
+  const spot = freeSpot(board, { x: 400, y: 20 }, undefined, { width: 310, height: 235 });
+  assert.ok(spot.y >= 235 + 30 || spot.y + 235 <= -30 || spot.x >= 710 + 30 || spot.x + 310 <= 370, JSON.stringify(spot));
+});
+
 test('focus keeps a readable visible viewport and recenters only an off-screen or tiny prompt', () => {
   const node = text('p', '', 100, 100), viewport = { x: 0, y: 0, zoom: 1 };
   assert.equal(focusViewport(node, viewport, { width: 900, height: 600 }), null);
-  assert.deepEqual(focusViewport(text('off', '', 5000, 2000), viewport, { width: 900, height: 600 }), { x: 5155, y: 2075, zoom: 1 });
+  assert.deepEqual(focusViewport(text('off', '', 5000, 2000), viewport, { width: 900, height: 600 }), { x: 5155, y: 2084.5, zoom: 1 }); // an empty prompt is estimated 169px tall, Inputs row included
   assert.equal(focusViewport(node, { ...viewport, zoom: .2 }, { width: 900, height: 600 }).zoom, .85);
   const covered = focusViewport(text('covered', '', 100, 350), viewport, { width: 900, height: 600, occlusion: { x: 26, y: 324, width: 280, height: 200 } });
   assert.ok(covered); assert.ok(covered.y > 425);
