@@ -551,7 +551,7 @@ export default {
   'Clear mask': 'Очистити маску',
   'Select object': 'Виділити об’єкт',
   'Object edit': 'Редагування об’єкта',
-  'Click an object · Shift-click adds · Esc cancels': 'Клацніть об’єкт · Shift + клік додає · Esc скасовує',
+  'Click an object · Shift-click adds · Alt-click removes · Esc cancels': 'Клацніть об’єкт · Shift + клік додає · Alt + клік прибирає · Esc скасовує',
   'Font': 'Шрифт',
   'Material': 'Матеріал',
   'Move': 'Перемістити',

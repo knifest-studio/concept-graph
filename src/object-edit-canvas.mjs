@@ -2,7 +2,7 @@ import { canvasBlob, canvasPixels, imageCanvas, loadEditImage } from './image-ed
 import { dilateLine, objectTint, objectTintAlpha, onMask } from './object-edits.mjs';
 import { t } from './i18n.mjs';
 
-export async function selectionFromSegment({ mask, width, height }, previous) {
+export async function selectionFromSegment({ mask, width, height }, previous, subtract = false) {
   const image = await loadEditImage(`data:image/png;base64,${mask}`), canvas = imageCanvas(width, height);
   canvas.getContext('2d').drawImage(image, 0, 0, width, height);
   const rgba = canvasPixels(canvas).data;
@@ -10,10 +10,14 @@ export async function selectionFromSegment({ mask, width, height }, previous) {
   let left = width, top = height, right = 0, bottom = 0, found = false;
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const i = y * width + x;
-    if (onMask(rgba, i * 4)) { pixels[i] = 1; found = true; }
+    if (onMask(rgba, i * 4)) { pixels[i] = subtract ? 0 : 1; found = true; }
     if (pixels[i]) { left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x + 1); bottom = Math.max(bottom, y + 1); }
   }
   if (!found) throw new Error(t('Nothing found at that point. Try another part of the object.'));
+  // Taking away the last selected part leaves nothing selected; so do the stray edge pixels two masks of the same thing
+  // leave behind (MagicTouch often answers an Alt-click inside an object with the whole object again).
+  if (subtract) { let left_ = 0; for (let i = 0; i < pixels.length; i++) left_ += pixels[i]; if (left_ < pixels.length * .002) return null; }
+  if (right <= left) return null;
   return { pixels, width, height, box: { x: left / width, y: top / height, width: (right - left) / width, height: (bottom - top) / height } };
 }
 

@@ -71,3 +71,15 @@ test('fake SAM selects the patch at a point or a disc, while keeping text segmen
     assert.equal(pixels.data[(24 * 40 + 28) * 4], 0);
   }
 });
+
+test('a MagicTouch category mask becomes the clicked object, whichever number marks it, and nothing when it fills the picture', async () => {
+  const { objectMaskPixels } = await import('../src/object-edits.mjs');
+  // 4×2: the object is category 1 on the right half.
+  const categories = Uint8Array.from([0, 0, 1, 1, 0, 0, 1, 1]);
+  const object = objectMaskPixels(categories, 4, 2, 3, 1);
+  assert.deepEqual([...object].filter((_, i) => i % 4 === 0), [0, 0, 255, 255, 0, 0, 255, 255]);
+  // Clicked the other category: it is the object instead (the model's numbering does not matter).
+  assert.deepEqual([...objectMaskPixels(categories, 4, 2, 0, 0)].filter((_, i) => i % 4 === 0), [255, 255, 0, 0, 255, 255, 0, 0]);
+  // One category everywhere: nothing was found.
+  assert.equal(objectMaskPixels(new Uint8Array(8), 4, 2, 1, 1), null);
+});

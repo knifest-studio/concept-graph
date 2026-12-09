@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { objectCutout, paintObjectSelection, saveObjectEdit, selectionFromSegment } from './object-edit-canvas.mjs';
 import { objectActions, objectPromptData, validObjectValue } from './object-edits.mjs';
 import { language, t } from './i18n.mjs';
+import { closeSegmenter, openSegmenter, segmentLocally } from './object-segment.mjs';
 
 const names = { font: 'Font', colour: 'Colour', material: 'Material', move: 'Move', remove: 'Remove', custom: 'Custom' };
 const label = key => t(language() === 'uk' && key === 'remove' ? 'Remove object' : language() === 'uk' && key === 'custom' ? 'Custom instruction' : names[key]);
@@ -19,6 +20,8 @@ export function ObjectSelection({ image, node, scale, request, upload, onApply, 
   const editValue = !moving && action !== 'remove' ? value.trim() : undefined;
   const ready = selection && action && validObjectValue(action, editValue) && (!moving || offset.some(Boolean));
   useEffect(() => () => pending.current?.abort(), []);
+  // Warm the in-browser segmenter while the person looks for the object; release its memory with the editor.
+  useEffect(() => { openSegmenter().catch(() => {}); return closeSegmenter; }, []);
   useLayoutEffect(() => {
     if (!selection || !tint.current) return;
     paintObjectSelection(tint.current, selection, moving);
@@ -47,15 +50,23 @@ export function ObjectSelection({ image, node, scale, request, upload, onApply, 
   const choose = next => {
     setAction(next); setValue(next === 'colour' ? colour : ''); setOffset(origin); setError('');
   };
+  // `add` is false (a new selection), 'add' (Shift: union) or 'subtract' (Alt: take the clicked part away).
   const select = async (x, y, add) => {
     if (pending.current || submitting.current) return;
     const controller = new AbortController(); pending.current = controller;
     setClick([x, y]); setError(''); setCursor(null);
     if (!add) { setSelection(null); choose(null); }
     try {
-      const result = await request({ asset: node.data.asset, x, y }, controller.signal);
-      const next = await selectionFromSegment(result, add ? selection : null);
-      if (!controller.signal.aborted) { setSelection(next); setOffset(origin); }
+      // The click is answered in the browser; the site's SAM 3 is the fallback when the local model cannot run.
+      let result;
+      try { result = await segmentLocally(image, x, y); }
+      catch (local) {
+        if (/Nothing found/.test(local?.message)) throw local;
+        console.warn('In-browser object selection failed, asking the server:', local);
+        result = await request({ asset: node.data.asset, x, y }, controller.signal);
+      }
+      const next = await selectionFromSegment(result, add ? selection : null, add === 'subtract');
+      if (!controller.signal.aborted) { setSelection(next); setOffset(origin); if (!next) choose(null); }
     } catch (error) { if (!controller.signal.aborted) setError(t(error.message)); }
     finally { if (!controller.signal.aborted) { pending.current = null; setClick(null); } }
   };
@@ -85,7 +96,7 @@ export function ObjectSelection({ image, node, scale, request, upload, onApply, 
       if (ox < 0 || ox >= width || oy < 0 || oy >= height || !pixels[Math.floor(oy * h / height) * w + Math.floor(ox * w / width)]) return;
       event.currentTarget.setPointerCapture(event.pointerId);
       drag.current = { id: event.pointerId, x: x - offset[0], y: y - offset[1] };
-    } else select(x, y, event.shiftKey);
+    } else select(x, y, event.altKey && selection ? 'subtract' : event.shiftKey ? 'add' : false);
   };
   const move = event => {
     if (drag.current?.id !== event.pointerId) return;

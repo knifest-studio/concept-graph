@@ -121,6 +121,6 @@ export function ImageEditor({ node, mode, assetUrl, upload, onApply, onClose, re
         if (!delta) return; event.preventDefault(); event.stopPropagation(); setRect(dragCrop(rect, handle, ...delta, { width: image.naturalWidth, height: image.naturalHeight }, event.shiftKey));
       }}/>)}</div> : <canvas ref={brushCanvas} className="mask-paint"/>}
     </div> : <p role="status">{error ? '' : t('Loading…')}</p>}</div>
-    <footer className="image-editor-footer"><span>{crop ? t('Drag the edges to crop · Shift keeps ratio · Enter applies · Esc cancels') : select ? t('Click an object · Shift-click adds · Esc cancels') : t('Paint the area to regenerate · Everything else stays · Enter applies · Esc cancels')}</span>{crop && rect && <span>{rect.width} × {rect.height}</span>}{error && <p role="alert">{error}</p>}</footer>
+    <footer className="image-editor-footer"><span>{crop ? t('Drag the edges to crop · Shift keeps ratio · Enter applies · Esc cancels') : select ? t('Click an object · Shift-click adds · Alt-click removes · Esc cancels') : t('Paint the area to regenerate · Everything else stays · Enter applies · Esc cancels')}</span>{crop && rect && <span>{rect.width} × {rect.height}</span>}{error && <p role="alert">{error}</p>}</footer>
   </div>, document.body);
 }

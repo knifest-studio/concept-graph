@@ -50,3 +50,21 @@ export function dilateLine(length, radius, read, write) {
     write(i, count > 0 ? 1 : 0);
   }
 }
+
+/**
+ * The clicked object as white on black RGBA. MagicTouch answers with a category mask; the object is whichever category the
+ * clicked pixel got (so the result does not hang on which number means "object"), unless that category covers almost the
+ * whole picture, which means the click found nothing.
+ */
+export function objectMaskPixels(categories, width, height, px, py) {
+  const picked = categories[Math.min(height - 1, Math.max(0, py)) * width + Math.min(width - 1, Math.max(0, px))];
+  let count = 0;
+  for (let i = 0; i < categories.length; i++) if (categories[i] === picked) count++;
+  if (!count || count > categories.length * .97) return null;
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < categories.length; i++) {
+    const on = categories[i] === picked ? 255 : 0;
+    rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = on; rgba[i * 4 + 3] = 255;
+  }
+  return rgba;
+}

@@ -30,3 +30,4 @@ clips/
 src/dwpose-model/
 src/depth-model/
 src/pose-models/
+src/segment-model/
