@@ -2374,7 +2374,7 @@ runtimeTest('segment gates board editors and fal access, scales the point, and b
     if (address === 'https://queue.fal.run/fal-ai/sam-3/image') {
       sent = JSON.parse(init.body);
       const bytes = Buffer.from(sent.image_url.split(',')[1], 'base64');
-      assert.deepEqual(imageSize(bytes), { width: 2048, height: 48 });
+      assert.deepEqual(imageSize(bytes), { width: 1024, height: 24 });
       answer = await findThings(bytes, 1, sent.point_prompts);
       return Response.json({ status_url: `${queue}/status`, response_url: queue });
     }
@@ -2386,15 +2386,15 @@ runtimeTest('segment gates board editors and fal access, scales the point, and b
   assert.equal((await post(lead, { ...point, x: 4096 })).status, 400);
   const response = await post(); assert.equal(response.status, 200);
   const result = await response.json();
-  assert.deepEqual(sent.point_prompts, [{ x: 1001, y: 14, label: 1, object_id: 1 }]);
+  assert.deepEqual(sent.point_prompts, [{ x: 500, y: 7, label: 1, object_id: 1 }]);
   assert.deepEqual({ ...sent, image_url: sent.image_url.slice(0, 22) }, { image_url: 'data:image/png;base64,', prompt: '',
-    point_prompts: [{ x: 1001, y: 14, label: 1, object_id: 1 }], apply_mask: false, return_multiple_masks: false, max_masks: 1, include_boxes: true, include_scores: true, output_format: 'png' });
+    point_prompts: [{ x: 500, y: 7, label: 1, object_id: 1 }], apply_mask: false, return_multiple_masks: false, max_masks: 1, include_boxes: true, include_scores: true, output_format: 'png' });
   assert.deepEqual(Object.keys(result).sort(), ['box', 'height', 'mask', 'score', 'width']);
-  assert.deepEqual([result.width, result.height, result.score], [2048, 48, 1]);
-  assert.ok(result.box.x <= 1001 / 2048 && result.box.y <= 14 / 48);
+  assert.deepEqual([result.width, result.height, result.score], [1024, 24, 1]);
+  assert.ok(result.box.x <= 500 / 1024 && result.box.y <= 7 / 24);
   const pixels = await pngPixels(Buffer.from(result.mask, 'base64'));
   assert.deepEqual([...pixels.data.slice(0, 4)], [0, 0, 0, 255]);
-  assert.equal(pixels.data[(14 * result.width + 1001) * 4], 255);
+  assert.equal(pixels.data[(7 * result.width + 500) * 4], 255);
   miss = true;
   const empty = await post(); assert.equal(empty.status, 422); assert.match((await empty.json()).error, /Nothing found/);
   assert.equal((await post()).status, 429);
