@@ -99,7 +99,7 @@ import { Preferences } from './Preferences.jsx';
 import { BoardMenu } from './BoardMenu.jsx';
 import { generationChip, usageRemaining } from './generation-chip.mjs';
 import { popoverPosition } from './popover-position.mjs';
-import { boundingBox, revealViewport } from './node-placement.mjs';
+import { boundingBox, cardSize, revealViewport } from './node-placement.mjs';
 import { plural, t } from './i18n.mjs';
 import { shortWhen } from './when.mjs';
 import { rich } from './i18n-rich.jsx';
@@ -1700,7 +1700,8 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (template) { templateUsed(); if (cloud) track('template_applied', { source: via === 'drop' ? 'sidebar_drag' : 'sidebar_click' }); }
     checkpoint();
     const node = placeOnPage({ id: id(), type: 'text', z: nextLayer(nodeRef.current), position: position || flow.screenToFlowPosition({ x: innerWidth * .52, y: innerHeight * .36 }), data: { text, createdAt: new Date().toISOString(), ...startOn(extra), ...(extra.task === poseTask ? { outputMaps:['pose'], poseHands:true } : {}), ...(extra.task === controlnetTask ? { controlCombine:true, controlMap:true } : {}), ...(template ? { labelOutputs: !!template.labelOutputs, template: templateSnapshot(template) } : {}), ...extra } });
-    node.position = freeSpot(creationGraph(), node.position, visiblePlacementBounds(), { width: 310, height: Math.max(150, cardBox(node).height) });
+    // Room for the card as it will draw, Inputs row included: a prompt made from an image gets its connection next.
+    node.position = freeSpot(creationGraph(), node.position, visiblePlacementBounds(), { width: 310, height: cardSize(node).height });
     if (cloud) track('node_created', { nodeType: node.type, via });
     effects.createNodes([node.id]);
     putNodes(current => [...current.map(deselected), { ...node, selected: true }]); markDirty();
