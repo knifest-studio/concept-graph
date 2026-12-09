@@ -368,7 +368,8 @@ test('unmeasured cards get estimated sizes and handles; measured ones keep their
   assert.deepEqual(byId.get('o').measured, { width: 310, height: 155 });
   assert.deepEqual(byId.get('o').handles.map(handle => handle.type), ['target', 'source']);
   assert.deepEqual(byId.get('s').handles, []);
-  assert.deepEqual(estimatedSize({ id: 'e', type: 'text', data: { text: '' } }), { width: 310, height: 147 });
+  // An empty image prompt draws its two-line placeholder (190px on the live site with the Inputs row).
+  assert.deepEqual(estimatedSize({ id: 'e', type: 'text', data: { text: '' } }), { width: 310, height: 169 });
   // A fed prompt also shows its "Inputs" row (the card measures 168.5 px with text, settings and model buttons).
   assert.deepEqual(estimatedSize({ id: 'e', type: 'text', data: { text: 'one line' } }, true), { width: 310, height: 169 });
   // Describe nodes have no settings row.

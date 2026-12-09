@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyChecklist, readChecklist, writeChecklist, checklistEvent, checklistSteps, directInputs, inputLabel, freePromptPosition, freeSpot, focusViewport, generationIntent, intentUnchanged, generationReadiness, generationRequired } from '../src/onboarding.mjs';
+import { cardSize } from '../src/node-placement.mjs';
 
 const text = (id, value = 'A bird', x = 0, y = 0) => ({ id, type: 'text', position: { x, y }, data: { text: value } });
 const asset = '12345678-1234-1234-1234-123456789abc.png';
@@ -51,10 +52,21 @@ test('a new prompt never lands over the lower part of an unmeasured long prompt'
   assert.ok(spot.y >= 235 + 30 || spot.y + 235 <= -30 || spot.x >= 710 + 30 || spot.x + 310 <= 370, JSON.stringify(spot));
 });
 
+test('a prompt made from an image is sized as drawn, so it never lands over the prompt next to it', () => {
+  // Dec 9 2026 (live): an empty prompt from "+ Prompt from this" draws 190px tall (two placeholder lines, settings,
+  // generators, Inputs) but was placed as 150px, 10px over the object-edit prompt below it.
+  const empty = { id: 'new', type: 'text', position: { x: 0, y: 0 }, data: { text: '', generator: 'nano-banana' } };
+  assert.ok(cardSize(empty).height >= 190, String(cardSize(empty).height));
+  const long = 'Change the font of the text inside the masked area to Bebas Neue. Keep the same words, size, position and colour, and keep everything outside the mask identical.';
+  const board = { nodes: [{ ...text('edit', long, 400, 300), data: { text: long, generator: 'nano-banana', objectEdit: { action: 'font' } } }], edges: [], groups: [] };
+  const spot = freeSpot(board, { x: 400, y: 300 }, undefined, cardSize(empty));
+  assert.ok(spot.y + 190 <= 300 || spot.y >= 300 + 235 || spot.x >= 710 || spot.x + 310 <= 400, JSON.stringify(spot));
+});
+
 test('focus keeps a readable visible viewport and recenters only an off-screen or tiny prompt', () => {
   const node = text('p', '', 100, 100), viewport = { x: 0, y: 0, zoom: 1 };
   assert.equal(focusViewport(node, viewport, { width: 900, height: 600 }), null);
-  assert.deepEqual(focusViewport(text('off', '', 5000, 2000), viewport, { width: 900, height: 600 }), { x: 5155, y: 2084.5, zoom: 1 }); // an empty prompt is estimated 169px tall, Inputs row included
+  assert.deepEqual(focusViewport(text('off', '', 5000, 2000), viewport, { width: 900, height: 600 }), { x: 5155, y: 2095.5, zoom: 1 }); // an empty prompt is estimated 191px tall: placeholder, settings, generators, Inputs
   assert.equal(focusViewport(node, { ...viewport, zoom: .2 }, { width: 900, height: 600 }).zoom, .85);
   const covered = focusViewport(text('covered', '', 100, 350), viewport, { width: 900, height: 600, occlusion: { x: 26, y: 324, width: 280, height: 200 } });
   assert.ok(covered); assert.ok(covered.y > 425);

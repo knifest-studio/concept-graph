@@ -993,7 +993,8 @@ export function textNodeSize(node, inputs = false, inputCount = 1) {
   if (isMocap(node)) return { width: 310, height: 200 };
   if (isMeshyTool(node)) return { width: 310, height: node.data.settingsHidden ? 86 : 330 };
   if (node.data?.height) return { width: 310, height: node.data.height };
-  const lines = String(node.data?.text || '').split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 44)), 0);
+  // An empty image prompt shows its two-line placeholder ("Describe the image you want, then click Generate").
+  const text = String(node.data?.text || ''), lines = text ? text.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 44)), 0) : node.data?.task ? 1 : 2;
   return { width: 310, height: Math.min(310, Math.round(58 + 22.1 * Math.min(lines, 400) + promptRowHeight({ type: 'text', ...node }) + (inputs ? 21.4 : 0))) };
 }
 
