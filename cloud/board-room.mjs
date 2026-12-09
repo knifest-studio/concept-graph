@@ -125,7 +125,7 @@ export class BoardRoom extends YServer {
     // Edits from here on reach connected people. A paid call is never repeated blindly: a site-provider run that this
     // instance is not running was cut off when the room stopped.
     for (const run of [...this.document.getMap('runs').values()]) {
-      if (isSiteGenerator(run?.provider) && active(run) && !this.nanoJobs.has(run.id)) this.writeRun(run.id, { status: 'failed', error: 'Generation was interrupted. Run the prompt again.', count: run.outputIds?.length || 0 });
+      if (isSiteGenerator(run?.provider) && active(run) && !this.nanoJobs.has(run.id)) { const debug = kv.get(`debug:run:${run.id}`); this.writeRun(run.id, { status: 'failed', error: `Generation was interrupted. Run the prompt again.${debug ? ` [${debug}]` : ''}`, count: run.outputIds?.length || 0 }); }
     }
     // Found from storage rather than the board, which may have been saved before the run began.
     for (const id of Object.keys(kv.get(variantsKey) || {})) if (!this.nanoJobs.has(id)) this.ctx.waitUntil(this.releaseUnsent(id));
@@ -1179,7 +1179,11 @@ export class BoardRoom extends YServer {
     delete input.data;
     delete reference.bytes;
     const maxBytes = Math.min(job.responseCap, maxImageResponseBytes - requestBytes(call.init.body));
-    let { response, body, failure } = await this.providerCall(call.url, call.init, AbortSignal.any([signal, AbortSignal.timeout(nanoTimeout)]), false, maxBytes);
+    // Temporary (Dec 9 2026): where a Layers run got to, kept in storage so a room reset can report it.
+    const began = Date.now(), mark = info => { try { this.ctx.storage.kv.put(`debug:run:${job.run.id}`, JSON.stringify({ s: Math.round((Date.now() - began) / 1000), ...info }).slice(0, 400)); } catch {} };
+    mark({ stage: 'sent', tier: imageSizeTier, cap: maxBytes });
+    let { response, body, failure } = await this.providerCall(call.url, call.init, AbortSignal.any([signal, AbortSignal.timeout(nanoTimeout)]), false, maxBytes, mark);
+    mark({ stage: 'read', status: response.status, steps: Array.isArray(body?.steps) ? body.steps.map(step => `${step?.type}:${(step?.content || []).length}`).join(',') : null });
     if (!response.ok) result.usd = 0;
     const { images, usage } = withFailure(() => nanoResult(response.status, body, { limit: 6, deferDecode: true }), failure);
     body = null;
@@ -1197,6 +1201,7 @@ export class BoardRoom extends YServer {
       const image = await this.cutBack(decoded, plan, source, true), slot = index * 6 + layer;
       const asset = `${crypto.randomUUID()}.png`;
       await this.env.FILES.put(`assets/${asset}`, image.bytes, { httpMetadata: { contentType: image.contentType } });
+      mark({ stage: 'stored', layer, bytes: image.bytes.length, width: size.width, height: size.height });
       job.outputLabels.set(slot, { caption: `${(request.images[index].label || 'Image').slice(0, 90)} layer ${layer + 1}${layer === 0 ? ' (background)' : ''}`, layerGroup: index });
       if (this.placeOutput(job, slot, asset, imageSize(image.bytes))) result.placed++;
     }
@@ -1264,10 +1269,10 @@ export class BoardRoom extends YServer {
 
   // One provider call. GPT answers refused for where the call came from are sent again (gpt-image.mjs); a failed answer
   // leaves its status, codes and this room's data centre on the error, and the run's record keeps them as `failure`.
-  async providerCall(url, init, signal, gpt, maxBytes) {
+  async providerCall(url, init, signal, gpt, maxBytes, onProgress) {
     for (let attempt = 1; ; attempt++) {
       const response = await fetch(url, { ...init, signal });
-      const body = await readImageResponse(response, { maxBytes, name: gpt ? 'GPT Image' : 'Nano Banana' });
+      const body = await readImageResponse(response, { maxBytes, name: gpt ? 'GPT Image' : 'Nano Banana', onProgress });
       signal.throwIfAborted();
       if (response.ok) return { response, body };
       const pause = gpt && retriesForbidden(response.status, body) ? this.retryDelays[attempt - 1] : undefined;

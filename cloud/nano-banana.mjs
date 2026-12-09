@@ -268,8 +268,9 @@ export function nanoError(status, code, message) {
 const decodedImages = new WeakMap();
 export const imageResponseTooLarge = (name = 'Nano Banana') => new NanoError('upstream', `${name} returned more than the board can hold. Try a smaller size.`);
 
-export async function readImageResponse(response, { maxBytes = maxImageResponseBytes, name = 'Nano Banana' } = {}) {
-  const { body, images } = await scanImageResponse(response.body, maxBytes, Math.min(MAX_IMAGE_BYTES, maxBytes), info => { console.error('Image response too large:', JSON.stringify(info)); return imageResponseTooLarge(name); });
+export async function readImageResponse(response, { maxBytes = maxImageResponseBytes, name = 'Nano Banana', onProgress } = {}) {
+  onProgress?.({ status: response.status, length: response.headers?.get?.('content-length') });
+  const { body, images } = await scanImageResponse(response.body, maxBytes, Math.min(MAX_IMAGE_BYTES, maxBytes), info => { console.error('Image response too large:', JSON.stringify(info)); onProgress?.({ tooLarge: info }); return imageResponseTooLarge(name); }, onProgress);
   if (body && typeof body === 'object' && images?.length) decodedImages.set(body, images);
   return body;
 }
