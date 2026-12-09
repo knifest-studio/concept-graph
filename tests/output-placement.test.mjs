@@ -258,6 +258,11 @@ test('a run started on screen lands beside its prompt, else at the nearest free 
   // A screen too small for anything free: the result may cover earlier results, but never the prompt it came from.
   const tight = { x: 0, y: -20, width: 720, height: 420 }, cramped = board([prompt(), image('a', 390, 0)]), over = placed(cramped, job({ view: tight }));
   assert.ok(!overlap({ ...over, width: 310, height: 310 }, box(cramped.nodes[0]))); assert.ok(over.x >= tight.x && over.x + 310 <= tight.x + tight.width);
+  // Dec 9 2026: an edit of image 'a' (its input) landed on 'a' itself on a crowded screen. Its own inputs are never covered.
+  const onA = { x: 300, y: -20, width: 420, height: 420 }, size = { width: 310, height: 310 };
+  assert.ok(overlap({ ...placed(cramped, job({ view: onA })), ...size }, box(cramped.nodes[1])));
+  const edited = placed(cramped, job({ view: onA, inputs: [{ nodeId: 'a', asset }] }));
+  assert.ok(!overlap({ ...edited, ...size }, box(cramped.nodes[1]))); assert.ok(!overlap({ ...edited, ...size }, box(cramped.nodes[0])));
   // Two models on a full screen: the second keeps the slot it showed, clear of the first one's result that lands meanwhile.
   const now = (id, at) => variants(1, { id, view: tight, createdAt: at, startedAt: at });
   let pair = board([prompt(), image('a', 390, 0, { createdAt: '2026-11-16T09:00:00.000Z' })], { runs: [now('nano', '2026-11-16T10:00:00.000Z'), now('gpt', '2026-11-16T10:00:01.000Z')] });
