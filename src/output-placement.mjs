@@ -161,7 +161,9 @@ function placeBlock(anchor, slots, lists, promptId, prompts = [], under = false,
     // be hidden): then it stays beside the prompt, partly off screen, where the person can scroll to it.
     if (!strict) {
       const pulled = { x: clamp(start.x, limits.minX, limits.maxX), y: clamp(start.y, limits.minY, limits.maxY) };
-      return lists.flat().some(box => (box.walls?.length || input(box)) && hits({ ...pulled, width: card.width, height: card.height }, unpadded(box))) ? { x: anchor.x, y: anchor.y } : { x: pulled.x - block.x, y: pulled.y - block.y };
+      if (!lists.flat().some(box => (box.walls?.length || input(box)) && hits({ ...pulled, width: card.width, height: card.height }, unpadded(box)))) return { x: pulled.x - block.x, y: pulled.y - block.y };
+      // Nowhere on screen clears the prompts and the run's own inputs (Dec 9 2026: a result beside its prompt covered the next
+      // prompt on a small window): place it as if off screen, in the free spot the board itself offers.
     }
     // No free spot on screen: the spot to the prompt's right or below it that covers the least of the earlier cards and
     // keeps the most of itself on screen, so the result sits in the emptiest part of the view instead of exactly on an old
