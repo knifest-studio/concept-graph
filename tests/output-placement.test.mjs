@@ -263,6 +263,10 @@ test('a run started on screen lands beside its prompt, else at the nearest free 
   assert.ok(overlap({ ...placed(cramped, job({ view: onA })), ...size }, box(cramped.nodes[1])));
   const edited = placed(cramped, job({ view: onA, inputs: [{ nodeId: 'a', asset }] }));
   assert.ok(!overlap({ ...edited, ...size }, box(cramped.nodes[1]))); assert.ok(!overlap({ ...edited, ...size }, box(cramped.nodes[0])));
+  // Nothing on a tiny screen clears both prompts: the result goes to a free spot off screen, never over the next prompt.
+  const twoPrompts = board([prompt(), prompt('q', 390, 0)]), strip = { x: 0, y: -20, width: 720, height: 220 };
+  const offScreen = placed(twoPrompts, job({ view: strip }));
+  for (const node of twoPrompts.nodes) assert.ok(!overlap({ ...offScreen, ...size }, box(node)));
   // Two models on a full screen: the second keeps the slot it showed, clear of the first one's result that lands meanwhile.
   const now = (id, at) => variants(1, { id, view: tight, createdAt: at, startedAt: at });
   let pair = board([prompt(), image('a', 390, 0, { createdAt: '2026-11-16T09:00:00.000Z' })], { runs: [now('nano', '2026-11-16T10:00:00.000Z'), now('gpt', '2026-11-16T10:00:01.000Z')] });
