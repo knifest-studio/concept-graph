@@ -99,7 +99,8 @@ test('image detection matches graph.mjs for PNG, JPEG, GIF and WebP', () => {
     assert.throws(() => localImageFormat(bytes), /Use a PNG/);
   }
   assert.ok(assetPattern.test('00000000-0000-0000-0000-000000000000.png'));
-  for (const asset of ['../image.png', '00000000-0000-0000-0000-000000000000.svg', '00000000-0000-0000-0000-000000000000.png/extra']) assert.equal(assetPattern.test(asset), false);
+  assert.ok(assetPattern.test('00000000-0000-0000-0000-000000000000.svg'));
+  for (const asset of ['../image.png', '00000000-0000-0000-0000-000000000000.png/extra']) assert.equal(assetPattern.test(asset), false);
 });
 
 test('body limit checks actual streamed bytes as well as Content-Length', async () => {

@@ -1,13 +1,13 @@
 import { isVideo } from './video-generation.mjs';
-import { imageNode, descriptionNode, isDescribe, isExtract, isPose, isControlNet, isUpscale, groupRunOutputs, uniqueImageName, uniqueModelName, isModel3d, isRetopo, isMocap } from '../graph.mjs';
+import { imageNode, descriptionNode, isDescribe, isExtract, isLayers, extractTask, isPose, isControlNet, isUpscale, groupRunOutputs, uniqueImageName, uniqueModelName, isModel3d, isRetopo, isMocap } from '../graph.mjs';
 import { boardAuthor } from './annotations.mjs';
-import { positionRunOutput } from './output-placement.mjs';
+import { layerSlot, positionRunOutput } from './output-placement.mjs';
 import { boardPages, nodePage, pageField, samePage } from './pages.mjs';
 
 export const terminalRun = status => ['completed', 'failed', 'cancelled'].includes(status);
 export const runOutputId = (runId, index) => `${runId}-output-${index}`;
 // What history shows for a run of this prompt: its page, a short label and the custom node it used.
-export const runSummary = (graph, target) => ({ ...pageField(nodePage(target, boardPages(graph))), label: (target.data.text.trim() || target.data.template?.name || (isDescribe(target) ? 'Describe image' : isUpscale(target) ? 'Upscale image' : isExtract(target) ? 'Extract' : isPose(target) ? 'Preprocessor' : isControlNet(target) ? 'ControlNet' : isVideo(target) ? 'Video' : isModel3d(target) ? '3D model' : isRetopo(target) ? 'Retopology' : isMocap(target) ? 'Mocap' : 'Generation')).slice(0, 120), ...(target.data.template?.name ? { template: target.data.template.name } : {}) });
+export const runSummary = (graph, target) => ({ ...pageField(nodePage(target, boardPages(graph))), label: (target.data.text.trim() || target.data.template?.name || (isDescribe(target) ? 'Describe image' : isUpscale(target) ? 'Upscale image' : isExtract(target) ? 'Extract' : isLayers(target) ? 'Layers' : isPose(target) ? 'Preprocessor' : isControlNet(target) ? 'ControlNet' : isVideo(target) ? 'Video' : isModel3d(target) ? '3D model' : isRetopo(target) ? 'Retopology' : isMocap(target) ? 'Mocap' : 'Generation')).slice(0, 120), ...(target.data.template?.name ? { template: target.data.template.name } : {}) });
 
 /**
  * One generated image joins a board the same way for every generator: a node beside its prompt (or below the run's
@@ -26,23 +26,29 @@ export function placeRunOutput(before, { runId, nodeId, run: current, author, fi
   let node = graph.nodes.find(node => node.id === id);
   if (!node) {
     node = imageNode({ id: runId, target, by: run.by }, asset, output.index, dimensions);
+    if (output.svg) node.data.svg = output.svg;
     if (output.poseMap) node.data.poseMap = output.poseMap;
     else if (output.mapKind) node.data.mapKind = output.mapKind;
     if (model) { node.type = 'model'; node.data = { ...model, asset, name: uniqueModelName(graph.nodes, model.name), runId, createdAt: node.data.createdAt, ...(run.by ? { author: run.by } : {}) }; }
     if (video) { node.type = 'video'; node.data = { ...video, asset, runId, createdAt: node.data.createdAt, ...(run.by ? { author: run.by } : {}) }; }
     node.id = id;
     if (!model && !video) node.data.caption = uniqueImageName(graph.nodes, output.caption);
-    positionRunOutput(node, graph, run);
+    positionRunOutput(node, graph, run, undefined, output.layerGroup);
     graph.nodes.push(node);
   }
   run.outputIds.push(id); run.count = run.outputIds.length;
   if (samePage(graph, graph.nodes.find(item => item.id === nodeId), node) && !graph.edges.some(edge => edge.id === `${id}-edge`)) graph.edges.push({ id: `${id}-edge`, source: nodeId, target: id });
-  const previousGroup = run.autoGroupId;
-  groupRunOutputs(graph, run, id);
-  // Every replica names the run's group the same way, so concurrent placements cannot create two.
-  if (!previousGroup && run.autoGroupId) {
-    graph.groups.find(group => group.id === run.autoGroupId).id = `${runId}-group`;
-    run.autoGroupId = `${runId}-group`;
+  const layers = Number.isInteger(output.layerGroup), groupId = layers ? `${runId}-layers-${output.layerGroup}` : `${runId}-group`;
+  const groupRun = layers ? { ...run, outputIds: run.outputIds.filter(id => layerSlot(runId, id) === output.layerGroup) } : run;
+  if (layers && groupRun.outputIds.length > 1) groupRun.autoGroupId = groupId;
+  const source = layers && run.inputs?.[output.layerGroup]?.label;
+  const name = layers ? `${(typeof source === 'string' && source.slice(0, 73).trim() || 'Image')} layers` : undefined;
+  const previousGroup = groupRun.autoGroupId;
+  groupRunOutputs(graph, groupRun, id, { name, minMembers: layers ? 1 : 2, collapsed: layers || (run.task || target.data?.task) === extractTask });
+  // Every replica names the same group, including each Layers source's own slideshow.
+  if (!previousGroup && groupRun.autoGroupId) {
+    graph.groups.find(group => group.id === groupRun.autoGroupId).id = groupId;
+    groupRun.autoGroupId = groupId;
   }
   graph.runs = [...graph.runs.filter(item => item.id !== runId), run];
   return graph;

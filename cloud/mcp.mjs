@@ -53,7 +53,8 @@ async function boardAccess(env, user, id, needs) {
 const brief = ({ covers, ...board }) => board;
 // Files are stored by unguessable ID and the site serves them to anyone signed in, but an agent only gets files its
 // person can reach: ones used on a board they can open (its nodes, posters, masks and custom-node references).
-const assetIdPattern = /[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\.(?:png|jpg|gif|webp|glb|fbx|mp4)/g;
+const assetIdPattern = /[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\.(?:png|jpg|gif|webp|glb|fbx|mp4|svg)/g;
+const fileUrl = async (siteOrigin, asset, secret) => `${siteOrigin}/api/mcp-files/${asset}?token=${await signMcpFile(asset, secret)}`;
 async function boardAssets(env, user, board) {
   const room = await getServerByName(env.BoardRoom, board.id), used = new Set();
   for (const [tool, args] of [['get_board', { boardId: board.id, runs: 0 }], ['list_templates', { boardId: board.id }]]) {
@@ -166,7 +167,7 @@ const account = {
         try { bytes = await fbxDownload(env.FILES, asset, file, bytes); }
         catch (cause) { if (cause.expected) return { asset, error: cause.message }; throw cause; }
       }
-      return { asset, ...(file !== asset ? { format: 'fbx' } : {}), url: `${siteOrigin}/api/mcp-files/${file}?token=${await signMcpFile(file, env.SESSION_SECRET)}`, bytes };
+      return { asset, ...(file !== asset ? { format: 'fbx' } : {}), url: await fileUrl(siteOrigin, file, env.SESSION_SECRET), bytes };
     };
     if (!args.format) return { expiresAt, files: await Promise.all(args.assets.map(link)) };
     const files = [];
@@ -212,6 +213,10 @@ async function call(env, user, name, args, siteOrigin) {
   const prepared = tool.work && await tool.work(env, args, await room.mcpNode(args.nodeId), room);
   const answer = await room.mcp({ tool: name, args, user, siteOrigin, ...(prepared ? { prepared } : {}) });
   if (answer.error) { if (prepared) await tool.discard?.(env, prepared); fail(answer.error); }
+  const value = answer.value;
+  const linkSvg = async svg => ({ ...svg, url: await fileUrl(siteOrigin, svg.asset, env.SESSION_SECRET) });
+  if (name === 'get_node' && value?.type === 'image' && value.data.svg) return { ...value, data: { ...value.data, svg: await linkSvg(value.data.svg) } };
+  if (name === 'get_run' && value?.svgFiles) return { ...value, svgFiles: await Promise.all(value.svgFiles.map(linkSvg)) };
   return name === 'get_board' ? { board: { id: board.id, name: board.name, role: board.role, access: board.access, ownerName: board.ownerName }, ...answer.value } : answer.value;
 }
 

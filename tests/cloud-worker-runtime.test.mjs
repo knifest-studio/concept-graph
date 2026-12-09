@@ -767,3 +767,22 @@ runtimeTest('signed model inputs stream only the named GLB or FBX for one hour',
     assert.equal(await file.text(), data);
   }
 });
+
+runtimeTest('SVG assets are sandboxed attachments on both download routes and cannot be uploaded as images', async t => {
+  const { signMcpFile } = await import('../cloud/auth.mjs'), { request, env, files } = setup(t);
+  const asset = '11111111-1111-1111-1111-111111111111.svg', body = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><text>Title</text></svg>');
+  const cookie = `cg_session=${await signSession({ name: 'Artist', email: 'artist@example.com' }, env.SESSION_SECRET)}`;
+  const upload = await request('/api/assets', { method: 'POST', cookie, bytes: body, headers: { 'Content-Type': 'image/svg+xml' } });
+  assert.equal(upload.status, 400);
+  assert.equal(files.size, 0);
+  files.set('assets/' + asset, { body, size: body.length, httpEtag: '"svg"' });
+  const token = await signMcpFile(asset, env.SESSION_SECRET);
+  for (const response of [await request('/assets/' + asset, { cookie }), await request(`/api/mcp-files/${asset}?token=${token}`)]) {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Content-Type'), 'image/svg+xml');
+    assert.equal(response.headers.get('Content-Disposition'), `attachment; filename="${asset}"`);
+    assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.equal(response.headers.get('Content-Security-Policy'), "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:");
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), body);
+  }
+});

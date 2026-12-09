@@ -15,8 +15,16 @@ export function validateImageEdits(data) {
     || (data.unresized.uncropped !== undefined && !validUncropped(data.unresized.uncropped)))) throw new Error('Invalid original image size.');
 }
 
-// All node assets, including 3D models, their image posters and a mocap result's preview MP4, must survive copies and archives.
-export const imageAssets = node => ['model', 'video'].includes(node?.type) ? [node.data.asset, node.data.poster, node.type === 'model' && node.data.preview, node.type === 'model' && node.data.fbx].filter(Boolean) : node?.type === 'image' ? [node.data.asset, node.data.uncropped?.asset, ...['asset', 'marked', 'base', 'source'].map(key => node.data.mask?.[key]), node.data.unresized?.asset, node.data.unresized?.uncropped?.asset].filter(Boolean) : node?.data?.template?.assets || [];
+// The editable SVG can contain arbitrary markup from the generator. Serve it only as a sandboxed attachment.
+export const svgDownloadHeaders = asset => ({
+  'Content-Type': 'image/svg+xml',
+  'Content-Disposition': `attachment; filename="${asset}"`,
+  'X-Content-Type-Options': 'nosniff',
+  'Content-Security-Policy': "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:",
+});
+
+// Node assets must survive copies and archives, including attachments and historical image edits.
+export const imageAssets = node => ['model', 'video'].includes(node?.type) ? [node.data.asset, node.data.poster, node.type === 'model' && node.data.preview, node.type === 'model' && node.data.fbx].filter(Boolean) : node?.type === 'image' ? [node.data.asset, node.data.svg?.asset, node.data.uncropped?.asset, ...['asset', 'marked', 'base', 'source'].map(key => node.data.mask?.[key]), node.data.unresized?.asset, node.data.unresized?.uncropped?.asset].filter(Boolean) : node?.data?.template?.assets || [];
 // The file a person thinks of as the original: before any resize, then before any crop.
 export const originalAsset = data => data.unresized?.uncropped?.asset || data.unresized?.asset || data.uncropped?.asset || data.asset;
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));

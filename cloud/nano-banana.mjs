@@ -1,20 +1,21 @@
 import { describePrompt, describeModel, isDescribe, nanoModel, promptText, runInputs, imageAttachment, imageAttachments } from '../graph.mjs';
+import { binaryEditMask } from './png-frame.mjs';
 import { imageFormat, imageTypes } from './assets.mjs';
 import { generationReferences, imageTitle, maskInstruction } from '../src/image-edits.mjs';
 
-// Nano Banana 2.1 through the Gemini Interactions API, the request the image-generation guide documents (read 2026-11-04):
+// Nano Banana 3 through the Gemini Interactions API, the request the image-generation guide documents (read 2026-12-09):
 // https://aistudio.google.com/docs/image-generation and, for the Interaction object (steps, usage, errors),
 // https://aistudio.google.com/api-reference/interactions-api/create-interaction and https://aistudio.google.com/docs/api-errors
 export { describeModel, nanoModel };
 const apiRevision = '2026-05-20', googleEndpoint = 'https://generativelanguage.googleapis.com';
 
-// Standard paid tier of gemini-nano-banana-2.1 in USD per 1M tokens, read 2026-11-04 from https://aistudio.google.com/docs/pricing.
+// Standard paid tier of gemini-nano-banana-3 in USD per 1M tokens, read 2026-12-09 from https://aistudio.google.com/docs/pricing.
 // A 1K output image is 1120 tokens ($0.0336); thinking is billed as text output; there is no free tier for image output.
-export const nanoPrices = Object.freeze({ readOn: '2026-11-04', input: 1.5, textOutput: 7.5, imageOutput: 30, imageTokens: 1120 });
+export const nanoPrices = Object.freeze({ readOn: '2026-12-09', input: 1.5, textOutput: 7.5, imageOutput: 30, imageTokens: 1120 });
 // Output tokens per image by size: 1K and 2K from the image-generation guide, 4K the pricing page's higher figure ($0.113,
 // where the guide says 2520) so a reserve never falls short. Thinking is a generous allowance per level (medium, the
 // default, is the 4000 every estimate has always held); Google bills the thinking a call really used.
-export const nanoImageTokens = Object.freeze({ '1K': 1120, '2K': 1680, '4K': 3780 });
+export const nanoImageTokens = Object.freeze({ '1K': 1120, '2K': 1680, '4K': 3780, '8K': 11340 });
 export const nanoThinkingTokens = Object.freeze({ minimal: 1000, medium: 4000, high: 10000 });
 // Standard paid tier of gemini-3.5-flash-lite, same page and day: text and image input, then text and thinking output.
 export const describePrices = Object.freeze({ readOn: '2026-11-04', input: .3, output: 2.5 });
@@ -26,7 +27,7 @@ export const variantLanes = 4;
 // Large images go fewer at a time: while a call's answer is read the room holds it several times over (the body, its
 // base64 text, the decoded bytes), and a 4K PNG from GPT Image is 15–20 MB, so four at once could pass a room's 128 MB.
 // Nano Banana's JPEGs are several times smaller at the same size.
-export const variantLanesFor = ({ gpt = false, imageSize } = {}) => imageSize === '4K' ? gpt ? 1 : 2 : imageSize === '2K' && gpt ? 2 : variantLanes;
+export const variantLanesFor = ({ gpt = false, png = gpt, imageSize } = {}) => imageSize === '8K' ? 1 : imageSize === '4K' ? png ? 1 : 2 : imageSize === '2K' && png ? 2 : variantLanes;
 export const variantRunTimeout = (count, lanes = variantLanes) => Math.min(14 * 60 * 1000, nanoTimeout + (Math.ceil(Math.max(1, count) / lanes) - 1) * 2 * 60 * 1000);
 export const maxReferenceBytes = 20 * 1024 * 1024;
 
@@ -164,6 +165,25 @@ export function nanoPrompt(graph, nodeId, { maskInput = false, leadEdited = fals
   return { prompt, images, target, ...(maskInput && inputs.some(image => image.mask) ? { mask: inputs.find(image => image.mask).mask.asset } : {}) };
 }
 
+// Keep the highlighted-copy request ready if the stored image or the paired transform cannot use a hard mask.
+export function nanoEditPrompt(graph, nodeId) {
+  const request = nanoPrompt(graph, nodeId);
+  if (!request.images.some(image => image.mask) || request.target.data.nanoOutput === 'svg') return request;
+  const hard = nanoPrompt(graph, nodeId, { maskInput: true });
+  const image = request.images.find(image => image.mask);
+  hard.images[0].asset = image.asset;
+  return { ...request, hard };
+}
+
+export const hardMaskSize = size => !!size && Math.min(size.width, size.height) >= 512
+  && Math.max(size.width, size.height) <= 8 * Math.min(size.width, size.height);
+export const hardMaskPixels = 2048 ** 2;
+export async function nanoBinaryMask(base, mask) {
+  if (!hardMaskSize(base.size) || base.size.width * base.size.height > hardMaskPixels || !mask?.bytes) return null;
+  const bytes = await binaryEditMask(mask.bytes, base.size);
+  return bytes ? { mimeType: 'image/png', data: base64(bytes) } : null;
+}
+
 // Usage figures are shown only to people who may use the site's API keys.
 export async function nanoStatus(user, env, directory, settings = nanoSettings(env)) {
   const allowed = await directory.nanoAllowed(user.email);
@@ -186,15 +206,38 @@ export function base64(bytes) {
   return btoa(binary);
 }
 
-// One request per Generate. `references` are { mimeType, data (base64), label? } in prompt order.
-// `format` is a response_format, such as the 2K or 4K size an upscale asks for, and `config` a generation_config (the
-// thinking level); a prompt without settings sends neither, so Google's defaults apply as before.
-export function nanoRequest(prompt, references, { key, endpoint }, model = nanoModel, format, config) {
+// Gemini field names and task-specific ordering live here (Google image generation guide, 2026-12-09).
+const imageItem = ({ mimeType, data }, role) => ({ type: 'image', mime_type: mimeType, data,
+  ...(role ? { annotations: [{ type: 'image_metadata', reference_type: role }] } : {}) });
+const textItem = text => ({ type: 'text', text });
+export function nanoRequest(prompt, references, { key, endpoint }, model = nanoModel, { aspectRatio, imageSize, nanoThinking, background, nanoOutput, task, mask, png = false } = {}) {
+  const svg = nanoOutput === 'svg', mode = svg ? 'svg_layering' : task === 'upscale' ? task : undefined;
+  const format = { ...(imageSize ? { image_size: imageSize } : {}), ...(aspectRatio && task !== 'upscale' ? { aspect_ratio: aspectRatio } : {}),
+    ...(!svg && (png || background === 'transparent' || task === 'layers') ? { mime_type: 'image/png' } : {}),
+    ...(!svg && background === 'transparent' ? { background } : {}) };
+  const config = { ...(mode ? { image_config: { task: mode } } : {}), ...(nanoThinking && task !== 'upscale' ? { thinking_level: nanoThinking } : {}) };
+  const input = task === 'upscale' ? references.map(image => imageItem(image))
+    : task === 'layers' ? [imageItem(references[0]), textItem(prompt)]
+    : mask ? [imageItem(references[0], 'base_image'), imageItem(mask, 'mask'), textItem(prompt), ...references.slice(1).map(image => imageItem(image))]
+    : [textItem(prompt), ...references.flatMap((image, index) => [...(image.label ? [textItem(imageAttachment(image, index))] : []), imageItem(image)])];
   return { url: `${endpoint}/v1beta/interactions`, init: {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key, 'Api-Revision': apiRevision },
-    // Nothing needs a follow-up turn, so the interaction is not kept in Google's interaction history.
-    body: JSON.stringify({ model, input: [{ type: 'text', text: prompt }, ...references.flatMap((image, index) => [...(image.label ? [{ type: 'text', text: imageAttachment(image, index) }] : []), { type: 'image', mime_type: image.mimeType, data: image.data }])], ...(format ? { response_format: format } : {}), ...(config ? { generation_config: config } : {}), store: false }),
+    body: JSON.stringify({ model, input, ...(svg ? { response_modalities: ['text', 'image'] } : {}),
+      ...(mode || Object.keys(format).length ? { response_format: { type: 'image', ...format } } : {}),
+      ...(Object.keys(config).length ? { generation_config: config } : {}), store: false }),
   } };
+}
+
+export const nanoLayerSize = size => !size ? '4K' : Math.max(size.width, size.height) <= 1024 ? '1K' : Math.max(size.width, size.height) <= 2048 ? '2K' : '4K';
+export const nanoNeeds2K = size => !size || (Math.max(size.width, size.height) < 4096
+  && Math.ceil(size.width / 32) * Math.ceil(size.height / 32) <= 2048);
+export const nanoUpscaleTiers = (scale, size) => scale === 8 && nanoNeeds2K(size) ? ['2K', '8K'] : [`${scale}K`];
+export const nanoUpscaleEstimate = imageSize => nanoEstimate({ references: 1, imageSize, thinking: false });
+
+export function nanoLayersRequest(graph, nodeId) {
+  const { target, images } = runInputs(graph, nodeId), text = target.data.text.trim();
+  return { layers: true, target, images, prompt: 'Decompose the layers in this image into a background and separate foreground elements.'
+    + (text ? ` Separate: ${text.replace(/[.!?]+$/, '')}.` : '') };
 }
 
 const blocked = new Set(['safety', 'recitation', 'language', 'prohibited_content', 'spii', 'blocklist', 'content_blocked', 'jailbreak', 'image_safety', 'image_prohibited_content', 'image_recitation', 'image_other']);
@@ -209,7 +252,7 @@ export function nanoError(status, code, message) {
   if (status === 429 || [503, 504].includes(status) || ['rate_limit_exceeded', 'too_many_requests', 'resource_exhausted', 'service_unavailable', 'unavailable', 'deadline_exceeded'].includes(code)) return new NanoError('busy', busy);
   if ([401, 403].includes(status) || ['authentication', 'unauthenticated', 'permission_denied'].includes(code)) return new NanoError('key', 'Google rejected the site’s Gemini API key. Ask the site owner to check it.');
   if (status === 402 || code === 'payment_required') return new NanoError('billing', 'The site’s Gemini account needs billing set up. Ask the site owner.');
-  if (status === 404 || code === 'model_not_found') return new NanoError('config', 'Nano Banana 2.1 is not available to the site’s Gemini key.');
+  if (status === 404 || code === 'model_not_found') return new NanoError('config', 'Nano Banana 3 is not available to the site’s Gemini key.');
   if (status === 400 || ['invalid_request', 'invalid_argument', 'parameter_unknown', 'failed_precondition', 'out_of_range'].includes(code)) {
     const detail = clean(message);
     return new NanoError('bad_request', `Nano Banana could not use this request${detail ? `: ${detail}` : '.'}`);
@@ -281,8 +324,8 @@ export async function readImageResponse(response) {
   } catch { return plain(); }
 }
 
-export function decodeImage(data, name = 'Nano Banana', body) {
-  let bytes, format;
+function decodeOutput(data, name, body) {
+  let bytes;
   try {
     const span = typeof data === 'string' && /^#\d+$/.test(data) && imageSpans.get(body)?.[Number(data.slice(1))];
     if (span) bytes = decodeBase64Bytes(span);
@@ -290,13 +333,19 @@ export function decodeImage(data, name = 'Nano Banana', body) {
     else { const binary = atob(data); bytes = new Uint8Array(binary.length); for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i); }
   }
   catch { throw new NanoError('upstream', `${name} returned an unreadable image. Try again.`); }
+  return bytes;
+}
+
+export function decodeImage(data, name = 'Nano Banana', body) {
+  const bytes = decodeOutput(data, name, body);
+  let format;
   try { format = imageFormat(bytes); }
   catch { throw new NanoError('upstream', `${name} returned an image format the board cannot show.`); }
   return { bytes, format, contentType: imageTypes[format] };
 }
 
 // Every final image in the response, in order; thought steps can carry draft images, so only model output counts.
-export function nanoResult(status, body) {
+export function nanoResult(status, body, { output, limit = Infinity, deferDecode = false } = {}) {
   if (status < 200 || status > 299) {
     const error = body?.error;
     throw nanoError(status, errorCode(typeof error?.code === 'string' ? error.code : error?.status), error?.message);
@@ -304,14 +353,19 @@ export function nanoResult(status, body) {
   if (!body || typeof body !== 'object') throw new NanoError('upstream', 'Nano Banana returned an unreadable response. Try again.');
   const blocks = [...(Array.isArray(body.steps) ? body.steps : []).filter(step => step?.type === 'model_output').flatMap(step => Array.isArray(step.content) ? step.content : []),
     ...(Array.isArray(body.outputs) ? body.outputs : [])];
-  const images = blocks.filter(block => block?.type === 'image' && typeof block.data === 'string' && block.data).map(block => decodeImage(block.data, 'Nano Banana', body));
+  const imageBlocks = blocks.filter(block => block?.type === 'image' && typeof block.data === 'string' && block.data);
+  const isSvg = block => typeof block.mime_type === 'string' && block.mime_type.toLowerCase().includes('svg');
+  const svg = output === 'svg' && imageBlocks.find(isSvg);
+  const decode = block => decodeImage(block.data, 'Nano Banana', body);
+  const images = imageBlocks.filter(block => !isSvg(block)).slice(0, limit).map(block => deferDecode ? () => decode(block) : decode(block));
   if (!images.length) {
     const failure = Array.isArray(body.errors) ? body.errors[0] : undefined;
     if (failure || ['failed', 'cancelled'].includes(body.status)) throw nanoError(0, errorCode(failure?.code), failure?.message);
     const text = clean(blocks.filter(block => block?.type === 'text').map(block => block.text).join(' '));
     throw new NanoError('no_image', text ? `Nano Banana returned no image: “${text}”` : 'Nano Banana returned no image. Try rephrasing the prompt.');
   }
-  return { images, usage: body.usage };
+  if (output === 'svg' && !svg) throw new NanoError('no_image', 'Nano Banana returned no layered SVG. Try again.');
+  return { images, usage: body.usage, ...(svg ? { svg: decodeOutput(svg.data, 'Nano Banana', body) } : {}) };
 }
 
 const tokens = value => Number.isFinite(value) && value > 0 ? value : 0;
@@ -320,7 +374,7 @@ const tokens = value => Number.isFinite(value) && value > 0 ? value : 0;
 const outputTokens = imageSize => nanoImageTokens[imageSize] || nanoPrices.imageTokens;
 export function nanoEstimate({ promptLength = 0, references = 0, images = 1, imageSize, thinking } = {}) {
   const input = Math.ceil(promptLength / 3) + references * nanoPrices.imageTokens;
-  return (input * nanoPrices.input + images * outputTokens(imageSize) * nanoPrices.imageOutput + (nanoThinkingTokens[thinking] || nanoThinkingTokens.medium) * nanoPrices.textOutput) / 1e6;
+  return (input * nanoPrices.input + images * outputTokens(imageSize) * nanoPrices.imageOutput + (thinking === false ? 0 : nanoThinkingTokens[thinking] || nanoThinkingTokens.medium) * nanoPrices.textOutput) / 1e6;
 }
 
 // A description's reserve: the prompt, each reference as a full tile set, and a generous answer with thinking.
@@ -354,6 +408,6 @@ export function describeResult(status, body) {
 export function nanoCost(usage, fallback) {
   if (!usage || typeof usage !== 'object' || !(Number.isFinite(usage.total_input_tokens) || Number.isFinite(usage.total_output_tokens))) return nanoEstimate(fallback);
   const image = (Array.isArray(usage.output_tokens_by_modality) ? usage.output_tokens_by_modality : []).find(entry => String(entry?.modality).toLowerCase() === 'image');
-  const imageTokens = image ? tokens(image.tokens) : (fallback?.images ?? 1) * outputTokens(fallback?.imageSize), text = Math.max(0, tokens(usage.total_output_tokens) - imageTokens);
+  const imageTokens = image ? tokens(image.tokens) : Math.min(tokens(usage.total_output_tokens) || Infinity, (fallback?.images ?? 1) * outputTokens(fallback?.imageSize)), text = Math.max(0, tokens(usage.total_output_tokens) - imageTokens);
   return (tokens(usage.total_input_tokens) * nanoPrices.input + imageTokens * nanoPrices.imageOutput + (text + tokens(usage.total_thought_tokens)) * nanoPrices.textOutput) / 1e6;
 }

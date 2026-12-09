@@ -5,6 +5,7 @@ import { getServerByName, routePartykitRequest } from 'partyserver';
 import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
 import { devLoginEnabled, googleCallback, googleSignIn, recordLogin, sessionCookie, sessionIdentity, sessionUser, signSession, validateName } from './auth.mjs';
 import { assetPattern, imageFormat, imageTypes, assetTypes, readBody, MAX_IMAGE_BYTES } from './assets.mjs';
+import { svgDownloadHeaders } from '../src/image-edits.mjs';
 import { privacyHtml } from './privacy.mjs';
 import { NanoError, nanoSettings, nanoStatus, personalStatus } from './nano-banana.mjs';
 import { gptImageStatus } from './gpt-image.mjs';
@@ -171,7 +172,7 @@ async function signedAsset(request, env, asset, key = `assets/${asset}`) {
   const ranged = asset.endsWith('.mp4') && request.headers.has('Range');
   const object = method === 'HEAD' && (modelAssetPattern.test(asset) || key.startsWith('exports/')) ? await env.FILES.head(key) : await env.FILES.get(key, ranged ? { range: request.headers } : undefined);
   if (!object) return error('Asset not found.', 404);
-  const headers = { 'Content-Type': assetTypes[asset.split('.').pop()], 'Content-Length': String(object.size), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+  const headers = { 'Content-Type': assetTypes[asset.split('.').pop()], 'Content-Length': String(object.size), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...(asset.endsWith('.svg') ? svgDownloadHeaders(asset) : {}) };
   if (asset.endsWith('.fbx')) headers['Content-Disposition'] = `attachment; filename="${asset}"`;
   if (asset.endsWith('.mp4')) {
     headers['Accept-Ranges'] = 'bytes';
@@ -491,7 +492,8 @@ async function route(request, env) {
       'Content-Type': assetTypes[asset.split('.').pop()],
       'Cache-Control': 'private, max-age=31536000, immutable',
       'ETag': object.httpEtag,
-      'X-Content-Type-Options': 'nosniff'
+      'X-Content-Type-Options': 'nosniff',
+      ...(asset.endsWith('.svg') ? svgDownloadHeaders(asset) : {})
     };
     if (request.headers.get('If-None-Match')?.split(',').some(tag => ['*', object.httpEtag, `W/${object.httpEtag}`].includes(tag.trim()))) return new Response(null, { status: 304, headers });
     // R2 range: Headers and R2Object.range, read 2026-11-18:

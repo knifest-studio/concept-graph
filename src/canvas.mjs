@@ -1,4 +1,4 @@
-import { nodeSize, captionHeight, textNodeSize, promptRowHeight, isSplit, isImageControl } from '../graph.mjs';
+import { nodeSize, captionHeight, textNodeSize, promptRowHeight, isSplit, isLayers, isImageControl } from '../graph.mjs';
 import { isAnnotation, canAttachStamp, canAttachArrow, arrowPad, arrowPosition, reconcileStampAttachments } from './annotations.mjs';
 import { layerIndex, sameShape } from './layers.mjs';
 import { sectionMinimum, sectionPadding } from './sections.mjs';
@@ -37,6 +37,10 @@ export function freshOutputNodes(nodes, snapshot, runs) {
   return nodes.filter(node => ['image', 'model', 'video'].includes(node.type) && node.data.runId && node.data.createdAt >= snapshot.capturedAt && !ids.has(node.id) && (!outputs || outputs.has(node.id)));
 }
 
+// A Layers slideshow is visible as soon as its first image arrives.
+const canKeepNewGroup = (group, nodeIds) => nodeIds.length >= 2
+  || nodeIds.length === 1 && group.nodeIds.length === 1 && group.collapsed && group.slideshow;
+
 // Accept new server groups without undoing local deletion or regrouping.
 export function mergeAddedGroups(local, remote, base, nodes) {
   const known = new Map(base.map(group => [group.id, group]));
@@ -65,7 +69,7 @@ export function mergeAddedGroups(local, remote, base, nodes) {
     }
     if (existing.has(group.id)) continue;
     const nodeIds = group.nodeIds.filter(id => ids.has(id) && !occupied.has(id));
-    if (nodeIds.length < 2) continue;
+    if (!canKeepNewGroup(group, nodeIds)) continue;
     nodeIds.forEach(id => occupied.add(id));
     result.push({ ...group, nodeIds });
   }
@@ -82,7 +86,7 @@ export function preserveFreshOutputGroups(snapshotGroups, currentGroups, nodes, 
     const previous = result.find(item => item.id === group.id);
     const nodeIds = group.nodeIds.filter(id => ids.has(id) && !occupied.has(id) && (!previous || freshIds.has(id)));
     if (previous) previous.nodeIds.push(...nodeIds);
-    else if (nodeIds.length >= 2) result.push({ ...group, nodeIds });
+    else if (canKeepNewGroup(group, nodeIds)) result.push({ ...group, nodeIds });
     else continue;
     nodeIds.forEach(id => occupied.add(id));
   }
@@ -325,7 +329,7 @@ export function canvasView(nodes, edges, groups, cache = createViewCache(), sect
   // Images fed by a 3D model (saved angles) or by a Split grid node (its panels) take a connection on their left, like
   // generated images; main.jsx's modelViewIds draws that handle, and these listed handles must agree or the link vanishes
   // as soon as the card is redrawn (selected, say).
-  const models = new Set(nodes.filter(node => node.type === 'model' || isSplit(node) || isImageControl(node)).map(node => node.id)), modelViews = new Set(edges.filter(edge => models.has(edge.source)).map(edge => edge.target));
+  const models = new Set(nodes.filter(node => node.type === 'model' || isSplit(node) || isLayers(node) || isImageControl(node)).map(node => node.id)), modelViews = new Set(edges.filter(edge => models.has(edge.source)).map(edge => edge.target));
   const arrows = [];
   const viewNodes = nodes.map((node, index) => {
     byId.set(node.id, node);

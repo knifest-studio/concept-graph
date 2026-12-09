@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { imageNode, captionHeight, nodeSize } from '../graph.mjs';
+import { imageNode, captionHeight, nodeSize, textNodeSize } from '../graph.mjs';
 import { expectedOutputs, positionRunOutput } from '../src/output-placement.mjs';
 import { runPlaceholders } from '../src/run-placeholders.mjs';
 import { placeRunOutput, placeRunText } from '../src/run-outputs.mjs';
-import { groupBounds } from '../src/canvas.mjs';
+import { frameBox, groupBounds } from '../src/canvas.mjs';
 
 const asset = '12345678-1234-1234-1234-123456789abc.png';
 const prompt = (id = 'p', x = 0, y = 0, data = {}) => ({ id, type: 'text', position: { x, y }, data: { text: 'A bird', ...data } });
@@ -300,4 +300,56 @@ test('a result pulled onto a narrow screen never covers the prompt it came from'
   const edge = { x: -400, y: -100, width: 760, height: 360 }, at = placed(board([prompt('p', 0, 0, { height: 300 })]), job({ view: edge }));
   assert.ok(!overlap({ ...at, width: 310, height: 310 }, box(board([prompt('p', 0, 0, { height: 300 })]).nodes[0])));
   assert.equal(at.y, 0); assert.ok(at.x >= 310);
+});
+
+test('Layers reserves one folded footprint per source and keeps all its layers off existing cards', () => {
+  const sources = [image('svg', 652, 212, { caption: 'Image 2', aspect: 1 }), image('original', 652, 590, { caption: 'Image 1' })];
+  const target = prompt('p', 560, 40, { task: 'layers' });
+  const run = job({ task: 'layers', view: { x: 550, y: 180, width: 470, height: 480 }, inputs: sources.map(node => ({ nodeId: node.id, label: node.data.caption })) });
+  const edges = sources.map(source => ({ id: source.id, source: source.id, target: 'p' }));
+  for (const count of [1, 2]) {
+    const current = { ...run, inputs: run.inputs.slice(0, count) };
+    let graph = board([target, ...sources], { runs: [current], edges: edges.slice(0, count) });
+    const waiting = shown(graph);
+    assert.deepEqual(waiting.map(slot => [slot.style.width, slot.style.height]), Array.from({ length: count }, () => [310, 350]));
+    for (let source = 0; source < count; source++) {
+      for (let layer = 0; layer < 3; layer++) {
+        graph = placeRunOutput(graph, { runId: run.id, nodeId: 'p', run: graph.runs[0], output: { index: source * 6 + layer, layerGroup: source }, asset, dimensions: { width: 1024, height: 1024 } });
+        const group = graph.groups.find(group => group.id === `run-layers-${source}`);
+        assert.equal(group.name, `${sources[source].data.caption} layers`);
+        assert.equal(group.collapsed, true);
+        assert.equal(group.nodeIds.length, layer + 1);
+        assert.deepEqual(shown(graph).map(pending => pending.data.slot), waiting.slice(source + 1).map(pending => pending.data.slot));
+        const frame = frameBox(group, graph.nodes);
+        assert.deepEqual(frame, { ...waiting[source].position, ...waiting[source].style });
+        assert.ok(sources.every(node => !overlap(frame, box(node))));
+        if (source > 0) assert.ok(!overlap(frame, frameBox(graph.groups[0], graph.nodes)));
+      }
+    }
+  }
+});
+
+test('Extract uses one folded spot across inputs and leaves its existing auto-name', () => {
+  const target = prompt('p', 560, 40, { task: 'extract' }), source = image('svg', 652, 212);
+  const run = job({ task: 'extract', view: { x: 550, y: 180, width: 470, height: 480 }, inputs: [{ nodeId: source.id }, { nodeId: 'another' }] });
+  let graph = board([target, source], { runs: [run], edges: [{ id: 'input', source: source.id, target: 'p' }] });
+  assert.equal(shown(graph).length, 1);
+  for (let index = 0; index < 4; index++) {
+    graph = placeRunOutput(graph, { runId: run.id, nodeId: 'p', run: graph.runs[0], output: { index }, asset, dimensions: { width: 128, height: 128 } });
+    assert.equal(shown(graph).length, 0);
+    const group = graph.groups[0], footprint = group ? frameBox(group, graph.nodes) : box(outputs(graph, run.id)[0]);
+    assert.ok(!overlap(footprint, box(source)));
+    if (group) assert.deepEqual([group.name, group.collapsed, group.nodeIds.length], ['Group 1', true, index + 1]);
+  }
+});
+
+test('Nano 8K result caption clears a 160px upscale node on a narrow board', () => {
+  const upscale = prompt('p', 1075, 420, { task: 'upscale', text: '', upscaler: 'nano-banana', scale: 8 });
+  assert.deepEqual(nodeSize(upscale), { width: 310, height: 160 });
+  assert.deepEqual(textNodeSize(upscale, true), { width: 310, height: 160 });
+  assert.equal(textNodeSize({ ...upscale, measured: { width: 310, height: 176 } }, true).height, 176);
+  const run = job({ task: 'upscale', view: { x: 1075, y: 420, width: 310, height: 500 } });
+  const next = placeRunOutput(board([upscale], { runs: [run] }), { runId: run.id, nodeId: 'p', run, output: { index: 0, caption: 'Image 1 upscaled' }, asset, dimensions: { width: 8192, height: 8192 } });
+  const caption = box(outputs(next, run.id)[0]);
+  assert.ok(caption.y >= 420 + 160 + 24 || caption.x >= 1075 + 310 + 24);
 });

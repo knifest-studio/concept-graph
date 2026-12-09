@@ -54,3 +54,9 @@ test('memory estimates include request copies, lean answers, upscale pixels and 
   assert.equal(queueWaitTimeout(5 * 60 * 1000), 9 * 60 * 1000);
   assert.equal(queueWaitTimeout(14 * 60 * 1000), 60 * 1000);
 });
+
+test('8K calls exceed the room lane budget and transparent Nano answers use PNG weights', () => {
+  assert.equal(expectedOutputBytes({ png: true, imageSize: '4K' }), expectedOutputBytes({ gpt: true, imageSize: '4K' }));
+  assert.ok(callMemoryBytes(0, expectedOutputBytes({ imageSize: '8K' })) >= roomMemoryBudget);
+  assert.ok(callMemoryBytes(0, upscaleOutputBytes({ nano: true, scale: 8 })) >= roomMemoryBudget);
+});

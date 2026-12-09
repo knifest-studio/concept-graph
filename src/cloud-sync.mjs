@@ -1,5 +1,5 @@
 import * as Y from 'yjs';
-import { isMeshyTool, isMocap, isRetopo, isSplit, isImageControl, validOrder } from '../graph.mjs';
+import { isMeshyTool, isMocap, isRetopo, isSplit, isLayers, isImageControl, validOrder } from '../graph.mjs';
 import { isAnnotation, canAttachStamp, reconcileStampAttachments } from './annotations.mjs';
 import { boardPages, defaultPages, maxPages, pageResolver, validPageId } from './pages.mjs';
 import { validLayer } from './layers.mjs';
@@ -163,7 +163,7 @@ function acceptedEdges(entries, nodes, samePage) {
   const candidates = entries.filter(([, edge]) => {
     const source = nodes.get(edge.source), target = nodes.get(edge.target);
     // Keep prompt inputs, generated outputs and derived images from a model, Split grid, Pose or ControlNet.
-    return source && target && !isAnnotation(source) && !isAnnotation(target) && (target.type === 'text' || target.data.runId || ((source.type === 'model' || isSplit(source) || isImageControl(source)) && target.type === 'image'))
+    return source && target && !isAnnotation(source) && !isAnnotation(target) && (target.type === 'text' || target.data.runId || ((source.type === 'model' || isSplit(source) || isLayers(source) || isImageControl(source)) && target.type === 'image'))
       && (!isRetopo(target) || source.type === 'model') && (!isMocap(target) || source.type === 'video') && (!isMeshyTool(target) || ['model', 'image'].includes(source.type)) && samePage(source, target);
   });
   // Without a cycle every candidate survives, which is what the edge-by-edge check below would decide.

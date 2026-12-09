@@ -65,3 +65,13 @@ test('reference size errors and image sizes are localized, the masked-image mess
   } finally { setLanguage('en'); }
   assert.equal(sizeText({ width: 7680, height: 4320 }, 45 * 1024 * 1024), '7680 × 4320, 45 MB');
 });
+
+test('Nano Banana 3 controls and notices have Ukrainian labels', () => {
+  setLanguage('uk');
+  try {
+    assert.equal(t('Layers'), 'Шари');
+    assert.equal(t('Download SVG'), 'Завантажити SVG');
+    assert.equal(t('Transparent background is unavailable for SVG output.'), 'Прозорий фон недоступний для SVG.');
+    assert.equal(t('{min}–{max} layers', { min: 3, max: 6 }), '3–6 шарів');
+  } finally { setLanguage('en'); }
+});

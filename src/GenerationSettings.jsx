@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useStore } from '@xyflow/react';
-import { aspectRatios, codexGenerator, generationCapabilities, generationFor, generationReasons, generators, modelGenerationFields, ratioAspect, resolveGeneration } from '../graph.mjs';
+import { aspectRatios, codexGenerator, generationCapabilities, generationFor, generationReasons, generationUnsupported, imageSizes, generators, modelGenerationFields, ratioAspect, resolveGeneration } from '../graph.mjs';
 import { costLine, generatorNames, partsText, popoverMargin, settingLabel, settingParts, settingsPosition } from './generation-settings.mjs';
 import { matchShortcut } from './shortcuts.mjs';
 import { t } from './i18n.mjs';
@@ -98,7 +98,8 @@ function SettingsPopover({ id, node, generator: chosen, models, readOnly, refere
   };
   const ratioReason = ratio => masked ? generationReasons.masked : capabilities.aspectRatio.includes(ratio) ? undefined : generationReasons.nanoOnly;
   const ratioOption = ratio => option('aspectRatio', ratio, ratio, { icon: <Shape ratio={ratio}/>, reason: ratioReason(ratio) });
-  const sizeReason = capabilities.imageSize.length ? undefined : generationReasons.codexSize;
+  const sizeReason = size => capabilities.imageSize.includes(size) ? undefined : generationUnsupported('imageSize', size);
+  const svg = capabilities.nanoOutput.includes('svg'), defaultSize = requested.nanoOutput === 'svg' ? '2K' : '1K';
   const row = (label, controls, note) => <div className="gen-settings-row" role="group" aria-label={label}><span className="gen-settings-label">{label}</span><div>{controls}{note && <p>{note}</p>}</div></div>;
   return createPortal(<div ref={popover} id={id} tabIndex={-1} className={`gen-settings-popover nodrag nowheel nokey${generator === generators.gptImage ? ' gpt' : ''}`} role="dialog" aria-label={t('Generation settings')}
     style={position ? { left: position.left, top: position.top, ...(position.maxHeight !== undefined ? { maxHeight: position.maxHeight } : {}) } : { visibility: 'hidden' }}
@@ -128,12 +129,13 @@ function SettingsPopover({ id, node, generator: chosen, models, readOnly, refere
       : <button type="button" className="gen-settings-more" aria-expanded="false" onClick={() => setMore(true)}>{t('More…')}</button>}</div>,
       masked ? t(generationReasons.masked) : capabilities.guidance ? t('Added to the prompt as a hint') : null)}
     {/* No stored size is the generator's own, about 1K, so 1K stands for it; Codex has no size of its own to show. */}
-    {row(t('Size'), <div className="gen-settings-options">{['1K', '2K', '4K'].map(size => option('imageSize', size, size, { reason: sizeReason,
-      pressed: sizeReason ? requested.imageSize === size : (requested.imageSize || '1K') === size, onPick: () => set('imageSize', size === '1K' ? undefined : size),
-      beta: capabilities.experimental?.includes(size) ? t('Experimental: OpenAI calls sizes above 2560×1440 experimental.') : undefined }))}</div>, sizeReason && t(sizeReason))}
+    {row(t('Size'), <div className="gen-settings-options">{imageSizes.map(size => option('imageSize', size, size, { reason: sizeReason(size),
+      pressed: sizeReason(size) ? requested.imageSize === size : (requested.imageSize || defaultSize) === size, onPick: () => set('imageSize', size === '1K' && defaultSize === '1K' ? undefined : size),
+      beta: capabilities.experimental?.includes(size) ? t('Experimental: OpenAI calls sizes above 2560×1440 experimental.') : undefined }))}</div>, !capabilities.imageSize.length && t(generationReasons.codexSize))}
     {capabilities.shown.includes('nanoThinking') && row(t('Thinking'), <div className="gen-settings-options">{['minimal', undefined, 'high'].map(value => option('nanoThinking', value, settingLabel('nanoThinking', value)))}</div>)}
     {capabilities.shown.includes('gptQuality') && row(t('Quality'), <div className="gen-settings-options">{['low', undefined, 'high'].map(value => option('gptQuality', value, settingLabel('gptQuality', value)))}</div>)}
-    {row(t('Background'), <div className="gen-settings-options">{option('background', undefined, t('Normal'))}{option('background', 'transparent', t('Transparent'), { reason: capabilities.background.length ? undefined : generationReasons.nanoBackground })}</div>)}
+    {row(t('Background'), <div className="gen-settings-options">{option('background', undefined, t('Normal'))}{option('background', 'transparent', t('Transparent'), { reason: requested.nanoOutput === 'svg' ? generationReasons.nanoBackground : undefined })}</div>)}
+    {row(t('Output'), <div className="gen-settings-options">{svg ? option('nanoOutput', undefined, t('Image')) : <span>{t('Image')}</span>}{option('nanoOutput', 'svg', 'SVG', { reason: svg ? undefined : generationReasons.nanoOutput })}</div>)}
     <footer><span className="gen-settings-cost" data-tooltip={generator === codexGenerator ? undefined : t('Held from the team budget when the run starts; the real cost is recorded when it finishes.')}>{costLine(node, generator, { references, cloud })}</span>
       <button type="button" className="gen-settings-reset" disabled={readOnly || !Object.keys(requested).length || undefined} data-tooltip={readOnly ? t(viewOnly) : undefined}
         onClick={() => change(node.id, generator, Object.fromEntries(Object.keys(modelGenerationFields[generator] || modelGenerationFields[codexGenerator]).map(key => [key, undefined])))}>{t('Reset')}</button></footer>
