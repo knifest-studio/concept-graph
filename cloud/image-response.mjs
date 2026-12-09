@@ -1,10 +1,12 @@
 // The JSON envelope stays small while base64 image strings go straight into their decoded buffers.
-const text = new TextDecoder(), encode = new TextEncoder(), maxEnvelopeBytes = 512 * 1024, inlineBytes = 4096, growBy = 64 * 1024;
+const text = new TextDecoder(), encode = new TextEncoder(), maxEnvelopeBytes = 2 * 1024 * 1024, inlineBytes = 4096, growBy = 64 * 1024;
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/', digits = new Int16Array(256).fill(-1);
 for (let i = 0; i < alphabet.length; i++) digits[alphabet.charCodeAt(i)] = i;
 const hex = byte => byte >= 48 && byte <= 57 ? byte - 48 : (byte | 32) >= 97 && (byte | 32) <= 102 ? (byte | 32) - 87 : -1;
 const escapes = { 34: 34, 47: 47, 92: 92, 98: 8, 102: 12, 110: 10, 114: 13, 116: 9 };
 const malformed = () => new SyntaxError('Malformed image response JSON.');
+// Thought signatures are long opaque strings the board never reads; they stay out of the envelope.
+const skippedKeys = new Set(['signature', 'thought_signature', 'thoughtSignature']);
 
 export async function scanImageResponse(stream, limit, imageLimit, tooLarge) {
   if (!stream) return { body: null };
@@ -12,7 +14,7 @@ export async function scanImageResponse(stream, limit, imageLimit, tooLarge) {
   const stack = [], images = [];
   let length = 0, held = 0, string, done = false;
   const append = byte => {
-    if (length === envelope.length) throw tooLarge();
+    if (length === envelope.length) throw tooLarge({ where: 'envelope', key: string?.frame?.key, length, held, images: images.length });
     envelope[length++] = byte;
   };
   const release = payload => {
@@ -23,7 +25,7 @@ export async function scanImageResponse(stream, limit, imageLimit, tooLarge) {
   };
   const grow = payload => {
     const current = payload.bytes?.byteLength || 0, extra = Math.min(growBy, limit - held, imageLimit - current);
-    if (extra <= 0) throw tooLarge();
+    if (extra <= 0) throw tooLarge({ where: 'images', current, held, images: images.length, step: payload.step });
     // A resizable backing store grows without copying the decoded image into a second buffer.
     if (current) payload.bytes.buffer.resize(current + extra);
     else payload.bytes = new Uint8Array(new ArrayBuffer(extra, { maxByteLength: imageLimit }));
@@ -104,6 +106,7 @@ export async function scanImageResponse(stream, limit, imageLimit, tooLarge) {
           if (byte < 32) throw malformed();
           if (byte === 34 && !string.escape) { closeString(string); string = undefined; continue; }
           string.escape = !string.escape && byte === 92;
+          if (string.skip) continue;
           if (!string.data) append(byte);
           else if (string.buffered < inlineBytes && !string.payload) prefix[string.buffered++] = byte;
           else {
@@ -120,7 +123,7 @@ export async function scanImageResponse(stream, limit, imageLimit, tooLarge) {
         if (byte === 34) {
           const key = frame?.kind === 123 && frame.expectKey;
           const data = frame?.kind === 123 && !key && (frame.key === 'data' || frame.key === 'b64_json');
-          string = { frame, key, data, stepType: frame && frame.step === frame && !key && frame.key === 'type', start: length, buffered: 0 };
+          string = { frame, key, data, skip: frame?.kind === 123 && !key && skippedKeys.has(frame.key), stepType: frame && frame.step === frame && !key && frame.key === 'type', start: length, buffered: 0 };
           if (!data) append(byte);
           continue;
         }
