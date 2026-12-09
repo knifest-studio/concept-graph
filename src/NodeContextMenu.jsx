@@ -122,6 +122,7 @@ export function NodeContextMenu({ children, id, type, actions, slideshow, skelet
         !readOnly && [type === 'image' && <Submenu key="edit" label={t('Edit')}>
             {skeleton && actions.imageEditing && <button type="button" role="menuitem" onClick={() => choose(actions.openSkeleton)}>{t('Edit skeleton')}</button>}
             {actions.imageEditing && !skeleton && <><button type="button" role="menuitem" onClick={() => choose(actions.cropImage)}>{t('Crop')}</button><button type="button" role="menuitem" onClick={() => choose(actions.resizeImage)}>{t('Resize…')}</button>{resized && <button type="button" role="menuitem" onClick={() => choose(actions.restoreImageSize)}>{t('Restore original size')}</button>}<button type="button" role="menuitem" onClick={() => choose(actions.maskImage)}>{masked ? t('Edit mask') : t('Mask')}</button>{masked && <button type="button" role="menuitem" onClick={() => choose(actions.removeMask)}>{t('Remove mask')}</button>}</>}
+            {actions.imageEditing && actions.store?.get().canSelectObject && <button type="button" role="menuitem" onClick={() => choose(actions.selectObject)}>{t('Select object')}</button>}
             <button type="button" role="menuitem" onClick={() => choose(actions.splitImage)}>{t('Split into panels…')}</button>
             {widened && <button type="button" role="menuitem" onClick={() => choose(actions.resetImageWidth)}>{t('Default card size')}</button>}
           </Submenu>,

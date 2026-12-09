@@ -14,13 +14,13 @@ const shown = ({ owner, invited, covers, requestCount, ...board }, role) => ({ .
 const email = value => { try { return normalizeEmail(value); } catch { return null; } };
 const callSource = value => ['agent', 'browser'].includes(value) ? value : null;
 // What a paid call made, as the Spending window groups it; anything else is stored as unknown.
-export const spendKinds = ['nano', 'gpt', 'describe', 'upscale', 'model3d', 'video', 'extract', 'layers', 'pose', 'controlnet', 'mocap', 'edit3d', 'retexture', 'rig', 'animate', 'uvunwrap', 'print3d', 'relief', 'convert3d'];
+export const spendKinds = ['nano', 'gpt', 'describe', 'upscale', 'model3d', 'video', 'extract', 'select', 'layers', 'pose', 'controlnet', 'mocap', 'edit3d', 'retexture', 'rig', 'animate', 'uvunwrap', 'print3d', 'relief', 'convert3d'];
 const spendKind = kind => spendKinds.includes(kind) ? kind : null;
 // Whose key a paid call ran on, for the Spending chart's split by bill; rows from before Nov 23 2026 have none.
 export const spendProviders = ['google', 'openai', 'fal', 'tripo', 'meshy', 'aimocap'];
 const spendProvider = provider => spendProviders.includes(provider) ? provider : null;
 // The provider of a row, or of an older row whose kind ran on one key only; older upscales and descriptions stay unknown.
-const providerOf = `COALESCE(provider, CASE kind WHEN 'nano' THEN 'google' WHEN 'layers' THEN 'google' WHEN 'gpt' THEN 'openai' WHEN 'model3d' THEN 'fal' WHEN 'video' THEN 'fal' WHEN 'extract' THEN 'fal' WHEN 'pose' THEN 'fal' WHEN 'controlnet' THEN 'fal' WHEN 'mocap' THEN 'aimocap' END)`;
+const providerOf = `COALESCE(provider, CASE kind WHEN 'nano' THEN 'google' WHEN 'layers' THEN 'google' WHEN 'gpt' THEN 'openai' WHEN 'model3d' THEN 'fal' WHEN 'video' THEN 'fal' WHEN 'extract' THEN 'fal' WHEN 'select' THEN 'fal' WHEN 'pose' THEN 'fal' WHEN 'controlnet' THEN 'fal' WHEN 'mocap' THEN 'aimocap' END)`;
 // An allowed entry: one email, or a whole domain written @example.com (a bare domain is read as one).
 const accessEntry = value => {
   if (typeof value !== 'string') return null;
@@ -295,6 +295,15 @@ export class Directory extends DurableObject {
     this.ctx.storage.sql.exec('INSERT OR REPLACE INTO key_pauses (provider, reason, since, until) VALUES (?, ?, ?, ?)', provider, pause.reason, pause.since, pause.until);
   }
   keyPaused(provider, now = Date.now()) { return provider && this.pausedKeys(now)[provider]; }
+
+  // One short window per account, shared by every board and both ways to select.
+  allowSelection(email, now = Date.now()) {
+    if (!this.selectionWindow || now - this.selectionWindow.at >= 1000) this.selectionWindow = { at: now, counts: new Map() };
+    const { counts } = this.selectionWindow, count = counts.get(email) || 0;
+    if (count >= 3) return false;
+    counts.set(email, count + 1);
+    return true;
+  }
 
   // Checks and reserves in one step, so two Generates at once cannot both pass a nearly used limit.
   // `images` is 0 for a description: it counts against the team's month, not the person's daily images.

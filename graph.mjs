@@ -1,3 +1,4 @@
+import { objectEditNanoOnly, staleObjectEdit, validateObjectEdit } from './src/object-edits.mjs';
 import { isVideo, videoTask, validateVideo, roleVideoInputs, videoModels, rolesForVideoInput, videoSpeeds } from './src/video-generation.mjs';
 import { maxVideoBytes } from './src/video-assets.mjs';
 import { isAnnotation, shiftArrow, validColor, validateAnnotation, validateAuthor, boardAuthor, annotationSize, canAttachStamp, detachMissingStampTargets, reconcileStampAttachments } from './src/annotations.mjs';
@@ -254,6 +255,8 @@ export const generationCapabilities = Object.freeze({
 // Why a stored setting is not used; the interface translates these.
 export const generationReasons = Object.freeze({
   nanoOnly: 'Only Nano Banana makes this shape.',
+  objectEdit: objectEditNanoOnly,
+  objectSvg: 'Object edits use image output.',
   masked: 'A masked edit keeps the shape of the image it changes.',
   codexSize: 'Codex picks the size (~1.5 MP). Add an Upscale node for 2K/4K.',
   nanoSize: 'Only Nano Banana makes 8K images.',
@@ -361,6 +364,7 @@ export function resolveGeneration(node, generator = generatorOf(node), { referen
     // GPT Image and Nano Banana's hard mask edit in place and keep the base's shape.
     const reason = !capabilities[key].includes(value) ? generationUnsupported(key, value)
       : key === 'imageSize' && value === '8K' && generator === generators.nanoBanana ? nano8kReason(requested)
+      : key === 'nanoOutput' && node.data.objectEdit ? generationReasons.objectSvg
       : key === 'background' && requested.nanoOutput === 'svg' && generator === generators.nanoBanana ? generationReasons.nanoBackground
       : key === 'aspectRatio' && mask && (generator === generators.gptImage || generator === generators.nanoBanana) ? generationReasons.masked : null;
     if (reason) unsupported[key] = reason; else applied[key] = value;
@@ -538,6 +542,10 @@ export function validateGraph(value) {
     if (node.type === 'image' && !assetPattern.test(node.data?.asset || '')) throw new Error('Invalid image asset.');
     if (node.type === 'image' && node.data.svg !== undefined && (typeof node.data.svg?.asset !== 'string' || !/^[\da-f-]{36}\.svg$/.test(node.data.svg.asset) || !Number.isSafeInteger(node.data.svg.bytes) || node.data.svg.bytes < 1)) throw new Error('Invalid SVG asset.');
     if (node.type === 'image') validateImageEdits(node.data);
+    if (node.data.objectEdit !== undefined) {
+      if (node.type !== 'text' || node.data.task !== undefined) throw new Error('Invalid object edit.');
+      validateObjectEdit(node.data.objectEdit);
+    }
     if (node.type === 'image' && node.data.caption !== undefined && (typeof node.data.caption !== 'string' || node.data.caption.length > 120)) throw new Error('Invalid image caption.');
     if (node.type === 'image' && node.data.aspect !== undefined && (!Number.isFinite(node.data.aspect) || node.data.aspect < 0.1 || node.data.aspect > 10)) throw new Error('Invalid image aspect.');
     if (node.type === 'image' && node.data.width !== undefined && (!Number.isFinite(node.data.width) || node.data.width < imageWidths.min || node.data.width > imageWidths.max)) throw new Error('Invalid image width.');
@@ -760,7 +768,14 @@ export function runInputs(graph, nodeId) {
   let number = 0;
   let images = ordered.flatMap(node => node.type === 'image' ? [{ ...imageReference(node), number: ++number }]
     : (node.type === 'text' ? node.data.template?.assets || [] : []).map((asset, index) => ({ asset, label: `${node.data.template.name} reference ${index + 1}` })));
-  if (isDescribe(target) || isVideo(target)) images = images.map(({ mask, ...image }) => image);
+  const edit = target.data.objectEdit;
+  if (edit) {
+    const source = images.find(image => image.nodeId && image.asset === edit.source);
+    if (!source) throw new Error(staleObjectEdit);
+    images = [source, ...images.filter(image => image !== source)].map(({ mask, ...image }, index) => index ? image : {
+      ...image, mask: { asset: edit.mask, marked: edit.marked, base: edit.base || edit.source, source: edit.source },
+    });
+  } else if (isDescribe(target) || isVideo(target)) images = images.map(({ mask, ...image }) => image);
   else {
     if (images.filter(image => image.mask).length > 1) throw new Error('Only one masked image per prompt. Remove the mask from the others or duplicate the node.');
     const stale = images.find(image => image.mask && image.mask.source !== image.asset);
@@ -802,9 +817,12 @@ const validRunInput = input => !!input && typeof input === 'object' && !Array.is
   && (input.template === undefined || (typeof input.template === 'string' && !!input.template.trim() && input.template.length <= 80));
 export function runInputRecord(graph, nodeId) {
   if (isVideo(graph.nodes.find(node => node.id === nodeId))) return runInputs(graph, nodeId).images.map(input => Object.fromEntries(['nodeId', 'asset', 'label', 'number', 'role', 'kind', 'duration'].filter(key => input[key] !== undefined).map(key => [key, input[key]]))).slice(0, maxRunInputs);
-  const { target, ordered, mainImage, models, videos } = runInputs(graph, nodeId), picturesOnly = isUpscale(target) || isModel3d(target) || isExtract(target) || isLayers(target) || isImageControl(target), masks = !picturesOnly && !isDescribe(target) && !isVideo(target);
+  const { target, ordered, mainImage, models, videos, images } = runInputs(graph, nodeId), picturesOnly = isUpscale(target) || isModel3d(target) || isExtract(target) || isLayers(target) || isImageControl(target), masks = !picturesOnly && !isDescribe(target) && !isVideo(target);
   if (models) return [...models.map(({ nodeId, asset, label, kind }) => ({ nodeId, asset, label, kind })), ...isMeshyTool(target) ? runInputs(graph, nodeId).images.map(({ nodeId, asset, label }) => ({ nodeId, asset, label: label.slice(0, 120) })) : []].slice(0, maxRunInputs);
   if (videos) return videos.map(input => Object.fromEntries(['nodeId', 'asset', 'label', 'kind', 'duration'].filter(key => input[key] !== undefined).map(key => [key, input[key]]))).slice(0, maxRunInputs);
+  if (target.data.objectEdit) return images.map(({ nodeId, asset, label, mask, number }) => nodeId
+    ? { nodeId, asset, label: label.slice(0, 120), number, ...(mask ? { mask: true } : {}) }
+    : { asset, label: label.slice(0, 120) }).slice(0, maxRunInputs);
   // Mirrors runInputs: connected image nodes, with the numbers the prompt used, and, except for an upscale or 3D model,
   // the references of custom nodes.
   let number = 0;
@@ -826,6 +844,7 @@ export const promptText = node => [node.data.template?.instructions.trim() ? `Cu
 
 export function collectInputs(graph, nodeId, { maskInput = false } = {}) {
   const { target, ordered, images, context } = runInputs(graph, nodeId);
+  if (target.data.objectEdit && target.data.generator !== generators.nanoBanana) throw new Error(objectEditNanoOnly);
   if (isRetopo(target)) return { prompt: '', images: [], snapshot: structuredClone(ordered), target: structuredClone(target), task: retopoTask };
   if (isMeshyTool(target)) return { prompt: '', images: [], snapshot: structuredClone(ordered), target: structuredClone(target), task: meshyToolTask };
   if (isMocap(target)) return { prompt: '', images: [], snapshot: structuredClone(ordered), target: structuredClone(target), task: mocapTask };

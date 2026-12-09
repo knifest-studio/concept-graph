@@ -27,3 +27,19 @@
 .image-node:hover .image-mask-preview, .image-node:focus-within .image-mask-preview, .collapsed-node-image-card:hover .image-mask-preview, .react-flow__node.selected .image-mask-preview { opacity: 1; }
 .collapsed-node-image-card .image-mask-badge { right: 4px; top: 4px; font-size: 9px; padding: 0 3px; }
 @media (max-width: 700px) { .image-editor-toolbar { padding: 10px; gap: 8px; }.image-editor-area { margin: 18px; }.image-editor-actions { margin-left: 0; }.image-editor-footer { padding: 8px 12px; } }
+.object-stage { cursor: crosshair; }
+.object-moving { cursor: grab; }
+.object-moving:active { cursor: grabbing; }
+.object-tint, .object-ghost { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.object-spinner, .object-cursor { position: absolute; width: 17px; height: 17px; border: 2px solid #fff9; border-radius: 50%; pointer-events: none; transform: translate(-50%, -50%); }
+.object-spinner { border-top-color: #e628b4; animation: object-spin .65s linear infinite; }
+.object-cursor { border-color: #e628b4; box-shadow: 0 0 0 1px white; }
+@keyframes object-spin { to { transform: translate(-50%, -50%) rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .object-spinner { animation: none; } }
+.object-actions { position: absolute; z-index: 1; width: max-content; max-width: min(440px, calc(100vw - 48px)); display: grid; gap: 6px; padding: 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg, #151519); box-shadow: 0 4px 18px #0005; cursor: default; }
+.object-chips, .object-fields { display: flex; flex-wrap: wrap; gap: 4px; }
+.object-actions button { min-height: 29px; padding: 4px 8px; font-size: 12px; }
+.object-actions button[aria-pressed="true"] { border-color: #e628b4; background: #e628b426; }
+.object-fields { justify-content: flex-end; }
+.object-fields input { min-width: 0; flex: 1; color: inherit; background: transparent; border: 1px solid var(--border); border-radius: 5px; padding: 4px 6px; }
+.object-fields input[type="color"] { flex: 0 0 34px; padding: 2px; }

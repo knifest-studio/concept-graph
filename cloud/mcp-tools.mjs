@@ -1,3 +1,5 @@
+import { objectActions, objectEditNanoOnly, staleObjectEdit } from '../src/object-edits.mjs';
+import { discardObjectEdit, prepareObjectEdit } from './segment.mjs';
 import { isVideo, videoTask, videoModels, videoRoles, clipRoles, videoAspects, videoResolutions, videoSpeeds, rolesForVideoInput, roleVideoInputs, resolveVideo } from '../src/video-generation.mjs';
 import { maxMeshyPrompt, meshInputModes, meshPoses, meshResolutions, meshTextures, meshViews, meshyDetails, meshyTextureResolutions, model3dCounts, model3dDefaults, model3dReasons, model3dVersions, modelerOf, modelSpecs, newModeler, resolveModel3d, rodinTiers, model3dVersionSpecs } from '../src/model3d-generation.mjs';
 import { isRetopo, retopoTask, retopoDefaults, retopoPresets, retopoProviders, retopoVersions, retopoTopologies, retopoResolutions, maxRetopoModels, resolveRetopo } from '../src/retopo-generation.mjs';
@@ -261,7 +263,7 @@ function addNode(ctx, type, data, page, where, { author = true } = {}) {
 }
 const node = (ctx, nodeId) => ensure(ctx.graph.nodes, [nodeId], 'Node').get(nodeId);
 const centre = item => { const { width, height } = sizeOf(item); return { x: item.position.x + width / 2, y: item.position.y + height / 2 }; };
-function setGenerator(data, value) { if (Object.values(generators).includes(value)) data.generator = value; else delete data.generator; }
+function setGenerator(data, value) { if (data.objectEdit && value !== generators.nanoBanana) fail(objectEditNanoOnly); if (Object.values(generators).includes(value)) data.generator = value; else delete data.generator; }
 function setVariants(data, value) { if (value > 1) data.variants = value; else delete data.variants; }
 // What the agent reads: every item with its page, and nodes with the size the canvas gives them before measuring.
 const shownNode = (item, pages) => ({ ...item, page: nodePage(item, pages), size: sizeOf(item) });
@@ -439,6 +441,22 @@ define('add_image_node', 'Put an uploaded image on the board, e.g. as a referenc
     const { args } = ctx, { aspect, pixels } = ctx.prepared;
     return addNode(ctx, 'image', { asset: args.asset, label: args.label || 'Reference image', caption: uniqueImageName(ctx.graph.nodes, args.caption?.trim() || imageName({ data: { label: args.label } })), ...(aspect ? { aspect } : {}), ...(pixels ? { pixels } : {}) }, targetPage(ctx.graph, args.pageId), args.position);
   } });
+define('edit_object', 'Select an object by a point in the original image, then start a masked Nano Banana edit. Use get_image to locate the object and use coordinates in the original file. Selection costs $0.005 on the team fal.ai key with no daily image used; the Nano Banana run uses its normal quota. Returns promptId, runId and a normalized selection box. Poll get_run. To move an object, write a normal prompt.',
+  { imageId: itemId, x: integer('Original image x in pixels from the left', { minimum: 0 }), y: integer('Original image y in pixels from the top', { minimum: 0 }),
+    action: choice('What to change', objectActions.filter(action => action !== 'move')), value: text('Font, hex colour, material or custom instruction; omit for remove', { minLength: 1, maxLength: 300 }) }, ['imageId', 'x', 'y', 'action'], {
+    work: (env, args, source, room, user) => prepareObjectEdit(env, args, source, user),
+    discard: discardObjectEdit,
+    run: ctx => {
+      const { args, graph, prepared } = ctx, source = node(ctx, args.imageId);
+      if (source.type !== 'image' || source.data.asset !== prepared.data.objectEdit.source) fail(staleObjectEdit);
+      const page = targetPage(graph, undefined, [source.id]);
+      const where = openSpot(pageContent(graph, page), { x: source.position.x + sizeOf(source).width + 90, y: source.position.y });
+      const { nodeId: promptId } = addNode(ctx, 'text', prepared.data, page, where, { author: false });
+      const edge = { id: id(), source: source.id, target: promptId };
+      graph.nodes = nameImageConnections(graph.nodes, graph.edges, [edge]); graph.edges.push(edge);
+      return { promptId, box: prepared.box };
+    },
+  });
 define('split_image', 'Cut an image node, such as a storyboard, into a rows × columns grid of separate images, as Split into panels does on the board. With trim (the default) the plain gutters, outer margin and caption lines between panels are dropped. Each panel becomes an image node named after the image (e.g. "Storyboard 1"), placed beside it in the sheet\'s layout and grouped into a folded slideshow in reading order; the image itself stays. Look at it with get_image first to count the rows and columns. No generator access or cost. A Split grid node (add_split_node) keeps a grid on the board for several images and runs again with start_run.',
   { nodeId: itemId, rows: integer(`Rows of panels, 1–${maxSplitSide}`, { minimum: 1, maximum: maxSplitSide }), columns: integer(`Columns of panels, 1–${maxSplitSide}`, { minimum: 1, maximum: maxSplitSide }),
     trim: boolean('Drop plain gutters, the outer margin and caption lines between panels (default true)'), position: object({ x: number('Canvas x'), y: number('Canvas y') }, ['x', 'y'], { description: 'Top-left corner of the panels. Omitted, they go to the nearest free space right of the image' }) }, ['nodeId', 'rows', 'columns'], {

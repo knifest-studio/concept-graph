@@ -1,3 +1,4 @@
+import { objectEditNanoOnly, staleObjectEdit } from './object-edits.mjs';
 import { PromptHeightHandle, ShowFullPrompt, hiddenBelow, textHeights } from './PromptHeight.jsx';
 import { videoFile, videoMetadata, videoPoster } from './video-upload.mjs';
 import { VideoPrompt, VideoNode as VideoCard } from './VideoNode.jsx';
@@ -233,9 +234,10 @@ function ExpandedTextNode({ id, data, selected }) {
   const changeText = value => { setDraft(value); if (!edited.current) { canvas.checkpoint(); edited.current = true; } canvas.editText(id, value); };
   const dictation = usePromptDictation(editor, draft, changeText, canvas.dictationLanguage, canvas);
   const nano = { selectable: view.nanoSelectable, ready: view.nanoReady, note: view.nanoNote, requestable: view.nanoRequestable, budget: view.nanoBudget }, gpt = { selectable: view.gptSelectable, ready: view.gptReady, note: view.gptNote, budget: view.gptBudget };
-  const offered = promptGenerators({ cloud, describe, codexReady: view.codexReady, known: view.known, nano, gpt });
+  const offered = promptGenerators({ cloud, describe, codexReady: view.codexReady, known: view.known, nano, gpt, objectEdit: !!data.objectEdit });
   // Keep a running model visible if access or the helper changes while another model is generating.
-  const models = withReferenceCaps(offered.models, view.images + (data.template?.assets?.length || 0));
+  const references = view.images + (data.template?.assets?.length || 0);
+  const models = data.objectEdit ? [...withReferenceCaps(offered.models.slice(0, 1), references), ...offered.models.slice(1)] : withReferenceCaps(offered.models, references);
   for (const [generator, run] of view.modelRuns || []) if (busy(run) && !models.some(model => model.generator === generator)) models.push({ generator, name: generator === codexGenerator ? 'Codex' : generator === generators.gptImage ? describe ? 'GPT' : 'GPT Image' : describe ? 'Gemini' : 'Nano Banana', disabled: true });
   const modelViews = Object.fromEntries(models.map(({ generator }) => [generator, runView({ modelRuns: new Map([[id, view.modelRuns]]), starting: view.startingKeys, now: view.now }, id, generator)]));
   const failure = [...(view.modelRuns?.values() || [])].filter(failedRun).sort((a, b) => String(b.finishedAt || b.startedAt || b.createdAt || '').localeCompare(String(a.finishedAt || a.startedAt || a.createdAt || '')))[0];
@@ -278,7 +280,7 @@ function ExpandedTextNode({ id, data, selected }) {
     {dictation.error && <div className="node-error nodrag" role="alert">{dictation.error}</div>}
     {/* The variant counts and the generation settings chip. Codex gets the count as a strict rule in its request. */}
     {!describe && <div className="variant-row nodrag"><VariantRow id={id} variants={data.variants || 1} choose={canvas.setVariants} disabled={view.readOnly} compact/>
-      <GenerationSettings id={id} data={data} generator={cloud ? generatorOf({ data }) : codexGenerator} models={models.map(model => model.generator)} readOnly={view.readOnly} references={view.images} cloud={cloud} change={canvas.setGenerationSettings}/></div>}
+      <GenerationSettings id={id} data={data} generator={cloud ? generatorOf({ data }) : codexGenerator} models={data.objectEdit ? [generators.nanoBanana] : models.map(model => model.generator)} readOnly={view.readOnly} references={view.images} cloud={cloud} change={canvas.setGenerationSettings}/></div>}
     <GeneratorButtons id={id} {...offered} models={models} settings={describe ? undefined : Object.fromEntries(models.map(({ generator }) => [generator, settingsSummary({ id, type: 'text', data }, generator)]))} runs={modelViews} canRun={canRun} readOnly={view.readOnly} userName={view.userName} cloud={cloud} describe={describe} run={canvas.run} cancel={canvas.cancel} fix={canvas.fixReadiness} request={canvas.requestAccess} nano={nano} gpt={gpt} buttonRef={generateButton} highlight={view.highlight}/>
     {view.inputs && <div className="node-inputs">{t('Inputs: {inputs}', { inputs: view.inputs })}</div>}
     {failure && <div className="node-error nodrag">{failureName} · {t(failure.error)}{!cloud && <button type="button" className="run-details-link" onClick={() => canvas.openRunDetails(failure.id)}>{t('View run details')}</button>}</div>}
@@ -1129,6 +1131,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const video = videoState(cloudSession?.nano?.video, cloudSession?.nano), videoRef = useRef(video); videoRef.current = video;
   const mocap = mocapState(cloudSession?.nano?.mocap, cloudSession?.nano), mocapRef = useRef(mocap); mocapRef.current = mocap;
   const model3d = nanoState(cloudSession?.nano?.model3d, model3dTask, cloudSession?.nano), model3dRef = useRef(model3d); model3dRef.current = model3d;
+  const canSelectObject = !!(cloud && !readOnly && cloudSession?.nano?.fal && cloudSession.nano.allowed);
   const extract = extractState(cloudSession?.nano), extractRef = useRef(extract); extractRef.current = extract;
   const imageControl = { [controlnetTask]: imageControlState(cloudSession?.nano) };
   const imageControlRef = useRef(imageControl); imageControlRef.current = imageControl;
@@ -1931,10 +1934,10 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
       uploads.current--; setUploading(uploads.current > 0); if (added.length) requestAnimationFrame(() => revealCreated(added.at(-1))); }
   };
   const editImage = (nodeId, mode) => {
-    if (!cloud || readOnlyRef.current || mcpLocked.current || !loaded || switchingRef.current) return;
+    if (!cloud || readOnlyRef.current || mcpLocked.current || !loaded || switchingRef.current || (mode === 'select' && !canSelectObject)) return;
     const node = nodeRef.current.find(node => node.id === nodeId && node.type === 'image');
     // A mask is painted on the image at its current size; resizing it would leave the mask behind.
-    if (node?.data.poseMap) { openSkeleton(nodeId); return; }
+    if (node?.data.poseMap && mode !== 'select') { openSkeleton(nodeId); return; }
     if (node && mode === 'resize' && node.data.mask) { notify(t('Remove the mask before resizing this image.')); return; }
     if (node) setImageEdit({ node: { id: node.id, data: structuredClone(node.data) }, mode, returnFocus: document.activeElement });
   };
@@ -2075,6 +2078,25 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     }
     markDirty();
     if (prompt) { setViewId(null); focusNode(prompt.id, 'text', false, true); guide.report({ type: 'variation' }); }
+  };
+  const segmentImage = async (point, signal) => {
+    await saveNow();
+    if (signal.aborted) throw signal.reason;
+    try { return await cloudSession.jobs.segment(point, signal); }
+    finally { cloudSession.refreshNano?.(); }
+  };
+  const applyObjectEdit = data => {
+    if (!alive.current || readOnlyRef.current || mcpLocked.current || switchingRef.current) throw new Error(t('You can only view this board. Ask its owner for edit access.'));
+    syncCloud();
+    const source = nodeRef.current.find(node => node.id === imageEdit.node.id && node.type === 'image');
+    if (!source || source.data.asset !== data.objectEdit.source || nodePage(source, pagesRef.current) !== activePageRef.current) throw new Error(t(staleObjectEdit));
+    if (nodeRef.current.length >= maxNodes) throw new Error(t('Canvas is too large.'));
+    const prompt = addText(promptSpot(source.id), data.text, null, data, 'prompt-from-this');
+    const edge = { id: id(), source: source.id, target: prompt.id };
+    putNodes(current => nameImageConnections(current, edgeRef.current, [edge]));
+    putEdges(current => [...current, edge]); effects.createEdges([edge.id], [edge.target]); markDirty();
+    setViewId(null);
+    void runAction.current(prompt.id, null, undefined, generators.nanoBanana);
   };
   const removeMask = nodeId => {
     if (!cloud || readOnlyRef.current || mcpLocked.current || !loaded || switchingRef.current) return;
@@ -2653,6 +2675,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const setGenerator = (nodeId, generator, undo = true) => {
     const node = nodeRef.current.find(item => item.id === nodeId);
     if (mcpLocked.current || node?.type !== 'text' || (node.data.generator || null) === (generator || null)) return;
+    if (node.data.objectEdit && generator !== generators.nanoBanana) return;
     const site = generator && (generator === generators.gptImage ? gptRef.current : nanoRef.current);
     if (site && !site.selectable) { inform(site.note, 'generator_unavailable'); cloudSession?.refreshNano?.(); return; }
     if (undo) checkpoint();
@@ -3208,13 +3231,14 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (original?.data.task === 'split') { runSplit(nodeId, event); return; }
     generator = cloud ? generator === undefined ? resumeIntent?.generator ?? generatorOf(original) : generator || codexGenerator : codexGenerator;
     if (cloud && [upscaleTask, model3dTask, retopoTask, mocapTask, meshyToolTask, 'video', 'extract', 'layers', 'controlnet'].includes(original?.data.task)) generator = generators.nanoBanana;
+    if (original?.data.objectEdit && generator !== generators.nanoBanana) { notify(t(objectEditNanoOnly)); return; }
     const key = generationKey(nodeId, generator);
     if (generationStarting.current.has(key) || resizingReferences.current) return;
     if (cloud && generatorKind(original?.data) && generatorOf(original) !== generator) setGenerator(nodeId, generator === codexGenerator ? null : generator, false);
     const graph = withGenerator(currentGraph(), nodeId, generator), runNode = graph.nodes.find(node => node.id === nodeId);
     let requested;
     try { requested = { ...generationIntent(graph, boardId, nodeId), generator }; }
-    catch (error) { notify(error.message); return; }
+    catch (error) { notify(t(error.message)); return; }
     if (graph.runs?.some(run => run.nodeId === nodeId && busy(run) && (!cloud || [upscaleTask, model3dTask, retopoTask, mocapTask, meshyToolTask, 'video', 'extract', 'layers', 'controlnet'].includes(runNode?.data.task) || (run.provider || codexGenerator) === generator))) return;
     const nanoRun = cloud && usesSiteGenerator(runNode?.data);
     const site = video ? videoRef.current : runNode?.data.task === mocapTask ? mocapRef.current : [model3dTask, retopoTask, meshyToolTask].includes(runNode?.data.task) ? model3dRef.current : runNode?.data.task === 'extract' ? extractRef.current : runNode?.data.task === 'controlnet' ? imageControlRef.current.controlnet : generator === generators.gptImage ? gptRef.current : nanoRef.current;
@@ -3751,7 +3775,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   // re-renders no card by itself; changing values reach cards through the canvas store below.
   const latest = useRef(null);
   const rename = value => { if (value === null || !readOnlyRef.current) setRenaming(value); };
-  latest.current = { cropImage: nodeId => editImage(nodeId, 'crop'), maskImage: nodeId => editImage(nodeId, 'mask'), resizeImage: nodeId => editImage(nodeId, 'resize'), splitImage, restoreImageSize, removeMask, renameGroup: rename, renameSection: rename, editGroup, editSection, unwrapSection, wrapInSection, sectionResizeStart, sectionResizeEnd, editAnnotation, discardText, removeNode: nodeId => removeNodes([nodeId]), resetImageWidth: nodeId => { if (mcpLocked.current || readOnlyRef.current || nodeRef.current.find(node => node.id === nodeId)?.data.width === undefined) return; checkpoint(); putNodes(current => current.map(node => { if (node.id !== nodeId) return node; const { width, ...data } = node.data; return { ...node, data }; })); markDirty(); }, fixReadiness, promptFrom, describeImage: imageId => addDescribe([imageId]), upscaleImage: imageId => addUpscale([imageId]), model3dImage: imageId => addModel3d([imageId]), videoImage: imageId => addVideo([imageId]), setVideo, setVideoSpeed, setVideoRole, disconnectVideo, learnVideoMetadata, setModeler, setModel3d, setMeshView, disconnectModel3d: disconnectVideo, splitGridImage: imageId => addSplit([imageId]), extractImage: imageId => addImageTask(extractTask, [imageId]), layersImage: imageId => addImageTask(layersTask, [imageId]), poseImage: imageId => addImageTask(poseTask, [imageId]), controlnetImage: imageId => addImageTask(controlnetTask, [imageId]), setExtract, setImageControl, setControlWeight:(id, source, weight) => setControlInput(id, source, 'controlWeights', weight), setControlRole:(id, source, role) => setControlInput(id, source, 'controlRoles', role), openSkeleton, setSplit, disconnectSplit: disconnectVideo, setRetopo, retopoModel: modelId => addRetopo([modelId]), convertModel: cloud ? convertModel : undefined, setMeshyTool, meshyToolModel: modelId => addMeshyTool([modelId]), setMocap, mocapVideo: videoId => addMocap([videoId]), saveModelView, turnModel, focusModelSource: id => { const source = nodeRef.current.find(node => node.id === id && ['image', 'video'].includes(node.type)); if (source) { setModelView(null); focusNode(id, source.type); } }, openModel: (id, orbit) => setModelView({ id, orbit }), setUpscale, openRunDetails, checkpoint, cancelCaption, copyImage, copyNodeId,
+  latest.current = { selectObject: nodeId => editImage(nodeId, 'select'), cropImage: nodeId => editImage(nodeId, 'crop'), maskImage: nodeId => editImage(nodeId, 'mask'), resizeImage: nodeId => editImage(nodeId, 'resize'), splitImage, restoreImageSize, removeMask, renameGroup: rename, renameSection: rename, editGroup, editSection, unwrapSection, wrapInSection, sectionResizeStart, sectionResizeEnd, editAnnotation, discardText, removeNode: nodeId => removeNodes([nodeId]), resetImageWidth: nodeId => { if (mcpLocked.current || readOnlyRef.current || nodeRef.current.find(node => node.id === nodeId)?.data.width === undefined) return; checkpoint(); putNodes(current => current.map(node => { if (node.id !== nodeId) return node; const { width, ...data } = node.data; return { ...node, data }; })); markDirty(); }, fixReadiness, promptFrom, describeImage: imageId => addDescribe([imageId]), upscaleImage: imageId => addUpscale([imageId]), model3dImage: imageId => addModel3d([imageId]), videoImage: imageId => addVideo([imageId]), setVideo, setVideoSpeed, setVideoRole, disconnectVideo, learnVideoMetadata, setModeler, setModel3d, setMeshView, disconnectModel3d: disconnectVideo, splitGridImage: imageId => addSplit([imageId]), extractImage: imageId => addImageTask(extractTask, [imageId]), layersImage: imageId => addImageTask(layersTask, [imageId]), poseImage: imageId => addImageTask(poseTask, [imageId]), controlnetImage: imageId => addImageTask(controlnetTask, [imageId]), setExtract, setImageControl, setControlWeight:(id, source, weight) => setControlInput(id, source, 'controlWeights', weight), setControlRole:(id, source, role) => setControlInput(id, source, 'controlRoles', role), openSkeleton, setSplit, disconnectSplit: disconnectVideo, setRetopo, retopoModel: modelId => addRetopo([modelId]), convertModel: cloud ? convertModel : undefined, setMeshyTool, meshyToolModel: modelId => addMeshyTool([modelId]), setMocap, mocapVideo: videoId => addMocap([videoId]), saveModelView, turnModel, focusModelSource: id => { const source = nodeRef.current.find(node => node.id === id && ['image', 'video'].includes(node.type)); if (source) { setModelView(null); focusNode(id, source.type); } }, openModel: (id, orbit) => setModelView({ id, orbit }), setUpscale, openRunDetails, checkpoint, cancelCaption, copyImage, copyNodeId,
     // The card's Download saves the image as shown, at full size: a resized copy's original, never the smaller copy.
     downloadNodeImage: nodeId => { const node = nodeRef.current.find(item => item.id === nodeId && item.type === 'image'); if (node?.data.asset) downloadImage(downloadAsset(node), imageName(node)); },
     hasNodeSvg: id => !!nodeRef.current.find(node => node.id === id)?.data.svg?.asset,
@@ -3814,7 +3838,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     }
     return new Map([...sources].map(([id, assets]) => [id, [...new Set(assets)].sort().join(' ')]));
   }, [nodes, edges]);
-  const canvasState = { upscaleSources, videoInputs, model3dInputs, retopoInputs, meshyToolInputs, mocapInputs, mocapReady: mocap.ready, mocapNote: mocap.note, videoIds, splitInputs, extractInputs, imageControl, splitting, videoReady: video.ready, videoNote: video.note, imageIds, modelViewIds, latestRun: lookups.latestRun, modelRuns: lookups.modelRuns, activeNodes: lookups.activeNodes, nanoKnown: !!cloudSession?.nano, codexReady: codexReadiness.key === 'ready', runById: lookups.runById, now, starting, focusId, focusControl, highlight, renaming, readinessKey: readiness.key, readinessAction: readiness.action,
+  const canvasState = { canSelectObject, upscaleSources, videoInputs, model3dInputs, retopoInputs, meshyToolInputs, mocapInputs, mocapReady: mocap.ready, mocapNote: mocap.note, videoIds, splitInputs, extractInputs, imageControl, splitting, videoReady: video.ready, videoNote: video.note, imageIds, modelViewIds, latestRun: lookups.latestRun, modelRuns: lookups.modelRuns, activeNodes: lookups.activeNodes, nanoKnown: !!cloudSession?.nano, codexReady: codexReadiness.key === 'ready', runById: lookups.runById, now, starting, focusId, focusControl, highlight, renaming, readinessKey: readiness.key, readinessAction: readiness.action,
     nanoSelectable: nano.selectable, nanoReady: nano.ready, nanoNote: nano.note, nanoShort: nano.short, nanoRequestable: nano.requestable, nanoBudget: nano.budget, falReady: nano.fal, model3dReady: model3d.ready, model3dNote: model3d.note, extractReady: extract.ready, extractNote: extract.note, model3dTripo: cloudSession?.nano?.model3d?.tripo === true, model3dMeshy: cloudSession?.nano?.model3d?.meshy === true, gptSelectable: gpt.selectable, gptReady: gpt.ready, gptNote: gpt.note, gptShort: gpt.short, gptBudget: gpt.budget, userName: cloudSession?.user?.name, inputs: inputs.counts, templates, readOnly, effectNodes: effects.nodes, pending: effects.pending, pendingIds: [...effects.pending.keys()].join(' '), crowded, waitingVideos: waiting.enabled, reducedMotion: waiting.reducedMotion };
   const [canvasStore] = useState(() => createCanvasStore({ detail: 'full', ...canvasState }));
   const [canvas] = useState(() => ({ ...latestCommands(latest), store: canvasStore, dictationLanguage, upscale: cloud, extract: cloud, imageEditing: cloud, model3d: cloud, video: cloud, nodeLinks: !!cloudSession }));
@@ -3959,13 +3983,13 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
             {node.data.template.instructions && <p>{node.data.template.instructions}</p>}
             {node.data.template.assets?.length > 0 && <div className="run-inputs">{node.data.template.assets.map((asset, index) => <img key={`${asset}-${index}`} src={assetUrl(asset)} referrerPolicy="no-referrer" crossOrigin={hosted ? 'anonymous' : undefined} alt={t('{name} reference {number}', { name: node.data.template.name, number: index + 1 })} loading="lazy"/>)}</div>}
           </div>)}</>}
-        <div className="lightbox-actions">{cloud && !readOnly && <><button type="button" onClick={() => editImage(viewNode.id, 'crop')}>{t('Crop')}</button><button type="button" onClick={() => editImage(viewNode.id, 'mask')}>{viewNode.data.mask ? t('Edit mask') : t('Mask')}</button><button type="button" onClick={() => editImage(viewNode.id, 'resize')}>{t('Resize…')}</button></>}{!readOnly && <button type="button" onClick={() => splitImage(viewNode.id)}>{t('Split into panels…')}</button>}{viewNode.data.svg?.asset && <button type="button" onClick={() => downloadImage(viewNode.data.svg.asset, imageName(viewNode))}>{t('Download SVG')}</button>}<button data-tooltip={t('Download original image')} onClick={() => downloadImage(originalAsset(viewNode.data))}><Icon name="download" size={17}/> {t('Download original')}</button></div>
+        <div className="lightbox-actions">{cloud && !readOnly && <><button type="button" onClick={() => editImage(viewNode.id, 'crop')}>{t('Crop')}</button><button type="button" onClick={() => editImage(viewNode.id, 'mask')}>{viewNode.data.mask ? t('Edit mask') : t('Mask')}</button><button type="button" onClick={() => editImage(viewNode.id, 'resize')}>{t('Resize…')}</button>{canSelectObject && <button type="button" onClick={() => editImage(viewNode.id, 'select')}>{t('Select object')}</button>}</>}{!readOnly && <button type="button" onClick={() => splitImage(viewNode.id)}>{t('Split into panels…')}</button>}{viewNode.data.svg?.asset && <button type="button" onClick={() => downloadImage(viewNode.data.svg.asset, imageName(viewNode))}>{t('Download SVG')}</button>}<button data-tooltip={t('Download original image')} onClick={() => downloadImage(originalAsset(viewNode.data))}><Icon name="download" size={17}/> {t('Download original')}</button></div>
       </div>
     </div></div>}
   </div>{resizeRecovery && <div className="toast resize-recovery" role="status" ref={keepToastRoom}><span>{t(resizeRecovery.message)}</span> <button type="button" aria-label={t('Resize all and generate')} disabled={uploading || starting || readOnly} onClick={resizeAllAndGenerate}>{t('Resize all and generate')}</button></div>}{uploading && !toast && !resizeRecovery && <div className="toast" role="status" ref={keepToastRoom}>{t('Uploading files…')}</div>}{imageEdit && !readOnly && (imageEdit.mode === 'split' ? <StoryboardSplitDialog key={`${imageEdit.node.id}:split`} {...imageEdit} assetUrl={assetUrl} upload={uploadEdit} onApply={applySplit} onClose={() => setImageEdit(null)}/>
     : cloud && imageEdit.mode === 'pose' ? <React.Suspense fallback={<div className="board-modal" role="status">{t('Loading…')}</div>}><PoseEditor key={imageEdit.node.id} {...imageEdit} assetUrl={assetUrl} onApply={applyPose} onClose={() => setImageEdit(null)}/></React.Suspense>
     : imageEdit.mode === 'resize' ? <ResizeDialog key={`${imageEdit.node.id}:resize`} {...imageEdit} assetUrl={assetUrl} upload={uploadEdit} onApply={applyImageEdit} onClose={() => setImageEdit(null)}/>
-    : <ImageEditor key={`${imageEdit.node.id}:${imageEdit.mode}`} {...imageEdit} assetUrl={assetUrl} upload={uploadEdit} onApply={applyImageEdit} onClose={() => setImageEdit(null)}/>)} {mcpBusy && <div className="toast" role="status" ref={keepToastRoom}>{t('Synchronizing the board with the agent…')}</div>}<ButtonHelp/></CanvasContext.Provider>;
+    : <ImageEditor key={`${imageEdit.node.id}:${imageEdit.mode}`} {...imageEdit} assetUrl={assetUrl} upload={uploadEdit} segment={segmentImage} onApply={imageEdit.mode === 'select' ? applyObjectEdit : applyImageEdit} onClose={() => setImageEdit(null)}/>)} {mcpBusy && <div className="toast" role="status" ref={keepToastRoom}>{t('Synchronizing the board with the agent…')}</div>}<ButtonHelp/></CanvasContext.Provider>;
 }
 
 const helperBuilds = [

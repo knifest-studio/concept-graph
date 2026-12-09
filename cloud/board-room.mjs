@@ -1,3 +1,5 @@
+import { objectEditNanoOnly } from '../src/object-edits.mjs';
+import { imageAssets } from '../src/image-edits.mjs';
 import { isVideo, resolveVideo, videoInput, videoModels } from '../src/video-generation.mjs';
 import { model3dInput, model3dOutputSettings } from '../src/model3d-generation.mjs';
 import { isRetopo, retopoTask, retopoOutputSettings } from '../src/retopo-generation.mjs';
@@ -471,6 +473,7 @@ export class BoardRoom extends YServer {
     if (isPose(target)) return { error: browserPreprocessorMessage, status: 400 };
     const retopo = isRetopo(target), tool = isMeshyTool(target), mocap = isMocap(target), model3d = isModel3d(target) || retopo || tool, video = isVideo(target), extract = isExtract(target), layers = isLayers(target), control = isImageControl(target), special = isUpscale(target) || model3d || mocap || video || extract || layers || control;
     const graph = generator === undefined || special ? saved : withGenerator(saved, nodeId, generator), node = graph.nodes.find(item => item.id === nodeId);
+    if (node?.data.objectEdit && node.data.generator !== generators.nanoBanana) return { error: objectEditNanoOnly, status: 400 };
     const gpt = !special && node?.data.generator === generators.gptImage, name = mocap ? 'Mocap' : video ? 'Video generation' : model3d ? '3D generation' : extract ? 'Extract' : layers ? 'Layers' : control ? 'ControlNet' : gpt ? isDescribe(node) ? 'GPT' : 'GPT Image' : isDescribe(node) ? 'Gemini' : 'Nano Banana';
     const settings = gpt ? gptImageSettings(this.env) : nanoSettings(this.env);
     // Older pages omit the provider; new clicks carry it independently of subsequent changes to the default.
@@ -550,7 +553,7 @@ export class BoardRoom extends YServer {
         : model3d ? { ...(retopo ? { task: retopoTask, retopoProvider: resolved.provider } : tool ? { task: meshyToolTask, meshyOp: resolved.op } : { task: 'model3d', modeler: resolved.modeler }), outputCount: calls * (resolved.outputs || 1), settings: { requested: resolved.requested, applied: resolved.applied, unsupported: resolved.unsupported } }
         : describe ? { task: 'describe' } : request.upscale ? { task: 'upscale', scale: request.scale } : request.extract ? { task: 'extract', ...(request.mode === 'box' ? { extractMode: 'box' } : {}) }
         : layers ? { task: layersTask } : control ? { task: node.data.task, outputCount: calls * request.count, controlMode: request.mode, controlMap: request.map, controlStrength: request.strength, controlCount: request.count, ...(node.data.controlSeed !== undefined ? {controlSeed:node.data.controlSeed} : {}), ...(node.data.controlRoles ? { controlRoles:node.data.controlRoles } : {}), ...(request.combined ? {controlCombine:true} : {}), ...(request.combined || request.sources.some(source => source.mode === 'reference') ? { controlWeights:Object.fromEntries(request.images.map((image, i) => [image.nodeId,request.sources[i].strength])) } : {}) } : {};
-      const run = { id: crypto.randomUUID(), nodeId, ...runSummary(graph, request.target), inputs, provider: gpt ? generators.gptImage : generators.nanoBanana, model: mocap ? mocapModel : video ? request.generation.endpoint : model3d ? resolved.endpoint : request.extract ? extractModel : control ? request.model : request.upscale ? upscaleModels[request.upscaler] : describe ? gpt ? gptDescribeModel : describeModel : gpt ? gptImageModel : nanoModel, ...(startView(view) ? { view: startView(view) } : {}), status: 'queued', by: boardAuthor(requester) || { name: 'Teammate' }, startedAt: timestamp(), ...(calls > 1 && variants ? { variants: calls } : {}), variantsStarted: 0,
+      const run = { id: crypto.randomUUID(), nodeId, ...runSummary(graph, request.target), ...(node.data.objectEdit ? { target: node } : {}), inputs, provider: gpt ? generators.gptImage : generators.nanoBanana, model: mocap ? mocapModel : video ? request.generation.endpoint : model3d ? resolved.endpoint : request.extract ? extractModel : control ? request.model : request.upscale ? upscaleModels[request.upscaler] : describe ? gpt ? gptDescribeModel : describeModel : gpt ? gptImageModel : nanoModel, ...(startView(view) ? { view: startView(view) } : {}), status: 'queued', by: boardAuthor(requester) || { name: 'Teammate' }, startedAt: timestamp(), ...(calls > 1 && variants ? { variants: calls } : {}), variantsStarted: 0,
         ...runSettings(generation), ...task };
       run.createdAt = run.startedAt;
       // The prompt may have been deleted while the quota was checked.
@@ -582,6 +585,12 @@ export class BoardRoom extends YServer {
 
   // Worker RPC for an agent connected over MCP; the Worker has checked the person's role. A tool reads and changes the
   // board in one turn, so no other edit lands in between, and the board is saved at once in case nobody is connected.
+  async usesImageAsset(asset, client, clock) {
+    if (!await this.caughtUp(client, clock)) return null;
+    return readCloudGraph(this.document).nodes.some(node => imageAssets(node).includes(asset))
+      || readBoardTemplates(this.document).some(template => template.assets.includes(asset));
+  }
+
   // Worker RPC: one node as the board holds it now, for tool work done in the Worker (cloud/mcp.mjs).
   mcpNode(nodeId) { return readCloudGraph(this.document).nodes.find(item => item.id === nodeId) || null; }
   // Worker RPC: the images feeding a Split grid node, in connection order, for start_run to cut in the Worker.
@@ -591,6 +600,7 @@ export class BoardRoom extends YServer {
     const tool = toolByName.get(name);
     if (!tool || tool.account) return { error: 'Unknown tool.' };
     this.agentWorked(user, name);
+    let keepAssets = false;
     try {
       if (name === 'list_chat') return { value: this.chat().history(args, user.email) };
       if (name === 'send_chat') {
@@ -612,15 +622,20 @@ export class BoardRoom extends YServer {
         const kept = new Set(graph.nodes.map(node => node.id)), removed = before.nodes.filter(node => !kept.has(node.id)).length;
         if (removed > maxAgentDeletes) return { error: `This would delete ${removed} nodes; an agent can delete at most ${maxAgentDeletes} in one call. Ask the person to delete them on the board, or delete fewer at a time.` };
         applyLocalGraph(this.document, graph, before, mcpOrigin);
+        keepAssets = name === 'edit_object';
       }
       this.edited(user?.name);
       await this.onSave();
+      if (name === 'edit_object') {
+        const started = await this.mcpStart(result.promptId, user, siteOrigin);
+        return { value: { ...result, runId: started.value?.runId || null, ...(started.error ? { error: started.error } : {}) } };
+      }
       return { value: { ...result, revision: revision() } };
     } catch (cause) {
       // The shared board checks throw plain errors meant for people; anything else is a fault.
       const shown = cause?.expected || cause?.constructor === Error;
       if (!shown) console.error('Agent tool failed:', name, cause);
-      return { error: shown ? cause.message : 'The tool failed. Read the board and try again.' };
+      return { error: shown ? cause.message : 'The tool failed. Read the board and try again.', ...(keepAssets ? { keepAssets } : {}) };
     }
   }
 
@@ -629,6 +644,7 @@ export class BoardRoom extends YServer {
     const node = readCloudGraph(this.document).nodes.find(item => item.id === nodeId);
     if (!node) return { error: `Node not found: ${nodeId}` };
     if (node.type !== 'text') return { error: 'Generate from a prompt (a text node).' };
+    if (node.data.objectEdit && node.data.generator !== generators.nanoBanana) return { error: objectEditNanoOnly };
     if (isSplit(node)) return { error: 'This Split grid node changed while starting. Try again.' };
     if (!isSiteGenerator(node.data.generator) && !isUpscale(node) && !isModel3d(node) && !isRetopo(node) && !isMeshyTool(node) && !isMocap(node) && !isVideo(node) && !isExtract(node) && !isLayers(node) && !isImageControl(node)) {
       const answer = await this.askTabs(user, { type: 'agent-generate', nodeId });
@@ -881,7 +897,7 @@ export class BoardRoom extends YServer {
       || mask.size.width !== base.size.width || mask.size.height !== base.size.height) return null;
     const references = await this.prepareReferences(inputs, 'nanoBanana', { name, infos, pair: [0, maskIndex], bytesFor: [0, maskIndex],
       limits: { ...referenceLimits.nanoBanana, pixels: hardMaskPixels } });
-    const paired = references.pop(), prepared = references[0], binary = await nanoBinaryMask(prepared, paired);
+    const paired = references.pop(), prepared = references[0], binary = await nanoBinaryMask(prepared, paired, hard.binary);
     if (!binary) return null;
     if (prepared.mimeType !== 'image/png') {
       const { sheet } = await pngSheet(this.env, prepared.bytes);

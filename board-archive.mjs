@@ -1,3 +1,4 @@
+import { objectAssetKeys } from './src/object-edits.mjs';
 import { maxVideoBytes, validateMp4Header } from './src/video-assets.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, constants } from 'node:fs';
@@ -104,6 +105,12 @@ function hasTextAndSizes(graph) {
   return found;
 }
 
+function hasObjectEdits(graph) {
+  let found = false;
+  visitNodes(graph, node => { if (node?.data?.objectEdit) found = true; });
+  return found;
+}
+
 function hasImageEdits(graph) {
   let found = false;
   visitNodes(graph, node => { if (node?.type === 'image' && (node.data.uncropped || node.data.mask || node.data.unresized)) found = true; });
@@ -164,7 +171,7 @@ export async function exportBoardArchive(board, assetsDir) {
     if (total > maxBoardArchiveBytes) fail('This board exceeds the 512 MB export limit.');
     assets[asset] = { size: info.size, sha256: await fileHash(filename) };
   }
-  const manifest = Buffer.from(JSON.stringify({ format, version: hasSvg(saved.graph) ? 13 : hasTextAndSizes(saved.graph) ? 12 : hasVideos(saved.graph) ? 11 : hasRunInputs(saved.graph) ? 10 : hasModels(saved.graph) ? 9 : hasImageEdits(saved.graph) ? 8 : hasShapes(saved.graph) ? 7 : hasSections(saved.graph) ? 6 : hasPageData(saved.graph) ? 5 : hasAnnotations(saved.graph) ? 4 : hasCaptions(saved.graph) ? 3 : hasTemplate(saved.graph) ? 2 : 1, exportedAt: new Date().toISOString(), board: saved, assets }, null, 2));
+  const manifest = Buffer.from(JSON.stringify({ format, version: hasObjectEdits(saved.graph) ? 14 : hasSvg(saved.graph) ? 13 : hasTextAndSizes(saved.graph) ? 12 : hasVideos(saved.graph) ? 11 : hasRunInputs(saved.graph) ? 10 : hasModels(saved.graph) ? 9 : hasImageEdits(saved.graph) ? 8 : hasShapes(saved.graph) ? 7 : hasSections(saved.graph) ? 6 : hasPageData(saved.graph) ? 5 : hasAnnotations(saved.graph) ? 4 : hasCaptions(saved.graph) ? 3 : hasTemplate(saved.graph) ? 2 : 1, exportedAt: new Date().toISOString(), board: saved, assets }, null, 2));
   if (manifest.length > maxManifestBytes || total + manifest.length + (needed.size + 1) * 512 > maxBoardArchiveBytes) fail('This board exceeds the archive size limits.');
   const zip = new yazl.ZipFile();
   zip.on('error', error => zip.outputStream.destroy(error));
@@ -209,7 +216,7 @@ export async function importBoardArchive(bytes, assetsDir) {
     let manifest;
     try { manifest = JSON.parse((await readEntry(zip, manifestEntry, maxManifestBytes)).toString('utf8')); }
     catch { fail('The board manifest is damaged or invalid.'); }
-    if (manifest?.format !== format || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].includes(manifest.version)) fail('This board format version is not supported.');
+    if (manifest?.format !== format || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(manifest.version)) fail('This board format version is not supported.');
     const board = manifest.board;
     boardName(board?.name); validateArchiveGraph(board.graph);
     if (manifest.version === 1 && hasTemplate(board.graph)) fail('This board uses custom nodes and requires a newer board format.');
@@ -228,6 +235,7 @@ export async function importBoardArchive(bytes, assetsDir) {
     if (manifest.version < 11 && hasVideos(board.graph)) fail('This board uses video and requires a newer board format.');
     if (manifest.version < 12 && hasTextAndSizes(board.graph)) fail('This board uses text boxes or resized images and requires a newer board format.');
     if (manifest.version < 13 && hasSvg(board.graph)) fail('This board uses layered SVG files and requires a newer board format.');
+    if (manifest.version < 14 && hasObjectEdits(board.graph)) fail('This board uses object edits and requires a newer board format.');
     const needed = referencedAssets(board.graph), inventory = manifest.assets;
     if (!inventory || typeof inventory !== 'object' || Array.isArray(inventory)
       || Object.keys(inventory).length !== needed.size || entries.size !== needed.size + 1) fail('The image inventory does not match the board.');
@@ -259,6 +267,7 @@ export async function importBoardArchive(bytes, assetsDir) {
         if (node.data.unresized) { node.data.unresized.asset = remap.get(node.data.unresized.asset); if (node.data.unresized.uncropped) node.data.unresized.uncropped.asset = remap.get(node.data.unresized.uncropped.asset); }
       }
       if (['model', 'video'].includes(node?.type)) { node.data.asset = remap.get(node.data.asset); if (node.data.poster) node.data.poster = remap.get(node.data.poster); if (node.type === 'model' && node.data.preview) node.data.preview = remap.get(node.data.preview); if (node.type === 'model' && node.data.fbx) node.data.fbx = remap.get(node.data.fbx); }
+      if (node?.data?.objectEdit) for (const key of objectAssetKeys) if (node.data.objectEdit[key]) node.data.objectEdit[key] = remap.get(node.data.objectEdit[key]);
       if (node?.type === 'text' && node.data.template) node.data.template.assets = node.data.template.assets.map(asset => remap.get(asset));
     };
     graph.nodes.forEach(remapNode);

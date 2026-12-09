@@ -75,3 +75,14 @@ test('Nano Banana 3 controls and notices have Ukrainian labels', () => {
     assert.equal(t('{min}–{max} layers', { min: 3, max: 6 }), '3–6 шарів');
   } finally { setLanguage('en'); }
 });
+
+test('point selection, actions, spending and Worker errors have Ukrainian translations', async () => {
+  const { segmentMessages } = await import('../cloud/segment.mjs');
+  const { objectEditNanoOnly, staleObjectEdit } = await import('../src/object-edits.mjs');
+  setLanguage('uk');
+  try {
+    assert.deepEqual(['Select object', 'Font', 'Colour', 'Material', 'Move', 'Remove object', 'Custom instruction', 'Apply', 'Object selection'].map(key => t(key)),
+      ['Виділити об’єкт', 'Шрифт', 'Колір', 'Матеріал', 'Перемістити', 'Прибрати', 'Свій запит', 'Застосувати', 'Виділення об’єктів']);
+    for (const message of [...Object.values(segmentMessages), objectEditNanoOnly, staleObjectEdit]) assert.notEqual(t(message), message);
+  } finally { setLanguage('en'); }
+});

@@ -1,3 +1,4 @@
+import { segmentRoute } from './segment.mjs';
 import { hasAlpha, headerBytes } from './reference-prep.mjs';
 import { videoStatus, storeVideoMp4 } from './video.mjs';
 import { mcpUploadAge, verifyMcpFile, verifyMcpUpload, verifyModelInput, verifyVideoInput } from './auth.mjs';
@@ -346,6 +347,12 @@ async function route(request, env) {
       if (!(cause instanceof NanoError)) console.error('Meshy conversion failed:', cause);
       return error(cause instanceof NanoError ? cause.message : 'Meshy could not convert this model. Try again.', cause instanceof NanoError && ['bad_request', 'quota'].includes(cause.kind) ? 400 : 502);
     }
+  }
+  const segmentMatch = path.match(/^\/api\/boards\/([^/]+)\/segment$/);
+  if (segmentMatch) {
+    const boardId = segmentMatch[1];
+    if (!boardPattern.test(boardId)) return error('Board not found.', 404);
+    return segmentRoute(request, env, user, { boardId, store: directory(env), room: () => getServerByName(env.BoardRoom, boardId), input: () => body(request, 1024) });
   }
   const nanoMatch = path.match(/^\/api\/boards\/([^/]+)\/nano(?:\/([^/]+)\/cancel)?$/);
   if (nanoMatch) return nanoRoute(request, env, user, url, nanoMatch[1], nanoMatch[2]);

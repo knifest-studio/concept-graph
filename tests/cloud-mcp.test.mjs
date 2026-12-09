@@ -1139,3 +1139,52 @@ runtimeTest('agents can select Nano Banana SVG and 8K, create Layers and downloa
   assert.match((await call('start_run', { nodeId: upscale.nodeId })).error, /8K requires an opaque image/);
   assert.match((await call('add_upscale_node', { imageIds: [nodeId], upscaler: 'topaz', scale: 8 })).error, /Only Nano Banana/);
 });
+
+runtimeTest('edit_object selects through fal, stores a dilated mask and marked copy, then starts Nano', async t => {
+  const { greyPng } = await import('../scripts/fake-sam3.mjs');
+  const { picture } = await import('../scripts/fake-image.mjs');
+  const { request, settle, files, directory } = setup(t, { FAL_KEY: 'fal-key', GEMINI_API_KEY: 'gemini-key', NANO_BANANA_ALLOWED: '@studio.example' });
+  const lead = await connect(request, 'lead@studio.example'), { board: { id: boardId } } = await lead.tool('create_board', { name: 'Object edits' });
+  const call = (name, args) => lead.tool(name, { boardId, ...args });
+  const bytes = picture('source', 512, 512);
+  const { asset } = await lead.tool('upload_image', { data: Buffer.from(bytes).toString('base64') });
+  const { nodeId: imageId } = await call('add_image_node', { asset });
+  const point = { imageId, x: 40, y: 35, action: 'colour', value: '#B8800C' }, mask = greyPng(512, 512, (x, y) => x === 40 && y === 35 ? 255 : 0);
+  const queue = 'https://queue.fal.run/fal-ai/sam-3/requests/mcp-point', url = 'https://v3.fal.media/files/mcp-point.png';
+  let requestBody, submits = 0;
+  t.mock.method(globalThis, 'fetch', async (address, init) => {
+    if (address === 'https://queue.fal.run/fal-ai/sam-3/image') {
+      submits++;
+      assert.deepEqual(JSON.parse(init.body).point_prompts, [{ x: 40, y: 35, label: 1, object_id: 1 }]);
+      return Response.json({ status_url: `${queue}/status`, response_url: queue });
+    }
+    if (address === `${queue}/status/stream`) return new Response('data: {"status":"COMPLETED"}\n\n');
+    if (address === queue) return Response.json({ masks: [{ url }] });
+    if (address === url) return new Response(mask);
+    requestBody = JSON.parse(init.body);
+    return Response.json({ steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data: Buffer.from(png()).toString('base64') }] }] });
+  });
+  assert.match((await call('edit_object', { ...point, action: 'move' })).error, /action/);
+  assert.match((await call('edit_object', { ...point, value: 'blue' })).error, /valid value/);
+  const result = await call('edit_object', point);
+  assert.ok(result.promptId && result.runId, result.error);
+  assert.deepEqual(result.box, { x: 40 / 512, y: 35 / 512, width: 1 / 512, height: 1 / 512 });
+  await settle();
+  const prompt = await call('get_node', { nodeId: result.promptId }), edit = prompt.data.objectEdit, board = await call('get_board', {});
+  assert.equal(prompt.data.generator, 'nano-banana'); assert.equal(prompt.data.nanoImageSize, '1K');
+  assert.match(prompt.data.text, /to #B8800C/);
+  assert.deepEqual([edit.action, edit.source, edit.value], ['colour', asset, '#B8800C']);
+  assert.ok(board.edges.some(edge => edge.source === imageId && edge.target === prompt.id));
+  const binary = await pngPixels(files.get(`assets/${edit.mask}`).bytes);
+  const pixel = (frame, x, y) => [...frame.data.slice((y * 512 + x) * 4, (y * 512 + x) * 4 + 4)];
+  assert.deepEqual(pixel(binary, 48, 43), [255, 255, 255, 255]); assert.deepEqual(pixel(binary, 49, 43), [0, 0, 0, 255]);
+  const source = await pngPixels(bytes), marked = await pngPixels(files.get(`assets/${edit.marked}`).bytes);
+  assert.notDeepEqual(pixel(marked, 40, 35), pixel(source, 40, 35)); assert.deepEqual(pixel(marked, 0, 0), pixel(source, 0, 0));
+  assert.match((await call('update_node', { nodeId: prompt.id, generator: 'gpt-image' })).error, /Object edits run on Nano Banana/);
+  assert.equal((await call('get_run', { runId: result.runId })).status, 'completed');
+  assert.equal(submits, 1); assert.equal(requestBody.input[1].annotations[0].reference_type, 'mask');
+  assert.deepEqual(directory.ctx.storage.sql.exec('SELECT kind, images, via FROM nano_usage ORDER BY rowid').toArray(),
+    [{ kind: 'select', images: 0, via: 'agent' }, { kind: 'nano', images: 1, via: 'agent' }]);
+  const links = await call('get_file_links', { assets: [edit.mask, edit.marked] });
+  assert.ok(links.files.every(file => file.url));
+});

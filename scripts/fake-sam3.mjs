@@ -21,7 +21,7 @@ export function greyPng(width, height, value) {
 }
 
 // `bytes` is the PNG sent. Returns { masks: [{ png, width, height }], boxes, scores } with at most `max` things.
-export async function findThings(bytes, max = 16) {
+export async function findThings(bytes, max = 16, pointPrompts) {
   const image = await pngPixels(new Uint8Array(bytes));
   if (!image) return null;
   const { width, height, data } = image, at = (x, y) => (y * width + x) * 4, counts = new Map();
@@ -44,6 +44,17 @@ export async function findThings(bytes, max = 16) {
       }
     }
     patches.push(patch);
+  }
+  if (pointPrompts?.length) {
+    const { x, y } = pointPrompts[0];
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= width || y >= height) return null;
+    const picked = patches[label[y * width + x]], radius = Math.max(1, .15 * Math.min(width, height));
+    const box = picked || { left: Math.max(0, x - Math.floor(radius)), top: Math.max(0, y - Math.floor(radius)), right: Math.min(width - 1, x + Math.floor(radius)), bottom: Math.min(height - 1, y + Math.floor(radius)) };
+    return {
+      masks: [{ png: greyPng(width, height, (ix, iy) => (picked ? label[iy * width + ix] === picked.id : (ix - x) ** 2 + (iy - y) ** 2 <= radius ** 2) ? 255 : 0), width, height }],
+      boxes: [[(box.left + box.right + 1) / 2 / width, (box.top + box.bottom + 1) / 2 / height, (box.right - box.left + 1) / width, (box.bottom - box.top + 1) / height]],
+      scores: [1],
+    };
   }
   const kept = patches.filter(patch => patch.area >= width * height * .005).sort((a, b) => b.area - a.area).slice(0, max);
   return {

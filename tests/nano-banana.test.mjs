@@ -2345,3 +2345,99 @@ runtimeTest('an alpha source rejects 8K before reserving credits or sending a pr
   assert.equal(directory.nanoUsage('lead@studio.example').usedToday, 0);
   assert.equal(calls.length, 0);
 });
+
+runtimeTest('segment gates board editors and fal access, scales the point, and bills the team without daily images', async t => {
+  const { greyPng } = await import('../scripts/fake-sam3.mjs');
+  const { env, request, cookie, board, directory, files } = cloudSetup(t);
+  const lead = await cookie('lead@studio.example'), outsider = await cookie('guest@gmail.example'), viewer = await cookie('viewer@studio.example');
+  const point = { asset: reference, x: 2003, y: 29 }, path = `/api/boards/${board.id}/segment`;
+  const post = (who = lead, data = point, headers) => request(path, { method: 'POST', cookie: who, data, headers });
+  const readOnly = directory.createBoard('View-only', { email: 'lead@studio.example', name: 'Lead' });
+  directory.changeSharing(readOnly.id, 'lead@studio.example', { member: { email: 'viewer@studio.example', role: 'view' } });
+  assert.equal((await request(`/api/boards/${readOnly.id}/segment`, { method: 'POST', cookie: viewer, data: point })).status, 403);
+  assert.equal((await request(path, { method: 'POST', data: point })).status, 401);
+  assert.equal((await request(path, { cookie: lead })).status, 405);
+  assert.equal((await post(lead, point, { Origin: 'https://other.example' })).status, 403);
+  assert.equal((await post()).status, 503);
+  env.FAL_KEY = 'fal-test';
+  assert.equal((await post(outsider)).status, 403);
+  assert.equal((await post(lead, { ...point, asset: crypto.randomUUID() + '.png' })).status, 404);
+  assert.equal((await post(lead, { ...point, x: 1.5 })).status, 400);
+  const image = greyPng(4096, 96, (x, y) => x >= 1980 && x < 2030 && y > 10 && y < 50 ? 0 : 255);
+  files.set(`assets/${reference}`, { bytes: image, size: image.length });
+  const allow = directory.allowSelection.bind(directory);
+  let now = 1000;
+  t.mock.method(directory, 'allowSelection', email => allow(email, now));
+  const queue = 'https://queue.fal.run/fal-ai/sam-3/requests/point', url = 'https://v3.fal.media/files/point.png';
+  let sent, answer, miss = false;
+  t.mock.method(globalThis, 'fetch', async (address, init = {}) => {
+    if (address === 'https://queue.fal.run/fal-ai/sam-3/image') {
+      sent = JSON.parse(init.body);
+      const bytes = Buffer.from(sent.image_url.split(',')[1], 'base64');
+      assert.deepEqual(imageSize(bytes), { width: 2048, height: 48 });
+      answer = await findThings(bytes, 1, sent.point_prompts);
+      return Response.json({ status_url: `${queue}/status`, response_url: queue });
+    }
+    if (address === `${queue}/status/stream`) return new Response('data: {"status":"COMPLETED"}\n\n');
+    if (address === queue) return Response.json({ masks: miss ? [] : [{ url }], boxes: answer.boxes, scores: answer.scores });
+    assert.equal(address, url); assert.equal(init.redirect, 'manual');
+    return new Response(answer.masks[0].png);
+  });
+  assert.equal((await post(lead, { ...point, x: 4096 })).status, 400);
+  const response = await post(); assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.deepEqual(sent.point_prompts, [{ x: 1001, y: 14, label: 1, object_id: 1 }]);
+  assert.deepEqual({ ...sent, image_url: sent.image_url.slice(0, 22) }, { image_url: 'data:image/png;base64,', prompt: '',
+    point_prompts: [{ x: 1001, y: 14, label: 1, object_id: 1 }], apply_mask: false, return_multiple_masks: false, max_masks: 1, include_boxes: true, include_scores: true, output_format: 'png' });
+  assert.deepEqual(Object.keys(result).sort(), ['box', 'height', 'mask', 'score', 'width']);
+  assert.deepEqual([result.width, result.height, result.score], [2048, 48, 1]);
+  assert.ok(result.box.x <= 1001 / 2048 && result.box.y <= 14 / 48);
+  const pixels = await pngPixels(Buffer.from(result.mask, 'base64'));
+  assert.deepEqual([...pixels.data.slice(0, 4)], [0, 0, 0, 255]);
+  assert.equal(pixels.data[(14 * result.width + 1001) * 4], 255);
+  miss = true;
+  const empty = await post(); assert.equal(empty.status, 422); assert.match((await empty.json()).error, /Nothing found/);
+  assert.equal((await post()).status, 429);
+  now += 1000;
+  env.NANO_BANANA_MONTHLY_USD = '0.01';
+  const capped = await post(); assert.equal(capped.status, 429); assert.match((await capped.json()).error, /Team budget/);
+  assert.deepEqual(directory.ctx.storage.sql.exec('SELECT kind, provider, images, usd, open FROM nano_usage').toArray(),
+    Array(2).fill({ kind: 'select', provider: 'fal', images: 0, usd: .005, open: 0 }));
+});
+
+runtimeTest('Nano sends the object-edit base and binary mask, falls back to the marked composite, and refuses stale sources', async t => {
+  const { greyPng } = await import('../scripts/fake-sam3.mjs'), { picture, rgbPng } = await import('../scripts/fake-image.mjs');
+  const { board, boardRoom, files, settle } = cloudSetup(t);
+  await boardRoom.setName(board.id);
+  const [mask, marked, base] = [1, 2, 3].map(() => crypto.randomUUID() + '.png');
+  const before = readCloudGraph(boardRoom.document), next = structuredClone(before);
+  const image = next.nodes.find(n => n.id === 'i'), prompt = next.nodes.find(n => n.id === 'p');
+  image.data.mask = { asset: mask, marked, base, source: base };
+  prompt.data.objectEdit = { action: 'move', source: reference, mask, marked, base };
+  prompt.data.nanoImageSize = '1K';
+  const replace = () => applyLocalGraph(boardRoom.document, next, readCloudGraph(boardRoom.document), 'object-edit');
+  replace();
+  const original = picture('original', 512, 512), composite = picture('composite', 512, 512), highlighted = picture('highlight', 512, 512);
+  const binary = greyPng(512, 512, (x, y) => x === 0 && y === 0 ? 255 : 0);
+  const save = (asset, bytes) => files.set(`assets/${asset}`, { bytes: new Uint8Array(bytes), size: bytes.length });
+  save(reference, original); save(base, composite); save(mask, binary); save(marked, highlighted);
+  const calls = fakeGemini(t, () => Response.json(interaction([png()])));
+  const start = generator => boardRoom.startNano({ nodeId: 'p', generator, requester: { ...user, email: 'lead@studio.example' }, settings: true });
+  const started = await start(); assert.ok(started.run, started.error); await settle();
+  let input = calls.at(-1).body.input;
+  assert.equal(input[0].data, b64(composite));
+  assert.deepEqual(input.slice(0, 2).map(item => item.annotations[0].reference_type), ['base_image', 'mask']);
+  assert.deepEqual([...(await pngPixels(Buffer.from(input[1].data, 'base64'))).data.slice(0, 8)], [255, 255, 255, 255, 0, 0, 0, 255]);
+  const rgba = Buffer.alloc((512 * 4 + 1) * 512, 0), alpha = rgbPng(512, 512, rgba, 6);
+  for (const [asset, fallback] of [[base, picture('small', 511, 512)], [base, alpha], [mask, greyPng(511, 512, () => 255)]]) {
+    save(base, composite); save(mask, binary); save(asset, fallback);
+    assert.ok((await start()).run); await settle();
+    input = calls.at(-1).body.input;
+    assert.deepEqual(input.filter(item => item.type === 'image').map(item => item.data), [b64(files.get(`assets/${base}`).bytes), b64(highlighted)]);
+    assert.match(input[0].text, /highlighted area/); assert.ok(input.every(item => !item.annotations));
+  }
+  assert.match((await start('gpt-image')).error, /Object edits run on Nano Banana/);
+  image.data.asset = base; replace();
+  assert.equal((await start()).error, 'The object selection no longer matches the image. Select it again.');
+  assert.equal(calls.length, 4);
+});

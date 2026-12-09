@@ -1,3 +1,4 @@
+import { objectEditNanoOnly } from './src/object-edits.mjs';
 import { validPreferences, readDesktopPreferences } from './desktop-preferences.mjs';
 import http from 'node:http';
 import { readFile, writeFile, mkdir, rename, stat, rm, readdir } from 'node:fs/promises';
@@ -512,6 +513,7 @@ async function startRun(board, { nodeId, revision, view }, ensureConnected = () 
   const graph = board.graph;
   if (revision !== graph.revision) throw conflict(graph);
   if (graph.runs.some(r => r.nodeId === nodeId && ['queued', 'running'].includes(r.status))) throw Object.assign(new Error('This prompt is already running.'), { status: 409 });
+  if (graph.nodes.find(node => node.id === nodeId)?.data.objectEdit) throw Object.assign(new Error(objectEditNanoOnly), { status: 400 });
   const inputs = collectInputs(graph, nodeId);
   if (inputs.task === poseTask) throw Object.assign(new Error('Open the Preprocessor on a team board to create maps in your browser.'), { status: 400 });
   if (inputs.task === 'video') throw Object.assign(new Error('Video generation runs on Concept Graph Cloud, not on this computer.'), { status: 400 });

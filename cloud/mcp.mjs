@@ -22,6 +22,7 @@ export const instructions = 'Concept Graph team boards: prompts, images, 3D mode
   + 'Every change appears at once for everyone on the board, made in the name of the person who connected you, so ask before deleting boards, pages or much content. '
   + 'list_chat reads persistent board chat (50 per page); send_chat posts as this person, marked via agent, with an optional nodeId link. Viewers can use both. Chat is separate from canvas versions. '
   + 'Move files with links, not base64: upload_image, upload_model and upload_video without data give a curl upload link, and get_file_links gives download links. '
+  + 'edit_object selects a region of an image at a point and starts a masked Nano Banana edit. '
   + 'start_run generates like the Generate button: Nano Banana or GPT Image on the team API keys with shared access and limits, Codex on this person\'s own computer through their open board. '
   // Only a pointer, after the general text: agents of people who never make 3D read nothing more (cloud/guides.mjs).
   + 'To lead someone from an idea to a finished 3D model, call get_guide with topic 3d.';
@@ -210,9 +211,9 @@ async function call(env, user, name, args, siteOrigin) {
   if (tool.account) return account[name](env, user, args, siteOrigin);
   const board = await boardAccess(env, user, args.boardId, tool.access), room = await getServerByName(env.BoardRoom, board.id);
   // Heavy work (cutting images) runs here, in the Worker's own memory; the room only places the result.
-  const prepared = tool.work && await tool.work(env, args, await room.mcpNode(args.nodeId), room);
+  const prepared = tool.work && await tool.work(env, args, await room.mcpNode(args.nodeId ?? args.imageId), room, user);
   const answer = await room.mcp({ tool: name, args, user, siteOrigin, ...(prepared ? { prepared } : {}) });
-  if (answer.error) { if (prepared) await tool.discard?.(env, prepared); fail(answer.error); }
+  if (answer.error) { if (prepared && !answer.keepAssets) await tool.discard?.(env, prepared); fail(answer.error); }
   const value = answer.value;
   const linkSvg = async svg => ({ ...svg, url: await fileUrl(siteOrigin, svg.asset, env.SESSION_SECRET) });
   if (name === 'get_node' && value?.type === 'image' && value.data.svg) return { ...value, data: { ...value.data, svg: await linkSvg(value.data.svg) } };

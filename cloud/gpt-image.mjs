@@ -1,3 +1,4 @@
+import { objectEditNanoOnly } from '../src/object-edits.mjs';
 import { gptImageModel, isDescribe, isUpscale } from '../graph.mjs';
 import { decodeImage, localEndpoint, NanoError, nanoPrompt, nanoSettings, nanoStatus } from './nano-banana.mjs';
 
@@ -14,6 +15,7 @@ export function gptImageSettings(env) {
 export const gptImageStatus = (user, env, directory) => nanoStatus(user, env, directory, gptImageSettings(env));
 
 export function gptImagePrompt(graph, nodeId) {
+  if (graph.nodes.find(node => node.id === nodeId)?.data.objectEdit) throw new NanoError('bad_request', objectEditNanoOnly);
   const request = nanoPrompt(graph, nodeId, { maskInput: true, leadEdited: true });
   if (isDescribe(request.target) || isUpscale(request.target)) throw new NanoError('bad_request', 'GPT Image only generates images.');
   if (request.prompt.length > 32000) throw new NanoError('bad_request', 'Connected text is too long for GPT Image (32,000 characters). Disconnect some context.');

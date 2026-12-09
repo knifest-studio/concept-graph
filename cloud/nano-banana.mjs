@@ -1,3 +1,5 @@
+import { nanoLayerSize } from '../src/object-edits.mjs';
+export { nanoLayerSize };
 import { scanImageResponse } from './image-response.mjs';
 import { maxImageResponseBytes } from './room-memory.mjs';
 import { describePrompt, describeModel, isDescribe, nanoModel, promptText, runInputs, imageAttachment, imageAttachments } from '../graph.mjs';
@@ -150,7 +152,10 @@ export function editedFirst(images, text) {
 
 export function nanoPrompt(graph, nodeId, { maskInput = false, leadEdited = false } = {}) {
   const run = runInputs(graph, nodeId), { target, context } = run;
-  const inputs = leadEdited && !run.mainImage ? editedFirst(run.images, promptText(target)) : run.images, images = generationReferences(inputs, maskInput);
+  const edit = target.data.objectEdit;
+  const inputs = edit?.base ? run.images.map(image => image.mask ? { ...image, asset: edit.base } : image)
+    : leadEdited && !run.mainImage ? editedFirst(run.images, promptText(target)) : run.images;
+  const images = generationReferences(inputs, maskInput);
   // A describe node asks for the same written description Codex would give, from a text model.
   if (isDescribe(target)) return { prompt: describePrompt(target, images, context), images, target, describe: true };
   const prompt = [
@@ -168,19 +173,20 @@ export function nanoPrompt(graph, nodeId, { maskInput = false, leadEdited = fals
 // Keep the highlighted-copy request ready if the stored image or the paired transform cannot use a hard mask.
 export function nanoEditPrompt(graph, nodeId) {
   const request = nanoPrompt(graph, nodeId);
-  if (!request.images.some(image => image.mask) || request.target.data.nanoOutput === 'svg') return request;
+  if (!request.images.some(image => image.mask) || (!request.target.data.objectEdit && request.target.data.nanoOutput === 'svg')) return request;
   const hard = nanoPrompt(graph, nodeId, { maskInput: true });
   const image = request.images.find(image => image.mask);
-  hard.images[0].asset = image.asset;
+  if (request.target.data.objectEdit) hard.binary = true;
+  else hard.images[0].asset = image.asset;
   return { ...request, hard };
 }
 
 export const hardMaskSize = size => !!size && Math.min(size.width, size.height) >= 512
   && Math.max(size.width, size.height) <= 8 * Math.min(size.width, size.height);
 export const hardMaskPixels = 2048 ** 2;
-export async function nanoBinaryMask(base, mask) {
+export async function nanoBinaryMask(base, mask, binary = false) {
   if (!hardMaskSize(base.size) || base.size.width * base.size.height > hardMaskPixels || !mask?.bytes) return null;
-  const bytes = await binaryEditMask(mask.bytes, base.size);
+  const bytes = await binaryEditMask(mask.bytes, base.size, binary);
   return bytes ? { mimeType: 'image/png', data: base64(bytes) } : null;
 }
 
@@ -229,11 +235,6 @@ export function nanoRequest(prompt, references, { key, endpoint }, model = nanoM
   } };
 }
 
-export function nanoLayerSize(size) {
-  const pixels = size ? size.width * size.height : 1024 ** 2;
-  // Midpoints on a resolution scale: each tier quadruples the pixel count.
-  return pixels < 2 * 1024 ** 2 ? '1K' : pixels < 2 * 2048 ** 2 ? '2K' : '4K';
-}
 export const nanoNeeds2K = size => !size || (Math.max(size.width, size.height) < 4096
   && Math.ceil(size.width / 32) * Math.ceil(size.height / 32) <= 2048);
 export const nanoUpscaleTiers = (scale, size) => scale === 8 && nanoNeeds2K(size) ? ['2K', '8K'] : [`${scale}K`];
