@@ -72,6 +72,7 @@ import { defaultResizeSide, loadResizeImage, resizeAllTargets, resizeTarget, sav
 import { FirstPromptHint, dismissFirstPromptHint, firstPromptHintDismissed, firstPromptStep } from './FirstPromptHint.jsx';
 import { dollars, generatorKind, nanoState, extractState, vectorizeState, imageControlState, promptGenerators, readLastGenerators, rememberGenerator, startingGenerator, usesSiteGenerator, withReferenceCaps } from './generator.mjs';
 import { imageInfo } from './image-info.mjs';
+import { outlineSvg, svgShapeCount } from './svg-view.mjs';
 import { RunDiagnostics } from './RunDiagnostics.jsx';
 import { GenerationTray, trayCollapsedFor } from './GenerationTray.jsx';
 import { PendingNode, useWaitingVideos } from './PendingNode.jsx';
@@ -3686,7 +3687,20 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const viewInputs = viewRun?.snapshot?.filter(node => node.id !== viewRun.nodeId) || [];
   // Cloud runs list their images instead of a snapshot; older ones list nothing, and nothing is guessed for them.
   const viewRunInputs = cloud ? runInputList(viewRun) : undefined;
-  const viewInfo = viewNode && imageInfo(viewNode, runs, viewSize?.asset === viewNode.data.asset ? viewSize : undefined);
+  // An image with an SVG can be looked at as its picture, the SVG itself or the SVG's outlines. Vectorize results open on
+  // the SVG; other pictures with one (Nano Banana's layered SVG) open on the picture.
+  const viewSvg = viewNode?.data.svg?.asset, [viewMode, setViewMode] = useState({ id: null, mode: 'image' }), [svgSource, setSvgSource] = useState(null);
+  const shownMode = !viewSvg ? 'image' : viewMode.id === viewNode.id ? viewMode.mode : viewRun?.task === 'vectorize' ? 'svg' : 'image';
+  useEffect(() => {
+    if (!viewSvg || svgSource?.asset === viewSvg) return;
+    let live = true;
+    fetch(assetUrl(viewSvg)).then(response => response.ok ? response.text() : null).catch(() => null).then(text => { if (live) setSvgSource({ asset: viewSvg, text }); });
+    return () => { live = false; };
+  }, [viewSvg, svgSource?.asset]);
+  const svgText = viewSvg && svgSource?.asset === viewSvg ? svgSource.text : null;
+  const outlineUrl = useMemo(() => { const text = svgText && outlineSvg(svgText); return text ? URL.createObjectURL(new Blob([text], { type: 'image/svg+xml' })) : null; }, [svgText]);
+  useEffect(() => () => { if (outlineUrl) URL.revokeObjectURL(outlineUrl); }, [outlineUrl]);
+  const viewInfo = viewNode && imageInfo(viewNode, runs, { ...(viewSize?.asset === viewNode.data.asset ? viewSize : viewNode.data.pixels), ...(svgText ? { svgShapes: svgShapeCount(svgText) } : {}) });
   const viewSlides = useMemo(() => viewNode ? slideshowOf(groups, new Map(nodes.map(node => [node.id, node])), viewNode.id) : null, [viewNode, groups, nodes]);
   // Paging a slideshow fullscreen moves its card on the canvas too; the zoom hint is not repeated on every image.
   const [viewPaged, setViewPaged] = useState(false);
@@ -3979,7 +3993,10 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     {comparing && canCompare && <CompareImages images={compareImages} assetUrl={assetUrl} onClose={() => setComparing(false)} Icon={Icon}/>}
     {viewNode && !imageEdit && <div className="lightbox" role="dialog" aria-modal="true" aria-label={t('Image details')} onClick={() => setViewId(null)}><div className="lightbox-card" key={viewNode.id} onClick={event => event.stopPropagation()}>
       <header className="lightbox-head"><span className="eyebrow">{viewInfo.kind === 'generated' ? t('GENERATED CONCEPT') : t('UPLOADED REFERENCE')}</span><button className="lightbox-close icon-button" autoFocus aria-label={t('Close image')} onClick={() => setViewId(null)}><Icon name="close"/></button></header>
-      <ZoomableImage key={viewNode.data.asset} src={assetUrl(viewNode.data.asset)} crossOrigin={hosted ? 'anonymous' : undefined} alt={imageName(viewNode)} onLoad={size => setViewSize({ asset: viewNode.data.asset, ...size })} slides={viewSlides && { index: viewSlides.index, count: viewSlides.images.length, step: stepView }} hint={!viewPaged} Icon={Icon}/>
+      <ZoomableImage key={viewNode.data.asset} src={shownMode === 'image' ? assetUrl(viewNode.data.asset) : shownMode === 'outline' && outlineUrl ? outlineUrl : assetUrl(viewSvg)} vector={shownMode !== 'image'} outline={shownMode === 'outline' && !!outlineUrl}
+        crossOrigin={hosted ? 'anonymous' : undefined} alt={imageName(viewNode)} onLoad={shownMode === 'image' ? size => setViewSize({ asset: viewNode.data.asset, ...size }) : undefined} slides={viewSlides && { index: viewSlides.index, count: viewSlides.images.length, step: stepView }} hint={!viewPaged} Icon={Icon}
+        tools={viewSvg && [['image', 'PNG', 'The picture'], ['svg', 'SVG', 'The SVG, sharp at any zoom'], ['outline', t('Outlines'), 'Every shape of the SVG as a thin line']].map(([mode, label, tip]) =>
+          <button key={mode} type="button" className="zoom-text" aria-pressed={shownMode === mode} data-tooltip={t(tip)} disabled={mode === 'outline' && !outlineUrl} onClick={() => setViewMode({ id: viewNode.id, mode })}>{label}</button>)}/>
       <div className="lightbox-details">
         {viewInfo.author && <div className="image-info-author"><span className="detail-label">{viewInfo.kind === 'generated' ? t('Generated by') : t('Added by')}</span><AuthorBadge author={viewInfo.author}/></div>}
         {viewInfo.caption && <h3 className="image-info-title">{viewInfo.caption}</h3>}

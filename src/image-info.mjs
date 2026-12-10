@@ -16,7 +16,9 @@ export function formatDuration(ms) {
 }
 
 // Facts for the full-screen view. Unknown values are left out instead of guessed.
-export function imageInfo(node, runs = [], { width, height, formatDate = value => new Date(value).toLocaleString() } = {}) {
+const fileSize = bytes => bytes < 1024 * 1024 ? t('{size} KB', { size: Math.max(1, Math.round(bytes / 1024)) }) : t('{size} MB', { size: (bytes / 1024 / 1024).toFixed(1) });
+
+export function imageInfo(node, runs = [], { width, height, svgShapes, formatDate = value => new Date(value).toLocaleString() } = {}) {
   const data = node?.data || {}, run = data.runId ? runs.find(item => item.id === data.runId) : undefined;
   const generated = !!(run || data.runId), diagnostics = run?.diagnostics, author = imageAuthor(data, runs), caption = imageName(node);
   // Codex's reported thread values win over the recorded request; older local runs only have diagnostics.
@@ -38,6 +40,8 @@ export function imageInfo(node, runs = [], { width, height, formatDate = value =
     duration && { key: 'duration', label: t('Generation time'), value: duration, ...(outputs > 1 ? { note: plural(outputs, 'Whole run, {count} image', 'Whole run, {count} images') } : {}) },
     createdAt && { key: 'created', label: generated ? t('Created') : t('Added'), value: formatDate(createdAt) },
     size && { key: 'size', label: t('Size'), value: size },
+    // An SVG's shape count says how simple the vector is; it is known once the file has been read.
+    Number.isSafeInteger(data.svg?.bytes) && { key: 'svg', label: 'SVG', value: [Number.isSafeInteger(svgShapes) && plural(svgShapes, '{count} shape', '{count} shapes'), fileSize(data.svg.bytes)].filter(Boolean).join(' · ') },
     // The names a prompt can use for this image besides the one above it: the downloaded file and the node ID.
     text(data.asset) && { key: 'file', label: t('File'), value: text(data.asset), copy: 'file' },
     !generated && text(data.label) && /\.[a-z\d]{2,5}$/i.test(text(data.label)) && text(data.label) !== text(data.asset) && { key: 'uploaded', label: t('Uploaded as'), value: text(data.label), copy: 'file' },
