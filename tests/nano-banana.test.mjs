@@ -383,7 +383,7 @@ function cloudSetup(t, extra = {}) {
     BoardRoom: { idFromName: name => name, get: name => rooms.get(name) || room(name) },
     FILES: {
       async put(key, bytes, metadata) { files.set(key, { bytes: new Uint8Array(bytes), size: bytes.byteLength, ...metadata }); },
-      async get(key) { const file = files.get(key); return file ? { size: file.size, arrayBuffer: async () => file.bytes.slice().buffer, get body() { return new Blob([file.bytes]).stream(); } } : null; },
+      async get(key) { const file = files.get(key); return file ? { size: file.size, arrayBuffer: async () => new Uint8Array(file.bytes).buffer, get body() { return new Blob([file.bytes]).stream(); } } : null; },
       async head(key) { return files.get(key) || null; },
       async list({ prefix }) { return { objects: [...files.keys()].filter(key => key.startsWith(prefix)).map(key => ({ key, customMetadata: files.get(key).customMetadata })), truncated: false }; },
       async delete(keys) { for (const key of [keys].flat()) files.delete(key); },
