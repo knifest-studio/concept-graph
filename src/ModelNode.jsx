@@ -122,16 +122,19 @@ function ModelDownload({ data, assetUrl, format, modal, Icon, setError }) {
 
 // OBJ, STL, USDZ, 3MF and Blend come from Meshy's Convert through the Worker (cloud/meshy-tools.mjs), at 1 credit each.
 const meshyFormats = ['obj', 'stl', 'usdz', '3mf', 'blend'];
-function MeshyFormats({ convert, modal }) {
+function MeshyFormats({ convert, modal, Icon }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const choose = async format => {
     if (!format) return;
     setBusy(true); setError('');
     try { await convert(format); } catch (cause) { setError(cause.message); } finally { setBusy(false); }
   };
-  return <><select className="model-download model-convert" aria-label={t('Download as another format')} title={t('Converted by Meshy, $0.02 a file')} value="" disabled={busy} onChange={event => choose(event.target.value)}>
-    <option value="">{busy ? t('Converting…') : modal ? t('Download as another format') : t('More')}</option>{meshyFormats.map(format => <option key={format} value={format}>{format === 'blend' ? 'Blend' : format.toUpperCase()}</option>)}
-  </select>{error && <div className="node-error" role="alert">{t(error)}</div>}</>;
+  // The label is drawn like the download links next to it; a transparent select over it keeps the system menu and keyboard.
+  const label = busy ? t('Converting…') : modal ? t('Download as another format') : t('More');
+  return <><span className="model-download model-convert"><span aria-hidden="true">{label}</span><Icon name="chevron" size={10}/>
+    <select aria-label={t('Download as another format')} title={t('Converted by Meshy, $0.02 a file')} value="" disabled={busy} onChange={event => choose(event.target.value)}>
+      <option value="">{label}</option>{meshyFormats.map(format => <option key={format} value={format}>{format === 'blend' ? 'Blend' : format.toUpperCase()}</option>)}
+    </select></span>{error && <div className="node-error" role="alert">{t(error)}</div>}</>;
 }
 
 function ModelActions({ data, assetUrl, viewer, loaded, readOnly, save, open, Icon, info, infoId, toggleInfo, wireframe, toggleWireframe, canWireframe, infoButton, modal, convert }) {
@@ -147,11 +150,11 @@ function ModelActions({ data, assetUrl, viewer, loaded, readOnly, save, open, Ic
   return <><div className="model-actions nodrag nopan">
     {playsGlb(data) && !modal && <button type="button" aria-pressed={playing} aria-label={playLabel} title={playLabel} disabled={!loaded} onClick={play}><Icon name={playing ? 'pause' : 'play'} size={14}/></button>}
     {['glb', 'fbx'].map(format => <ModelDownload key={format} data={data} assetUrl={assetUrl} format={format} modal={modal} Icon={Icon} setError={setError}/>)}
-    {convert && <MeshyFormats convert={convert} modal={modal}/>}
-    <button type="button" title={saving ? t('Saving…') : t('Save view as image')} aria-label={saving ? t('Saving…') : t('Save view as image')} disabled={!loaded || readOnly || saving} onClick={capture}><Icon name="image" size={14}/>{modal && (saving ? t('Saving…') : t('Save view as image'))}</button>
-    <button ref={infoButton} type="button" aria-expanded={info} aria-controls={infoId} onClick={toggleInfo}><Icon name="info" size={14}/>{t('Info')}</button>
+    {convert && <MeshyFormats convert={convert} modal={modal} Icon={Icon}/>}
+    <button className="model-tools-start" type="button" aria-label={saving ? t('Saving…') : t('Save view as image')} disabled={!loaded || readOnly || saving} onClick={capture}><Icon name="image" size={14}/>{modal && (saving ? t('Saving…') : t('Save view as image'))}</button>
+    <button ref={infoButton} type="button" aria-label={t('Model information')} aria-expanded={info} aria-controls={infoId} onClick={toggleInfo}><Icon name="info" size={14}/>{modal && t('Info')}</button>
     {canWireframe && <button type="button" aria-pressed={wireframe} onClick={toggleWireframe}>{t('Wireframe')}</button>}
-    {open && <button type="button" onClick={open}>{t('Open')}</button>}
+    {open && <button type="button" aria-label={t('View fullscreen')} onClick={open}><Icon name="expand" size={14}/></button>}
   </div>{error && <div className="node-error" role="alert">{error}</div>}</>;
 }
 
@@ -203,8 +206,8 @@ function MocapContent({ node, assetUrl, open, Icon, modal = false }) {
       {!fallback && data.preview && <button type="button" aria-pressed={video} onClick={() => setVideo(value => !value)}>{t('Video')}</button>}
       <a className="model-download" href={assetUrl(data.asset)} download={`${data.name}.fbx`} title={t('Download FBX')} aria-label={t('Download FBX')}><Icon name="download" size={14}/>{modal ? t('Download FBX') : 'FBX'}</a>
       {data.preview && <a className="model-download" href={assetUrl(data.preview)} download={`${data.name}.mp4`} title={t('Download MP4')} aria-label={t('Download MP4')}><Icon name="download" size={14}/>{modal ? t('Download MP4') : 'MP4'}</a>}
-      <button ref={infoButton} type="button" aria-expanded={info} aria-controls={infoId} onClick={() => setInfo(value => !value)}><Icon name="info" size={14}/>{t('Info')}</button>
-      {open && <button type="button" onClick={open}>{t('Open')}</button>}
+      <button ref={infoButton} className="model-tools-start" type="button" aria-label={t('Model information')} aria-expanded={info} aria-controls={infoId} onClick={() => setInfo(value => !value)}><Icon name="info" size={14}/>{modal && t('Info')}</button>
+      {open && <button type="button" aria-label={t('View fullscreen')} onClick={open}><Icon name="expand" size={14}/></button>}
     </div>
     {error && <div className="node-error" role="alert">{error}</div>}
   </>;
