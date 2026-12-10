@@ -412,6 +412,8 @@ export default {
   'Could not resize the image to the vectorizer’s limits. Use a PNG, JPEG or WebP with sides from 257 to 4095 px and under 16 MP.': 'Не вдалося підігнати зображення під обмеження моделі. Використайте PNG, JPEG або WebP зі сторонами від 257 до 4095 пікселів і роздільністю менш як 16 Мп.',
   'Could not fit the image within the vectorizer’s file size limit.': 'Не вдалося зменшити файл до розміру, який приймає модель.',
   'Could not read the image dimensions for Ideogram.': 'Не вдалося визначити розміри зображення для Ideogram.',
+  'The Ideogram image link could not be created. Open the HTTPS site and try again.': 'Не вдалося створити посилання на зображення для Ideogram. Відкрийте сайт через HTTPS і спробуйте ще раз.',
+  'Could not store the prepared image for Ideogram. Try again.': 'Не вдалося зберегти підготовлене зображення для Ideogram. Спробуйте ще раз.',
   'Vectorize node': 'Вузол «Векторизація»',
   'Connect an image to vectorize.': 'Під’єднайте зображення для векторизації.',
   'Connect at most 10 images to one Vectorize node.': 'До одного вузла «Векторизація» можна під’єднати щонайбільше 10 зображень.',

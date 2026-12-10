@@ -1,7 +1,7 @@
 import { segmentRoute } from './segment.mjs';
 import { hasAlpha, headerBytes } from './reference-prep.mjs';
 import { videoStatus, storeVideoMp4 } from './video.mjs';
-import { mcpUploadAge, verifyMcpFile, verifyMcpUpload, verifyModelInput, verifyVideoInput } from './auth.mjs';
+import { mcpUploadAge, verifyMcpFile, verifyMcpUpload, verifyModelInput, verifyVectorizeInput, verifyVideoInput } from './auth.mjs';
 import { modelAssetPattern } from '../src/model-assets.mjs';
 import { getServerByName, routePartykitRequest } from 'partyserver';
 import { OAuthProvider } from '@cloudflare/workers-oauth-provider';
@@ -266,6 +266,12 @@ async function route(request, env) {
     const asset = path.slice('/api/video-inputs/'.length);
     if (!/^[\da-f-]{36}\.(png|jpg|webp|mp4)$/.test(asset) || !await verifyVideoInput(url.searchParams.get('token'), asset, env.SESSION_SECRET)) return error('Image link expired or invalid.', 403);
     return signedAsset(request, env, asset);
+  }
+  if (path.startsWith('/api/vectorize-inputs/')) {
+    const key = path.slice('/api/vectorize-inputs/'.length);
+    const imageKey = /^(?:assets\/[\da-f-]{36}\.(?:png|jpg|webp)|derived\/[\da-f-]{36}\.(?:png|jpg|gif|webp)\/vector-[a-z\d]+\.(?:png|webp))$/;
+    if (!imageKey.test(key) || !await verifyVectorizeInput(url.searchParams.get('token'), key, env.SESSION_SECRET)) return error('Image link expired or invalid.', 403);
+    return signedAsset(request, env, key.split('/').at(-1), key);
   }
   if (path.startsWith('/api/model-inputs/')) {
     const asset = path.slice('/api/model-inputs/'.length);
