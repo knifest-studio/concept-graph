@@ -113,6 +113,7 @@ export function NodeContextMenu({ children, id, type, actions, slideshow, skelet
           <button key="split-grid" type="button" role="menuitem" onClick={() => choose(actions.splitGridImage)}>{t('Split grid')}</button>,
           actions.extract && <button key="extract" type="button" role="menuitem" onClick={() => choose(actions.extractImage)}>{t('Extract')}</button>,
           actions.extract && <button key="layers" type="button" role="menuitem" onClick={() => choose(actions.layersImage)}>{t('Layers')}</button>,
+          actions.extract && <button key="vectorize" type="button" role="menuitem" onClick={() => choose(actions.vectorizeImage)}>{t('Vectorize image')}</button>,
           actions.extract && <button key="pose" type="button" role="menuitem" onClick={() => choose(actions.poseImage)}>{t('Preprocessor')}</button>,
           actions.extract && <button key="controlnet" type="button" role="menuitem" onClick={() => choose(actions.controlnetImage)}>{t('ControlNet')}</button>]
           : type === 'model' && actions.model3d ? [<button key="retopo" type="button" role="menuitem" onClick={() => choose(actions.retopoModel)}>{t('Retopology')}</button>,

@@ -29,6 +29,8 @@ export const referenceLimits = Object.freeze({
   upscale: Object.freeze({ totalBytes: referenceTotalBytes, untouched: true }),
   // SAM 3 finds things on an image up to 4096 px and 8 MB as it is, else on a 4096 px copy; the cut is made on the original.
   extract: Object.freeze({ over: 4096, side: 4096, prepBytes: 8 * 1024 * 1024, totalBytes: referenceTotalBytes }),
+  vectorize: Object.freeze({ side: 4095, minSide: 257, pixels: 15999999, maxBytes: 4999999, formats: ['png', 'jpg', 'webp'], lossless: true }),
+  vectorizeIdeogram: Object.freeze({ maxBytes: 50000000, formats: ['png', 'jpg', 'webp'], lossless: true }),
   imageControl: Object.freeze({ over: 4096, side: 4096, prepBytes: 8 * 1024 * 1024, totalBytes: referenceTotalBytes }),
 });
 // A set still too large after the first reduction is tried again at these longest sides before it fails.
@@ -89,11 +91,21 @@ export function targetSize({ width, height }, { side = Infinity, pixels = Infini
 }
 
 const longest = size => Math.max(size.width, size.height);
+const shortest = size => Math.min(size.width, size.height);
+const fitsPixels = (size, limits) => !!size && longest(size) <= (limits.side ?? Infinity)
+  && shortest(size) >= (limits.minSide ?? 1) && size.width * size.height <= (limits.pixels ?? Infinity);
+function vectorizeSize(size, limits) {
+  const target = targetSize(size, limits);
+  if (!limits.minSide || shortest(target) >= limits.minSide) return target;
+  const scale = limits.minSide / shortest(size);
+  const enlarged = { width: Math.round(size.width * scale), height: Math.round(size.height * scale) };
+  return fitsPixels(enlarged, limits) ? enlarged : null;
+}
 // `share` is the image's part of the set's byte budget: one image may use it all, ten get a tenth each.
 export function needsPrep(info, limits, share = Infinity) {
   if (!limits || limits.untouched) return false;
   if (info.format === 'gif' || !info.size || (limits.formats && !limits.formats.includes(info.format))) return true;
-  return longest(info.size) > (limits.over ?? limits.side ?? Infinity) || info.size.width * info.size.height > (limits.pixels ?? Infinity)
+  return shortest(info.size) < (limits.minSide ?? 1) || longest(info.size) > (limits.over ?? limits.side ?? Infinity) || info.size.width * info.size.height > (limits.pixels ?? Infinity)
     || info.bytes > Math.min(share, limits.prepBytes ?? limits.maxBytes ?? Infinity);
 }
 
@@ -103,18 +115,25 @@ export function outputFormat(info, { png = false, format } = {}) {
   if (format) return format;
   return png || info.format === 'gif' || info.alpha ? 'image/png' : 'image/jpeg';
 }
-const extension = format => format === 'image/png' ? 'png' : 'jpg';
+const extension = format => format === 'image/png' ? 'png' : format === 'image/webp' ? 'webp' : 'jpg';
 const sameFormat = (info, format) => (info.format === 'png' && format === 'image/png') || (info.format === 'jpg' && format === 'image/jpeg');
 
 // One immutable copy per original, size and format: asset names never change, so a stored copy never goes stale.
-export const derivedKey = (asset, step) => `derived/${asset}/${step.target ? `${step.target.width}x${step.target.height}` : `fit${step.side}`}.${extension(step.format)}`;
+export const derivedKey = (asset, step) => `derived/${asset}/${step.limit ? 'vector-' : ''}${step.target ? `${step.target.width}x${step.target.height}` : `fit${step.side}`}.${extension(step.format)}`;
 
 // For each image: whether to send a reduced copy, its size and format. `pair` lists images that must come out the same
 // size as each other (a GPT Image mask and its image), so they get an exact size instead of a box.
-export function planReferences(infos, limits, { side, pair = [] } = {}) {
+export function planReferences(infos, limits, { side, pair = [], lossy = false } = {}) {
   const share = (limits?.totalBytes ?? Infinity) / Math.max(1, infos.length), paired = new Set(pair);
   const applied = limits && side ? { ...limits, side, over: side } : limits;
   return infos.map((info, index) => {
+    if (limits?.lossless) {
+      if (sendsAsIs(info, applied)) return { prep: false };
+      const target = info.size ? vectorizeSize(info.size, applied) : null, box = target ? longest(target) : applied.side;
+      const fit = target && longest(target) > longest(info.size) ? 'contain' : 'scale-down';
+      return { prep: true, target, side: box, format: lossy ? 'image/webp' : 'image/png', limit: limits,
+        transform: { ...(box ? { width: box, height: box, fit } : {}), ...(info.format === 'gif' ? { anim: false } : {}) } };
+    }
     if (!needsPrep(info, applied, share)) return { prep: false };
     const format = outputFormat(info, { png: paired.has(index), format: limits.format }), target = info.size ? targetSize(info.size, applied) : null;
     // The same size in the same format would only spend a transformation; the size check decides whether it is too large.
@@ -131,7 +150,8 @@ export const fitsLimits = (sizes, limits) => !limits || (sizes.reduce((total, si
 
 // Whether the provider takes an image as it is when no copy can be made. The 3072 and 4096 px sides only save tokens;
 // a GIF is not a format either provider reads, and 3D needs its JPEG rule.
-export const sendsAsIs = (info, limits) => !!info && !limits?.format && ['png', 'jpg', 'webp'].includes(info.format) && info.bytes <= (limits?.maxBytes ?? Infinity);
+export const sendsAsIs = (info, limits) => !!info && !limits?.format && ['png', 'jpg', 'webp'].includes(info.format) && info.bytes <= (limits?.maxBytes ?? Infinity)
+  && (!limits?.minSide || fitsPixels(info.size, limits));
 
 export const megabytes = bytes => {
   const value = bytes / (1024 * 1024);
@@ -143,6 +163,17 @@ export const megabytes = bytes => {
 export function referenceProblem(infos, images, limits, { binding = false, name = 'Nano Banana', upscale = false, model3d = false } = {}) {
   if (infos.some(info => !info)) return upscale || model3d ? 'An image is missing from storage. Reconnect it and try again.' : 'A reference image is missing from storage. Reconnect it and try again.';
   if (upscale) return fitsLimits(infos.map(info => info.bytes), limits) ? null : 'Images to upscale can be at most 20 MB in total. Connect fewer.';
+  if (limits?.lossless) {
+    for (const [index, info] of infos.entries()) {
+      if (sendsAsIs(info, limits)) continue;
+      if (info.size && !vectorizeSize(info.size, limits)) return 'This image’s aspect ratio cannot meet the vectorizer’s pixel limits. Crop or pad it and try again.';
+      if (binding && info.bytes > transformInputBytes) return tooLargeToReduce(images[index], info.bytes);
+      if (!binding) return limits.minSide
+        ? 'This vectorizer needs a PNG, JPEG or WebP under 5 MB and 16 MP, with sides from 257 to 4095 px. Resize the image or ask the site owner to enable Cloudflare Images.'
+        : 'Ideogram needs a PNG, JPEG or WebP up to 50 MB. Convert or resize the image, or ask the site owner to enable Cloudflare Images.';
+    }
+    return null;
+  }
   const plan = planReferences(infos, limits), share = (limits?.totalBytes ?? Infinity) / Math.max(1, infos.length);
   if (binding) {
     // Any image over 20 MB has to be reduced (it alone fills the budget), and the binding cannot read it.
@@ -176,3 +207,6 @@ const resizeHint = image => masked(image) ? 'Remove its mask, choose Resize…, 
 export const tooLargeToReduce = (image, bytes) => `“${imageName(image)}” is too large to reduce automatically (${megabytes(bytes)} MB; the limit is 20 MB). ${resizeHint(image)}`;
 export const couldNotReduce = image => `Could not reduce “${imageName(image)}” to send it. ${resizeHint(image)}`;
 export const stillTooLarge = (name, limits) => `Reference images are still too large for ${name} after reducing them (${inTotal(limits)}). Use fewer images.`;
+export const vectorizeCopyProblem = (size, limits) => !fitsPixels(size, limits)
+  ? limits.minSide ? 'Could not resize the image to the vectorizer’s limits. Use a PNG, JPEG or WebP with sides from 257 to 4095 px and under 16 MP.' : 'Could not read the image dimensions for Ideogram.'
+  : null;

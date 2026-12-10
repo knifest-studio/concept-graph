@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { cubeGlb } from '../tests/fixtures/cube-glb.mjs';
 import { picture, rgbPng, send } from './fake-image.mjs';
 import { findThings } from './fake-sam3.mjs';
-import { controlModels, controlModes, controlnetModel, controlnetUnion, normalControlnet, controlPreprocessors, imageFormat, maxControlCount, model3dModels, poseModel, topazModel, seedvrModel } from '../graph.mjs';
+import { baiduMaxTokens, vectorizers, controlModels, controlModes, controlnetModel, controlnetUnion, normalControlnet, controlPreprocessors, imageFormat, maxControlCount, model3dModels, poseModel, topazModel, seedvrModel } from '../graph.mjs';
 import { meshViews, model3dCallUsd, model3dNames, tripoVersions } from '../src/model3d-generation.mjs';
 import { retopoCallUsd, retopoEndpoints, retopoVersions } from '../src/retopo-generation.mjs';
 
@@ -21,12 +21,12 @@ function loggedModelUrl(value) {
   } catch { return null; }
 }
 
-async function readInput(request) {
+async function readInput(request, limit = 32 * 1024 * 1024) {
   const parts = [];
   let size = 0;
   for await (const part of request) {
     size += part.length;
-    if (size > 32 * 1024 * 1024) return null;
+    if (size > limit) return null;
     parts.push(part);
   }
   return Buffer.concat(parts);
@@ -63,13 +63,19 @@ function controlMapPicture(size, model) {
   return rgbPng(size, size, rows);
 }
 
+const vectorModels = new Map(Object.entries(vectorizers).map(([id, model]) => [model.endpoint, id]));
+const fakeSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480" viewBox="0 0 640 480"><path fill="#246bb3" d="M56 380 205 100l120 180 72-114 187 214Z"/><circle fill="#ffc77a" cx="472" cy="96" r="52"/></svg>');
+
 export function fakeFalHandler({ delay = 2000 } = {}) {
   const videos = new Set(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => `${model.path}/${mode}-to-video`)));
   videos.add('minimax/h3-max/reference-to-video'); videos.delete('minimax/h3/reference-to-video');
   const preprocessors = new Set(Object.values(controlPreprocessors)), controlMaps = new Map();
-  const jobs = new Map(), tripoJobs = new Map(), tokens = new Set(), pngFiles = new Map(), endpoints = new Set([...videos, topazModel, seedvrModel, ...preprocessors, ...Object.values(controlModels).map(spec => spec.endpoint), retopoEndpoints.rodin, 'fal-ai/sam-3/image', ...Object.keys(model3dNames).filter(model => !/^(tripo|meshy-api)\//.test(model))]);
+  const jobs = new Map(), tripoJobs = new Map(), tokens = new Set(), pngFiles = new Map(), endpoints = new Set([...videos, ...vectorModels.keys(), topazModel, seedvrModel, ...preprocessors, ...Object.values(controlModels).map(spec => spec.endpoint), retopoEndpoints.rodin, 'fal-ai/sam-3/image', ...Object.keys(model3dNames).filter(model => !/^(tripo|meshy-api)\//.test(model))]);
   return async (request, response) => {
     const origin = `http://${request.headers.host}`, path = new URL(request.url, origin).pathname;
+    if (request.method === 'GET' && path === '/vector.svg') {
+      response.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Content-Length': fakeSvg.length }); return response.end(fakeSvg);
+    }
     if (request.method === 'GET' && path === '/video.mp4') {
       const bytes = process.env.FAKE_FAL_VIDEO ? await readFile(process.env.FAKE_FAL_VIDEO) : Buffer.from([0,0,0,20,102,116,121,112,105,115,111,109,0,0,0,0,105,115,111,109]);
       response.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': bytes.length }); return response.end(bytes);
@@ -132,7 +138,7 @@ export function fakeFalHandler({ delay = 2000 } = {}) {
     if (!request.headers.authorization?.startsWith('Key ')) return send(response, 401, { detail: 'API key missing.' });
     if (request.method === 'POST' && endpoints.has(path.slice(1))) {
       let input;
-      try { const bytes = await readInput(request); if (!bytes) return send(response, 413, { detail: 'Input too large.' }); input = JSON.parse(bytes); }
+      try { const bytes = await readInput(request, vectorModels.get(path.slice(1)) === 'ideogram' ? 68 * 1024 * 1024 : undefined); if (!bytes) return send(response, 413, { detail: 'Input too large.' }); input = JSON.parse(bytes); }
       catch { return send(response, 400, { detail: 'Body is not JSON.' }); }
       const model = path.slice(1), image = input?.input_image_url || input?.image_url || input?.image_urls?.[0], retopo = model === retopoEndpoints.rodin;
       const flux = model === controlnetModel, zImage = model === controlModels['z-image'].endpoint, generation = flux || zImage;
@@ -140,6 +146,19 @@ export function fakeFalHandler({ delay = 2000 } = {}) {
       if (retopo && !modelUrl) return send(response, 422, { detail: 'Expected a GLB or FBX URL.' });
       if (!retopo && !flux && !videos.has(model) && (typeof image !== 'string' || !image.startsWith('data:image/'))) return send(response, 422, { detail: 'Expected an image data URI.' });
       const id = randomUUID(), url = `${origin}/requests/${id}`;
+      const vectorizer = vectorModels.get(model);
+      if (vectorizer) {
+        const { image_url, ...options } = input;
+        const valid = vectorizer === 'recraft-pro' ? ['hierarchical', 'cut_out'].includes(options.shape_stacking)
+          : vectorizer === 'ideogram' ? ['default', 'simple'].includes(options.mode)
+          : vectorizer === 'baidu' ? options.max_tokens === baiduMaxTokens : !Object.keys(options).length;
+        if (!valid) return send(response, 422, { detail: 'Expected the vectorizer’s options.' });
+        const file = { url: `${origin}/vector.svg`, content_type: 'image/svg+xml', file_size: fakeSvg.length };
+        jobs.set(id, { model, at: Date.now(), cancelled: false, result: vectorizer === 'ideogram' ? { images: [file] }
+          : { image: file, ...(vectorizer === 'baidu' ? { output_tokens: 640 } : {}) } });
+        console.log(`${new Date().toISOString()} queued ${model} ${id} ${JSON.stringify(options)}`);
+        return send(response, 200, { request_id: id, status_url: `${url}/status`, response_url: url, cancel_url: `${url}/cancel` });
+      }
       // SAM 3: the things on a plain background, found now and answered once the job completes.
       if (model === 'fal-ai/sam-3/image') {
         const found = await findThings(Buffer.from(image.slice(image.indexOf(',') + 1), 'base64'), input.max_masks || 3, input.point_prompts).catch(() => null);

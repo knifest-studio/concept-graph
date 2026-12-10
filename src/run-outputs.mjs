@@ -1,13 +1,22 @@
 import { isVideo } from './video-generation.mjs';
-import { imageNode, descriptionNode, isDescribe, isExtract, isLayers, extractTask, isPose, isControlNet, isUpscale, groupRunOutputs, uniqueImageName, uniqueModelName, isModel3d, isRetopo, isMocap } from '../graph.mjs';
+import { imageNode, descriptionNode, isDescribe, isExtract, isVectorize, isLayers, extractTask, isPose, isControlNet, isUpscale, groupRunOutputs, uniqueImageName, uniqueModelName, isModel3d, isRetopo, isMocap } from '../graph.mjs';
 import { boardAuthor } from './annotations.mjs';
-import { layerSlot, positionRunOutput } from './output-placement.mjs';
+import { layerSlot, positionResizedOutput, positionRunOutput } from './output-placement.mjs';
+import { imageAspect } from './image-edits.mjs';
 import { boardPages, nodePage, pageField, samePage } from './pages.mjs';
 
 export const terminalRun = status => ['completed', 'failed', 'cancelled'].includes(status);
 export const runOutputId = (runId, index) => `${runId}-output-${index}`;
+export function replaceRunPreview(graph, id, sourceAsset, asset, pixels) {
+  const output = graph.nodes.find(node => node.id === id);
+  // An edit to the provisional image takes priority over its generated preview.
+  if (output?.type !== 'image' || output.data.asset !== sourceAsset || output.data.mask) return null;
+  const aspect = imageAspect(pixels), next = { ...output, data: { ...output.data, asset, pixels, aspect } };
+  if (aspect > (output.data.aspect || 1)) next.position = positionResizedOutput(next, graph);
+  return { ...graph, nodes: graph.nodes.map(node => node.id === id ? next : node) };
+}
 // What history shows for a run of this prompt: its page, a short label and the custom node it used.
-export const runSummary = (graph, target) => ({ ...pageField(nodePage(target, boardPages(graph))), label: (target.data.text.trim() || target.data.template?.name || (isDescribe(target) ? 'Describe image' : isUpscale(target) ? 'Upscale image' : isExtract(target) ? 'Extract' : isLayers(target) ? 'Layers' : isPose(target) ? 'Preprocessor' : isControlNet(target) ? 'ControlNet' : isVideo(target) ? 'Video' : isModel3d(target) ? '3D model' : isRetopo(target) ? 'Retopology' : isMocap(target) ? 'Mocap' : 'Generation')).slice(0, 120), ...(target.data.template?.name ? { template: target.data.template.name } : {}) });
+export const runSummary = (graph, target) => ({ ...pageField(nodePage(target, boardPages(graph))), label: (target.data.text.trim() || target.data.template?.name || (isDescribe(target) ? 'Describe image' : isUpscale(target) ? 'Upscale image' : isExtract(target) ? 'Extract' : isVectorize(target) ? 'Vectorize' : isLayers(target) ? 'Layers' : isPose(target) ? 'Preprocessor' : isControlNet(target) ? 'ControlNet' : isVideo(target) ? 'Video' : isModel3d(target) ? '3D model' : isRetopo(target) ? 'Retopology' : isMocap(target) ? 'Mocap' : 'Generation')).slice(0, 120), ...(target.data.template?.name ? { template: target.data.template.name } : {}) });
 
 /**
  * One generated image joins a board the same way for every generator: a node beside its prompt (or below the run's

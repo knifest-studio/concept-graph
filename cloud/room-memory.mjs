@@ -32,6 +32,14 @@ export const upscaleOutputBytes = ({ nano = false, scale, source } = {}) => nano
   : source ? source.width * source.height * Math.min(scale, 8192 / Math.max(source.width, source.height)) ** 2 * 3 : 8192 ** 2 * 3;
 // An extract cut holds the original as a PNG, a mask and one cut-out being written: rows stream, files do not.
 export const extractCallBytes = 48 * mb;
+// Reference preparation and SVG download assemble chunks into a second buffer. fal's queue keeps neither buffer.
+export const vectorizeTransferBytes = (bufferBytes = 0) => 2 * mb + 2 * bufferBytes;
+// Envelope for the measured 500/3,000/12,000-path renders, including the SVG and copied PNG outside Wasm.
+export function vectorizeRenderBytes(svgBytes, source, side) {
+  const scale = source ? Math.min(1, side / Math.max(source.width, source.height)) : 1;
+  const pixels = source ? Math.ceil(source.width * scale) * Math.ceil(source.height * scale) : side ** 2;
+  return 3 * mb + 28 * svgBytes + 12 * pixels;
+}
 // The download holds its chunks and one assembled image; each image is stored before the next download.
 export const imageControlDownloadBytes = 2 * MAX_IMAGE_BYTES;
 export const model3dMemoryBytes = imageBytes => 4 * Math.min(imageBytes, 8 * mb) + 12 * mb;
@@ -43,6 +51,12 @@ export class MemoryBudget {
   used = 0;
   queue = [];
   constructor(limit = roomMemoryBudget) { this.limit = limit; }
+
+  async use(bytes, signal, work) {
+    const lease = await this.acquire(bytes, signal);
+    try { signal?.throwIfAborted(); return await work(lease); }
+    finally { lease.release(); }
+  }
 
   acquire(bytes, signal) {
     return new Promise((resolve, reject) => {
