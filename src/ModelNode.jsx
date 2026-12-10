@@ -9,6 +9,7 @@ import { keepDialogFocus, restoreDialogFocus } from './dialog-focus.mjs';
 import { Port } from './port.jsx';
 import { meshStats, modelInfo, modelScene, wireframeView } from './model-info.mjs';
 import { t } from './i18n.mjs';
+import { motionOptions, motionView } from './model-motion.mjs';
 import { loadViewer } from './model-upload.mjs';
 import { ModelInspector } from './ModelInspector.jsx';
 import { ViewerBoundary } from './viewer-boundary.mjs';
@@ -23,9 +24,24 @@ const fbxPreviews = new Map();
 export const modelFormat = data => /\.fbx$/i.test(data.asset || '') ? 'fbx' : 'glb';
 // A mocap result plays its FBX in a three.js view (src/MocapViewer.jsx), fetched only when a board shows one.
 export const isAnimatedModel = data => data?.animated === true && modelFormat(data) === 'fbx';
-// Meshy's rigged clips are animated GLBs: model-viewer plays their first animation on a loop (`autoplay`,
-// https://modelviewer.dev/docs/#entrydocs-animation, read 2026-12-04), paused and resumed from the card.
-export const playsGlb = data => data?.animated === true && modelFormat(data) === 'glb';
+// A model moves in two ways, and the card offers both in one switch (none when there is no choice, only Play/Pause for a
+// file that moves). The takes inside its own file: any number, whatever made it (an uploaded FBX or GLB, a Meshy Animate
+// result), read from the file once it loads. And clips kept as files of their own beside it (`data.clips`, the walking and
+// running clips Meshy makes with a rig). model-viewer plays one on a loop (`autoplay`, `animation-name`,
+// https://modelviewer.dev/docs/#entrydocs-animation, read 2026-12-04); React 19 sets a custom element's properties, and
+// `autoplay` is a boolean one: it must get true, since '' reads as off. The choice is this viewer's own; downloads follow
+// the file shown, while the card's links and Meshy tasks stay its own file's.
+
+// A few short names fit as buttons over the model; more, or longer ones, go in a menu.
+function MotionSwitch({ options, value, onChange }) {
+  const stop = event => event.stopPropagation();
+  if (options.length > 4 || options.reduce((total, option) => total + option.label.length, 0) > 26) return <label className="model-clips model-clips-menu nodrag nopan" onPointerDown={stop}>
+    <select aria-label={t('Animation')} value={value} onChange={event => onChange(event.target.value)}>{options.map(option => <option key={option.id} value={option.id} title={option.title}>{option.label}</option>)}</select>
+  </label>;
+  return <div className="model-clips nodrag nopan" role="radiogroup" aria-label={t('Animation')} onPointerDown={stop}>
+    {options.map(option => <button key={option.id} type="button" role="radio" aria-checked={value === option.id} title={option.title} onClick={() => onChange(option.id)}>{option.label}</button>)}
+  </div>;
+}
 const MocapViewer = lazy(() => import('./MocapViewer.jsx'));
 // disable-zoom leaves the wheel alone (https://modelviewer.dev/docs/#entrydocs-stagingandcameras-attributes-disable-zoom, read 2026-11-14). Forward past React Flow's nowheel area
 // to its pane, so the same scroll/zoom gesture keeps working over a card as everywhere else on the canvas.
@@ -59,7 +75,7 @@ function previewSource(asset, assetUrl) {
   return preview;
 }
 
-function ModelViewer({ data, assetUrl, viewer, onReady, onError, modal = false, orbit, onView, children }) {
+function ModelViewer({ data, assetUrl, viewer, onReady, onError, modal = false, orbit, onView, motion, children }) {
   const [ready, setReady] = useState(false), [src, setSrc] = useState(null), area = useRef(null), viewChanged = useRef(onView), fbx = modelFormat(data) === 'fbx';
   viewChanged.current = onView;
   useEffect(() => { let live = true; loadViewer().then(() => { if (live) setReady(true); }).catch(() => { if (live) onError(t('Could not load the 3D viewer. Reload and try again.')); }); return () => { live = false; }; }, []);
@@ -88,7 +104,7 @@ function ModelViewer({ data, assetUrl, viewer, onReady, onError, modal = false, 
   }, [ready, src, modal]);
   useCanvasWheel(area, modal);
   return <div ref={area} className="model-viewer-area nodrag nowheel nopan" onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-    {ready && src ? <model-viewer ref={viewer} src={src} poster={data.poster ? assetUrl(data.poster) : undefined} alt={data.name} camera-controls="" disable-zoom={modal ? undefined : ''} camera-orbit={orbit || data.view?.orbit} camera-target={data.view?.target} loading="lazy" interaction-prompt="none" autoplay={playsGlb(data) ? '' : undefined}/> : data.poster ? <img src={assetUrl(data.poster)} alt={data.name} loading="lazy" draggable="false"/> : <span>{t('Loading 3D viewer…')}</span>}
+    {ready && src ? <model-viewer ref={viewer} src={src} poster={data.poster ? assetUrl(data.poster) : undefined} alt={data.name} camera-controls="" disable-zoom={modal ? undefined : ''} camera-orbit={orbit || data.view?.orbit} camera-target={data.view?.target} loading="lazy" interaction-prompt="none" autoplay={!!motion || undefined} animation-name={motion?.take}/> : data.poster ? <img src={assetUrl(data.poster)} alt={data.name} loading="lazy" draggable="false"/> : <span>{t('Loading 3D viewer…')}</span>}
     {children}
   </div>;
 }
@@ -137,7 +153,7 @@ function MeshyFormats({ convert, modal, Icon }) {
     </select></span>{error && <div className="node-error" role="alert">{t(error)}</div>}</>;
 }
 
-function ModelActions({ data, assetUrl, viewer, loaded, readOnly, save, open, Icon, info, infoId, toggleInfo, wireframe, toggleWireframe, canWireframe, infoButton, modal, convert }) {
+function ModelActions({ data, assetUrl, viewer, loaded, readOnly, save, open, Icon, info, infoId, toggleInfo, wireframe, toggleWireframe, canWireframe, infoButton, modal, convert, moving }) {
   const [saving, setSaving] = useState(false), [error, setError] = useState('');
   const capture = async () => {
     setSaving(true); setError('');
@@ -148,7 +164,7 @@ function ModelActions({ data, assetUrl, viewer, loaded, readOnly, save, open, Ic
   const [playing, setPlaying] = useState(true), playLabel = playing ? t('Pause') : t('Play');
   const play = () => { const element = viewer.current; if (!element) return; if (playing) element.pause?.(); else element.play?.(); setPlaying(!playing); };
   return <><div className="model-actions nodrag nopan">
-    {playsGlb(data) && !modal && <button type="button" aria-pressed={playing} aria-label={playLabel} title={playLabel} disabled={!loaded} onClick={play}><Icon name={playing ? 'pause' : 'play'} size={14}/></button>}
+    {moving && <button type="button" aria-pressed={playing} aria-label={playLabel} title={playLabel} disabled={!loaded} onClick={play}><Icon name={playing ? 'pause' : 'play'} size={14}/>{modal && playLabel}</button>}
     {['glb', 'fbx'].map(format => <ModelDownload key={format} data={data} assetUrl={assetUrl} format={format} modal={modal} Icon={Icon} setError={setError}/>)}
     {convert && <MeshyFormats convert={convert} modal={modal} Icon={Icon}/>}
     <button className="model-tools-start" type="button" aria-label={saving ? t('Saving…') : t('Save view as image')} disabled={!loaded || readOnly || saving} onClick={capture}><Icon name="image" size={14}/>{modal && (saving ? t('Saving…') : t('Save view as image'))}</button>
@@ -220,13 +236,20 @@ function ModelContent({ node, assetUrl, viewer, readOnly, save, open, Icon, moda
 
 function StillModelContent({ node, assetUrl, viewer, readOnly, save, open, Icon, modal = false, orbit, setView }) {
   const [loaded, setLoaded] = useState(false), [error, setError] = useState(''), [info, setInfo] = useState(false);
+  // A file that moves starts moving; a rig starts in its pose.
+  const [choice, setChoice] = useState(null), [takes, setTakes] = useState([]);
+  const options = motionOptions(node.data, takes), option = options.find(item => item.id === (choice || (takes.length ? 'take:0' : 'pose'))) || options[0];
+  const shown = motionView(node.data, option), moving = option.id !== 'pose', base = !option.clip;
+  const motion = moving ? { take: option.take } : null, switcher = options.length > 1 ? <MotionSwitch options={options} value={option.id} onChange={setChoice}/> : null;
+  const readTakes = names => { const list = [...(names || [])].map(String).slice(0, 64); setTakes(current => current.join('\n') === list.join('\n') ? current : list); };
   const [scene, setScene] = useState(null), [stats, setStats] = useState(null), [wireframe, setWireframe] = useState(false);
   const restore = useRef(null), infoButton = useRef(null), infoId = useId();
   const run = useCanvasValue(state => state.runById.get(node.data.runId)), canvas = useCanvas(), meshy = useCanvasValue(state => !!state.model3dMeshy && !!state.model3dReady);
-  const convert = meshy && canvas?.convertModel && !readOnly ? format => canvas.convertModel(node.id, format) : undefined;
+  const convert = meshy && canvas?.convertModel && !readOnly && shown === node.data ? format => canvas.convertModel(node.id, format) : undefined;
   const reset = () => { restore.current?.(); restore.current = null; setWireframe(false); };
   const inspected = element => {
     reset(); setLoaded(!!element); setError('');
+    if (element && base) readTakes(element.availableAnimations);
     const next = element ? modelScene(element) : null;
     setScene(next); setStats(next ? meshStats(next, element.getDimensions?.()) : null);
   };
@@ -239,10 +262,15 @@ function StillModelContent({ node, assetUrl, viewer, readOnly, save, open, Icon,
     previewSource(node.data.asset, assetUrl).then(url => { if (live) setInspectSrc(url); }).catch(() => { if (live) setError(t('Could not convert this FBX for viewing. Download the FBX to inspect it.')); });
     return () => { live = false; };
   }, [modal, node.data.asset]);
+  // The inspector shows a still mesh, so anything that moves plays in the model viewer even full screen.
+  const inspect = modal && !moving;
   const inspectedThree = api => {
-    viewer.current = api; setLoaded(true); setError(''); setScene(null);
+    viewer.current = api; setLoaded(true); setError(''); setScene(null); readTakes(api.animations);
     setStats(meshStats({ model: api.root }, api.dimensions));
   };
+  // The viewer starts afresh between still and moving (model-viewer keeps playing once it has started, so the pose needs a
+  // clean load); another take of the same file starts playing even if the last one was paused.
+  useEffect(() => { if (moving && loaded) viewer.current?.play?.(); }, [option.id]);
   useEffect(() => {
     if (!info || modal) return;
     const escape = event => { if (event.key === 'Escape' && !event.target.closest?.('.board-modal')) { event.stopPropagation(); setInfo(false); infoButton.current?.focus(); } };
@@ -266,11 +294,11 @@ function StillModelContent({ node, assetUrl, viewer, readOnly, save, open, Icon,
   const panel = info && <ModelInfo node={node} run={run} stats={stats} id={infoId}/>;
   return <>
     <div className={`model-content${info ? ' has-info' : ''}`}>
-      {modal ? <div className="model-viewer-area">{inspectSrc && <ViewerBoundary key={inspectSrc} onFail={() => setError(modelFormat(node.data) === 'fbx' ? t('Could not display this 3D model. Download the FBX to inspect it.') : t('Could not display this 3D model. Download the GLB to inspect it.'))}><ModelInspector src={inspectSrc} orbit={orbit || node.data.view?.orbit} onReady={inspectedThree} onError={setError}/></ViewerBoundary>}</div>
-        : <ModelViewer key={node.data.asset} data={node.data} assetUrl={assetUrl} viewer={viewer} onReady={inspected} onError={setError} orbit={orbit} onView={turned}>{panel}</ModelViewer>}
+      {inspect ? <div className="model-viewer-area">{inspectSrc && <ViewerBoundary key={inspectSrc} onFail={() => setError(modelFormat(node.data) === 'fbx' ? t('Could not display this 3D model. Download the FBX to inspect it.') : t('Could not display this 3D model. Download the GLB to inspect it.'))}><ModelInspector src={inspectSrc} orbit={orbit || node.data.view?.orbit} onReady={inspectedThree} onError={setError}/></ViewerBoundary>}{switcher}</div>
+        : <ModelViewer key={`${shown.asset}:${moving}`} data={shown} assetUrl={assetUrl} viewer={viewer} onReady={inspected} onError={setError} modal={modal} orbit={orbit} onView={modal ? undefined : turned} motion={motion}>{switcher}{!modal && panel}</ModelViewer>}
       {modal && panel}
     </div>
-    <ModelActions data={node.data} assetUrl={assetUrl} viewer={viewer} loaded={loaded} readOnly={readOnly} save={save} open={open} Icon={Icon} info={info} infoId={infoId} toggleInfo={() => setInfo(value => !value)} wireframe={wireframe} canWireframe={!!scene} toggleWireframe={toggleWireframe} infoButton={infoButton} modal={modal} convert={convert}/>
+    <ModelActions key={option.id} data={shown} assetUrl={assetUrl} viewer={viewer} loaded={loaded} readOnly={readOnly} save={save} open={open} Icon={Icon} info={info} infoId={infoId} toggleInfo={() => setInfo(value => !value)} wireframe={wireframe} canWireframe={!!scene} toggleWireframe={toggleWireframe} infoButton={infoButton} modal={modal} convert={convert} moving={moving}/>
     {error && <div className="node-error" role="alert">{error}</div>}
   </>;
 }

@@ -14,7 +14,7 @@ import { meshyTaskUsable } from './retopo-generation.mjs';
 //   regenerate; GLB, glTF, OBJ, FBX or STL by URL.
 // - Rigging, POST /openapi/v2/rigging (https://docs.meshy.ai/api/v2/rigging), 5 credits: `animation_type` biped /
 //   quadruped, `skeleton_template` (biped only), `height_meters`, `include_fingers` (biped, not a quad mesh); at most
-//   380,000 triangles; a GLB facing +Z by URL. Out: the rigged character and walking and running clips, GLB and FBX.
+//   380,000 triangles; a GLB facing +Z by URL. Out: the rigged character and walking and running clips, GLB and FBX, all kept on one card.
 // - Rigging Check, POST /openapi/v2/rigging/check (https://docs.meshy.ai/api/v2/rigging-check), 1 credit, by task only:
 //   `riggable`, `reasons[].code`. Run before a Rig from a task, so a car or a bird stops for 1 credit instead of 5.
 // - Animation, POST /openapi/v2/animations (https://docs.meshy.ai/api/v2/animation), 3 credits per action: `rig_task_id`
@@ -79,9 +79,9 @@ export const meshyToolNames = Object.freeze({ [meshyToolEndpoints.edit]: 'Meshy 
 export const meshyToolKinds = Object.freeze({ edit: 'edit3d', retexture: 'retexture', rig: 'rig', animate: 'animate', uv: 'uvunwrap', split: 'print3d', repair: 'print3d', analyze: 'print3d', relief: 'relief' });
 // Meshy's create route for each operation (cloud/meshy.mjs).
 export const meshyToolRoutes = Object.freeze({ edit: 'model-edit', retexture: 'retexture', rig: 'rigging', uv: 'uv-unwrap', split: 'print/split', repair: 'print/repair', analyze: 'print/analyze', relief: 'relief' });
-// Cards an operation places for one model: a rig comes with Meshy's walking and running clips.
+// Cards an operation places for one model: a rig is one card that also holds Meshy's walking and running clips.
 // A split's part count is known once it finishes; a printability check places nothing.
-export const meshyToolOutputs = op => op === 'rig' ? 3 : op === 'analyze' ? 0 : 1;
+export const meshyToolOutputs = op => op === 'analyze' ? 0 : 1;
 
 const integerIn = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
 const durationOk = value => typeof value === 'number' && value >= 2 && value <= 10 && Number.isInteger(value * 2);

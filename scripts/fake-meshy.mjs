@@ -39,6 +39,15 @@ const toolRoutes = {
   convert: { type: 'convert', fields: ['input_task_id', 'model_url', 'target_formats'] },
 };
 // Auto Split's answer: one GLB with two parts, as two named root nodes.
+// A cube turning about its vertical axis once a second: an animated GLB like Meshy's walking and running clips.
+export const spinGlb = () => editCubeGlb((document, geometry) => {
+  const times = new Float32Array([0, .5, 1]), turns = new Float32Array([0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, -1]);
+  const offset = geometry.length;
+  document.bufferViews.push({ buffer: 0, byteOffset: offset, byteLength: times.byteLength }, { buffer: 0, byteOffset: offset + times.byteLength, byteLength: turns.byteLength });
+  document.accessors.push({ bufferView: 2, componentType: 5126, count: 3, type: 'SCALAR', min: [0], max: [1] }, { bufferView: 3, componentType: 5126, count: 3, type: 'VEC4' });
+  document.animations = [{ name: 'Spin', samplers: [{ input: 2, output: 3, interpolation: 'LINEAR' }], channels: [{ sampler: 0, target: { node: 0, path: 'rotation' } }] }];
+  return Buffer.concat([Buffer.from(times.buffer), Buffer.from(turns.buffer)]);
+});
 export const partsGlb = () => editCubeGlb(document => { document.nodes = [{ mesh: 0, name: 'Body' }, { mesh: 0, name: 'Arm', translation: [3, 0, 0] }]; document.scenes = [{ nodes: [0, 1] }]; });
 const skeletons = ['meshyrig', 'mixamo', 'ue5_mannequin', 'max_biped', 'unity_humanoid', 'maya_human_ik', 'blender_rigify_basic_human', 'cc5_hd_neutral_base', 'daz_genesis9'];
 // A few library moves, in Meshy's shape (https://docs.meshy.ai/api/v2/animation#list-animations).
@@ -214,18 +223,19 @@ function problem(kind, input, tasks) {
   return range('target_polycount', 100, version === 't2' ? 15000 : version === 't2.5' ? 30000 : 300000) || null;
 }
 
-// `rigCheck` may answer the rigging check for a task ({ riggable, animation_type, animatable, reasons }).
-export function fakeMeshyHandler({ delay = 2000, credits = Infinity, rigCheck } = {}) {
+// `rigCheck` may answer the rigging check for a task ({ riggable, animation_type, animatable, reasons }); `rigClips` may
+// replace a rig's `basic_animations`, given the file links ({ glb, spin, fbx }).
+export function fakeMeshyHandler({ delay = 2000, credits = Infinity, rigCheck, rigClips } = {}) {
   const tasks = new Map();
   let balance = credits;
   return async (request, response) => {
     const origin = `http://${request.headers.host}`, url = new URL(request.url, origin), path = url.pathname;
     const reply = (status, value, headers = {}) => { response.writeHead(status, { 'Content-Type': 'application/json', ...headers }); response.end(value === undefined ? '' : JSON.stringify(value)); };
     const error = (status, type, code, message) => reply(status, { type, code, message, doc_url: null });
-    const file = /^\/files\/[\w-]+\/(cube\.glb|parts\.glb|quad-cube\.fbx|thumbnail\.png|model\.(obj|stl|usdz|blend|3mf))$/.exec(path)?.[1];
+    const file = /^\/files\/[\w-]+\/(cube\.glb|spin\.glb|parts\.glb|quad-cube\.fbx|thumbnail\.png|model\.(obj|stl|usdz|blend|3mf))$/.exec(path)?.[1];
     if (request.method === 'GET' && file?.startsWith('model.')) { const bytes = Buffer.from(`fake ${file}`); response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length }); return response.end(bytes); }
     if (request.method === 'GET' && file) {
-      const bytes = file === 'cube.glb' ? cubeGlb() : file === 'parts.glb' ? partsGlb() : file === 'quad-cube.fbx' ? await readFile(new URL('../tests/fixtures/quad-cube.fbx', import.meta.url)) : picture('Concept Graph Meshy fake');
+      const bytes = file === 'cube.glb' ? cubeGlb() : file === 'spin.glb' ? spinGlb() : file === 'parts.glb' ? partsGlb() : file === 'quad-cube.fbx' ? await readFile(new URL('../tests/fixtures/quad-cube.fbx', import.meta.url)) : picture('Concept Graph Meshy fake');
       response.writeHead(200, { 'Content-Type': file.endsWith('.png') ? 'image/png' : file.endsWith('.glb') ? 'model/gltf-binary' : 'application/octet-stream', 'Content-Length': bytes.length });
       return response.end(bytes);
     }
@@ -287,9 +297,9 @@ export function fakeMeshyHandler({ delay = 2000, credits = Infinity, rigCheck } 
   function view(task, origin) {
     if (task.status !== 'SUCCEEDED') return { ...task, consumed_credits: task.status === 'PENDING' ? null : task.consumed_credits };
     const files = `${origin}/files/${task.id}`, expires = `?Expires=${Math.floor(task.expires_at / 1000)}`, wanted = task.input.target_formats?.length ? task.input.target_formats : ['glb'];
-    const glb = `${files}/cube.glb${expires}`, fbx = `${files}/quad-cube.fbx${expires}`;
+    const glb = `${files}/cube.glb${expires}`, spin = `${files}/spin.glb${expires}`, fbx = `${files}/quad-cube.fbx${expires}`;
     if (task.type === 'rig') return { ...task, output: { rigged_character_glb_url: glb, rigged_character_fbx_url: fbx,
-      basic_animations: { walking_glb_url: glb, walking_fbx_url: fbx, walking_armature_glb_url: glb, running_glb_url: glb, running_fbx_url: fbx, running_armature_glb_url: glb } } };
+      basic_animations: rigClips?.({ glb, spin, fbx }) || { walking_glb_url: spin, walking_fbx_url: fbx, walking_armature_glb_url: glb, running_glb_url: spin, running_fbx_url: fbx, running_armature_glb_url: glb } } };
     if (task.type === 'rig-check') return { ...task, output: rigCheck?.(tasks.get(task.input.input_task_id)) || { riggable: true, animation_type: 'biped', animatable: true, reasons: [] } };
     if (task.type === 'animate') return { ...task, output: { animation_glb_url: glb, animation_fbx_url: task.input.motion_task_id ? null : fbx,
       processed_animation_fps_fbx_url: task.input.post_process?.operation_type === 'change_fps' ? fbx : null, processed_usdz_url: null, processed_armature_fbx_url: null } };

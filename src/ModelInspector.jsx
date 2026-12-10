@@ -103,7 +103,7 @@ export function ModelInspector({ src, orbit, onReady, onError }) {
       root.traverse(mesh => { if (mesh.isMesh) current.originals.set(mesh, mesh.material); });
       current.look(orbitDirection(orbit));
       loop(); setReady(true);
-      onReady?.({ root, dimensions: box.getSize(new Vector3()), toBlob: ({ mimeType = 'image/png' } = {}) => new Promise(resolve => { render(); renderer.domElement.toBlob(resolve, mimeType); }) });
+      onReady?.({ root, animations: gltf.animations.map(clip => clip.name), dimensions: box.getSize(new Vector3()), toBlob: ({ mimeType = 'image/png' } = {}) => new Promise(resolve => { render(); renderer.domElement.toBlob(resolve, mimeType); }) });
     }, undefined, () => { if (live) onError?.(t('Could not display this 3D model. Download the GLB to inspect it.')); });
     return () => {
       live = false; cancelAnimationFrame(frame); observer.disconnect(); controls.dispose();

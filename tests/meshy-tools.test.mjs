@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { connectionProblem, runInputRecord, runInputs, validateGraph } from '../graph.mjs';
-import { meshyAnimations, rigCheckMessage } from '../cloud/meshy-tools.mjs';
+import { meshyAnimations, rigCheckMessage, runMeshyTool } from '../cloud/meshy-tools.mjs';
 import { meshyClient, meshyMessages } from '../cloud/meshy.mjs';
 import { checkArgs, runBoardTool, toolByName } from '../cloud/mcp-tools.mjs';
 import { readCloudGraph } from '../src/cloud-sync.mjs';
@@ -11,6 +11,7 @@ import { expectedOutputs } from '../src/output-placement.mjs';
 import { meshyTaskKind, meshyToolInput, meshyToolOutputSettings, meshyToolReasons, resolveMeshyTool } from '../src/meshy-tools.mjs';
 import { fakeLibrary, fakeMeshyHandler } from '../scripts/fake-meshy.mjs';
 import { cubeGlb } from './fixtures/cube-glb.mjs';
+import { meshyClipName } from '../src/model-assets.mjs';
 import { cloudSetup, lead, runtimeTest, stand } from './meshy-harness.mjs';
 
 const origin = 'http://127.0.0.1:8841', site = 'https://board.example', now = Date.UTC(2026, 11, 4);
@@ -58,7 +59,7 @@ test('Retexture takes text, one image or several views, with the texture model�
 
 test('Rig checks a Meshy task first for 1 credit, keeps biped-only options off quadrupeds, and Animate needs a recent rig', () => {
   const rig = resolve({ meshyOp: 'rig', toolSkeleton: 'ue5_mannequin', toolHeight: 1.8, toolFingers: true }, [card({ meshyTask: fresh('retexture') })]);
-  assert.equal(rig.callUsd, .12); assert.equal(rig.outputs, 3); assert.equal(rig.input.check, true);
+  assert.equal(rig.callUsd, .12); assert.equal(rig.outputs, 1); assert.equal(rig.input.check, true);
   assert.deepEqual(meshyToolInput(rig, { taskId: 'task-retexture' }), { input_task_id: 'task-retexture', animation_type: 'biped', skeleton_template: 'ue5_mannequin', height_meters: 1.8, include_fingers: true });
   const dog = resolve({ meshyOp: 'rig', toolBody: 'quadruped', toolSkeleton: 'mixamo', toolFingers: true });
   assert.equal(dog.callUsd, .1); assert.deepEqual(dog.unsupported, { toolSkeleton: 'unsupported', toolFingers: 'unsupported' });
@@ -96,6 +97,16 @@ test('the board takes Meshy tools nodes, their inputs and animated cards with Me
   validateGraph({ nodes: [clip], edges: [] });
   assert.deepEqual(imageAssets(clip), [glb, fbx]);
   for (const data of [{ fbx: glb }, { asset: fbx.replace('22', '44'), fbx }, { toolSettings: { op: 'rig', body: 'bird' } }, { meshyRig: { id: 'x' } }]) assert.throws(() => validateGraph({ nodes: [{ ...clip, data: { ...clip.data, ...data } }], edges: [] }), /Invalid/);
+  // A rigged card holds its walking and running clips, each a GLB with Meshy's FBX.
+  const glb2 = glb.replace(/^1+/, m => '5'.repeat(m.length)), fbx2 = fbx.replace(/^2+/, m => '6'.repeat(m.length));
+  const rigged = { ...clip, data: { ...clip.data, animated: undefined, name: 'Robot Rigged', clips: [{ name: 'Walk', asset: glb2, fbx: fbx2 }, { name: 'Run', asset: glb2.replace('5', '7') }] } };
+  delete rigged.data.animated;
+  validateGraph({ nodes: [rigged], edges: [] });
+  assert.deepEqual(imageAssets(rigged), [glb, fbx, glb2, fbx2, glb2.replace('5', '7')]);
+  const one = name => ({ name, asset: glb2 });
+  validateGraph({ nodes: [{ ...rigged, data: { ...rigged.data, clips: Array.from({ length: 8 }, (_, index) => one(`Clip ${index}`)) } }], edges: [] });
+  for (const clips of [[], [one('')], [one(' Walk')], [one('x'.repeat(41))], [{ name: 'Walk', asset: fbx2 }], [{ name: 'Walk', asset: glb2, fbx: glb2 }], [one('Walk'), one('Walk')], [{ ...one('Walk'), url: 'x' }], [{ kind: 'walk', asset: glb2 }], Array.from({ length: 9 }, (_, index) => one(`Clip ${index}`)), 'walk'])
+    assert.throws(() => validateGraph({ nodes: [{ ...rigged, data: { ...rigged.data, clips } }], edges: [] }), /Invalid model clips/);
   const rows = Object.fromEntries(modelInfo(clip).map(row => [row.key, row.value]));
   assert.equal(rows.model, 'Meshy Rig'); assert.equal(rows.operation, 'Rig'); assert.match(rows.file, /GLB · .* \+ FBX · Animated/);
   assert.equal(expectedOutputs({ ...graph }, { nodeId: 'tool', task: 'meshyTool', outputCount: 3 }).length, 3);
@@ -148,12 +159,15 @@ runtimeTest('a board edits, retextures, rigs and animates a Meshy model, chainin
   const rigRun = await start('rig'), rigged = outputs(rigRun);
   assert.deepEqual(requests.filter(request => request.method === 'POST').map(request => request.path), ['/openapi/v2/rigging/check', '/openapi/v2/rigging']);
   assert.deepEqual(body('rigging'), { input_task_id: painted.data.meshyTask.id, animation_type: 'biped', skeleton_template: 'mixamo', height_meters: 1.7 });
-  assert.deepEqual(rigged.map(node => node.data.name.split(' ').at(-1)).sort(), ['Rigged', 'Run', 'Walk']);
-  for (const node of rigged) { assert.match(node.data.fbx, /\.fbx$/); assert.ok(files.has('assets/' + node.data.fbx)); assert.equal(node.data.meshyTask.kind, 'rig'); assert.equal(node.data.poster, painted.data.poster); }
-  assert.deepEqual(rigged.filter(node => node.data.animated).map(node => node.data.name.split(' ').at(-1)).sort(), ['Run', 'Walk']);
-  assert.equal(boardRoom.document.getMap('runs').get(rigRun).outputCount, 3);
-  // Animate the walking clip with two library moves at 60 fps, then from text.
-  const walk = rigged.find(node => node.data.name.endsWith('Walk'));
+  // One card: the rigged model, holding Meshy's walking and running clips with their FBX.
+  assert.equal(rigged.length, 1); const [walk] = rigged;
+  assert.equal(walk.data.name, `${painted.data.name} Rigged`); assert.equal(walk.data.animated, undefined); assert.equal(walk.data.meshyTask.kind, 'rig'); assert.equal(walk.data.poster, painted.data.poster);
+  assert.match(walk.data.fbx, /\.fbx$/); assert.ok(files.has('assets/' + walk.data.fbx));
+  assert.deepEqual(walk.data.clips.map(clip => clip.name), ['Walk', 'Run']);
+  for (const clip of walk.data.clips) { assert.match(clip.asset, /\.glb$/); assert.match(clip.fbx, /\.fbx$/); assert.ok(files.has('assets/' + clip.asset) && files.has('assets/' + clip.fbx)); }
+  assert.equal(new Set([walk.data.asset, ...walk.data.clips.map(clip => clip.asset)]).size, 3);
+  assert.equal(boardRoom.document.getMap('runs').get(rigRun).outputCount, 1);
+  // Animate the rigged card with two library moves at 60 fps, then from text.
   app.add([{ id: 'dance', type: 'text', position: { x: 2100, y: 0 }, data: { text: '', task: 'meshyTool', meshyOp: 'animate', toolActions: [28, 92], toolFps: 60 } }], [{ id: 'w-dance', source: walk.id, target: 'dance' }]);
   const [danced] = outputs(await start('dance'));
   assert.deepEqual(body('animations'), { rig_task_id: walk.data.meshyTask.id, action_ids: [28, 92], post_process: { operation_type: 'change_fps', fps: 60 } });
@@ -283,4 +297,13 @@ runtimeTest('a board unwraps, splits into a card per part, repairs, checks print
   assert.equal(Math.round(Object.fromEntries(directory.spending(lead.email).daily.map(row => [row.kind, row.usd])).convert3d * 100) / 100, .02);
   const wrong = await (await import('../cloud/worker.mjs')).default.fetch(new Request(`http://localhost:8787/api/boards/${board.id}/meshy-convert`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: base.id, format: 'exe' }) }), app.env);
   assert.equal(wrong.status, 400);
+});
+
+test('a rig keeps every clip Meshy makes under its name, and leaves out one it could not make', async () => {
+  const handler = fakeMeshyHandler({ delay: 0, rigClips: ({ glb, spin, fbx }) => ({ walking_glb_url: spin, walking_fbx_url: fbx, walking_armature_glb_url: glb, running_glb_url: '', running_fbx_url: '', running_armature_glb_url: '', jumping_jacks_glb_url: spin }) });
+  const made = await runMeshyTool({ env: { MESHY_API_KEY: 'k', MESHY_ENDPOINT: origin, SESSION_SECRET: 'secret' }, resolved: resolve({ meshyOp: 'rig' }), siteOrigin: site, signal: new AbortController().signal,
+    started() {}, onQueued() {}, onCost() {}, fetcher: stand(handler) });
+  assert.equal(made.outputs.length, 1); assert.equal(made.outputs[0].suffix, ' Rigged');
+  assert.deepEqual(made.outputs[0].clips.map(clip => [clip.name, /spin\.glb/.test(clip.url), !!clip.fbx]), [['Walk', true, true], ['Jumping jacks', true, false]]);
+  assert.equal(meshyClipName('running'), 'Run'); assert.equal(meshyClipName('x'.repeat(60)).length, 40);
 });

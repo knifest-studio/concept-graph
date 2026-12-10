@@ -3,6 +3,12 @@ export const maxModelBytes = 80 * 1024 * 1024;
 // package (vite.config.js), instead of the CDNs they use by default.
 export const dracoDecoderPath = '/static/draco/', ktx2TranscoderPath = '/static/basis/';
 export const modelAssetPattern = /^[\da-f-]{36}\.(glb|fbx)$/;
+// Clips kept as files of their own beside a model (Meshy's walking and running clips of a rig), each under a short name
+// the card's switch shows after the model's own takes (src/ModelNode.jsx).
+export const maxModelClips = 8, maxClipName = 40;
+const knownClips = { walking: 'Walk', running: 'Run' };
+// Meshy names a clip by its URL's key (`walking_glb_url`): the known ones get the card's words, others a readable name.
+export const meshyClipName = key => knownClips[key] || (key.replace(/_+/g, ' ').trim().replace(/^./, letter => letter.toUpperCase()) || 'Clip').slice(0, maxClipName);
 const binaryFbx = 'Kaydara FBX Binary  \0';
 export const modelHeaderBytes = binaryFbx.length;
 const startsWith = (bytes, prefix) => prefix.split('').every((char, index) => bytes[index] === char.charCodeAt(0));

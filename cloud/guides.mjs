@@ -71,7 +71,7 @@ What it is for (game, film or render, 3D print, concept only), the style, the po
 - Results chain by their Meshy task: Edit, then Retexture, then Rig, then Animate.
 
 ## 5. Motion
-- \`operation: "rig"\` on a character card (\`settings.body\` \`biped\` or \`quadruped\`, \`skeleton\` for their engine, \`height\` in meters). Meshy checks first whether it can be rigged and says why not. It places the rigged model and walking and running clips that play on their cards. Rigging takes up to 380,000 triangles: optimize first if needed.
+- \`operation: "rig"\` on a character card (\`settings.body\` \`biped\` or \`quadruped\`, \`skeleton\` for their engine, \`height\` in meters). Meshy checks first whether it can be rigged and says why not. It places one card: the rigged model, with walking and running clips its Pose / Walk / Run switch plays (\`data.clips\`; \`get_file_links\` takes their asset IDs). Rigging takes up to 380,000 triangles: optimize first if needed.
 - \`operation: "animate"\` on a rigged card from the last 3 days: find moves with \`list_meshy_animations\` (\`search\`, \`rig\`) and pass up to 10 \`settings.actions\`, or \`settings.motion: "text"\` with the move described in \`text\` (biped rigs).
 - Motion from a real video of one person fully in view, up to ${maxMocapSeconds} s: upload it (\`upload_video\`), then \`add_mocap_node\` with \`videoId\`, \`body\` and \`fps\`, then \`start_run\`.
 

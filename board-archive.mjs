@@ -266,7 +266,7 @@ export async function importBoardArchive(bytes, assetsDir) {
         if (node.data.mask) for (const key of ['asset', 'marked', 'base', 'source']) node.data.mask[key] = remap.get(node.data.mask[key]);
         if (node.data.unresized) { node.data.unresized.asset = remap.get(node.data.unresized.asset); if (node.data.unresized.uncropped) node.data.unresized.uncropped.asset = remap.get(node.data.unresized.uncropped.asset); }
       }
-      if (['model', 'video'].includes(node?.type)) { node.data.asset = remap.get(node.data.asset); if (node.data.poster) node.data.poster = remap.get(node.data.poster); if (node.type === 'model' && node.data.preview) node.data.preview = remap.get(node.data.preview); if (node.type === 'model' && node.data.fbx) node.data.fbx = remap.get(node.data.fbx); }
+      if (['model', 'video'].includes(node?.type)) { node.data.asset = remap.get(node.data.asset); if (node.data.poster) node.data.poster = remap.get(node.data.poster); if (node.type === 'model' && node.data.preview) node.data.preview = remap.get(node.data.preview); if (node.type === 'model' && node.data.fbx) node.data.fbx = remap.get(node.data.fbx); if (node.type === 'model' && node.data.clips) node.data.clips = node.data.clips.map(clip => ({ ...clip, asset: remap.get(clip.asset), ...(clip.fbx ? { fbx: remap.get(clip.fbx) } : {}) })); }
       if (node?.data?.objectEdit) for (const key of objectAssetKeys) if (node.data.objectEdit[key]) node.data.objectEdit[key] = remap.get(node.data.objectEdit[key]);
       if (node?.type === 'text' && node.data.template) node.data.template.assets = node.data.template.assets.map(asset => remap.get(asset));
     };

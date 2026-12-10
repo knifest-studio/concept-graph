@@ -1084,28 +1084,33 @@ export class BoardRoom extends YServer {
     });
   }
 
-  // One Meshy tools operation on one model card (cloud/meshy-tools.mjs). A rig places its rigged model and the walking
-  // and running clips Meshy makes with it; rigged and animated cards also keep Meshy's FBX, whose skin and animation the
-  // browser's FBX export would lose.
+  // One Meshy tools operation on one model card (cloud/meshy-tools.mjs). A rig places one card: its rigged model, with the
+  // walking and running clips Meshy makes with it kept on the same card (`clips`). Rigged and animated models also keep
+  // Meshy's FBX, whose skin and animation the browser's FBX export would lose.
   async callMeshyTool(job, index, result, begin) {
     const { request: { resolved }, siteOrigin, controller: { signal } } = job, [source] = resolved.calls[index];
     const made = await runMeshyTool({ env: this.env, resolved, siteOrigin, signal,
       started: () => { this.startedModelCall(job, index, signal); begin(); },
       onQueued: () => { result.usd = Math.max(result.usd, job.estimates[index]); }, onCost: usd => { result.usd = usd; } });
     if (made.report) job.report = made.report;
+    // An FBX or a clip that can't be stored leaves the card without it rather than failing the run.
+    const keep = async (url, what) => {
+      try { return (await this.withModel3dLane(signal, model3dMemoryBytes(0), async () => storeGeneratedModel(await made.getFile(url), this.env.FILES, crypto.randomUUID(), signal))).asset; }
+      catch (cause) { if (signal.aborted) throw cause; console.error(`Could not store the Meshy ${what}:`, cause); }
+    };
     let slot = index * resolved.outputs;
     for (const output of made.outputs) {
       if (output.split && await this.placeMeshyParts(job, index, result, signal, made, output, source)) continue;
-      let fbx;
-      if (output.fbx) {
-        try { fbx = (await this.withModel3dLane(signal, model3dMemoryBytes(0), async () => storeGeneratedModel(await made.getFile(output.fbx), this.env.FILES, crypto.randomUUID(), signal))).asset; }
-        catch (cause) { if (signal.aborted) throw cause; console.error('Could not store the Meshy FBX:', cause); }
+      const fbx = output.fbx && await keep(output.fbx, 'FBX'), clips = [];
+      for (const clip of output.clips || []) {
+        const asset = await keep(clip.url, 'clip'), clipFbx = asset?.endsWith('.glb') && clip.fbx && await keep(clip.fbx, 'clip FBX');
+        if (asset?.endsWith('.glb') && !clips.some(other => other.name === clip.name)) clips.push({ name: clip.name, asset, ...(clipFbx?.endsWith('.fbx') ? { fbx: clipFbx } : {}) });
       }
       const suffix = output.suffix, label = source.label || 'Image';
       await this.saveModelResult(job, slot++, result, signal, output, made.getFile, source.poster || (source.kind === 'model' ? undefined : source.asset), {
         name: label.slice(0, 120 - suffix.length) + suffix, toolSettings: { ...meshyToolOutputSettings(resolved), ...(output.report ? { report: output.report } : {}) },
         source: { nodeId: source.nodeId, name: label },
-        ...(fbx?.endsWith('.fbx') ? { fbx } : {}), ...(output.animated ? { animated: true } : {}), ...(output.meshyRig ? { meshyRig: output.meshyRig } : {}),
+        ...(fbx?.endsWith('.fbx') ? { fbx } : {}), ...(output.animated ? { animated: true } : {}), ...(output.meshyRig ? { meshyRig: output.meshyRig } : {}), ...(clips.length ? { clips } : {}),
       });
     }
   }

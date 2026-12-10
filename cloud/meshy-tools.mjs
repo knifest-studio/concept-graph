@@ -1,5 +1,5 @@
 import { runInputs } from '../graph.mjs';
-import { maxModelBytes } from '../src/model-assets.mjs';
+import { maxModelBytes, maxModelClips, meshyClipName } from '../src/model-assets.mjs';
 import { meshyMotionInput, meshyRigOf, meshyToolInput, meshyToolRoutes, resolveMeshyTool } from '../src/meshy-tools.mjs';
 import { meshyTaskUsable } from '../src/retopo-generation.mjs';
 import { signModelInput, signVideoInput } from './auth.mjs';
@@ -84,12 +84,15 @@ export async function runMeshyTool({ env, resolved, siteOrigin, signal, started,
       const id = await byTaskOrLink('rigging', source => meshyToolInput(resolved, source));
       onQueued();
       const task = await meshy.task(id, charge('main')), output = task.output || {}, clips = output.basic_animations || {}, rig = meshyTaskOf(task, id);
-      const outputs = [{ url: pick(output.rigged_character_glb_url), fbx: optional(output.rigged_character_fbx_url), meshyTask: rig, suffix: ' Rigged' }];
-      for (const [name, suffix] of [['walking', ' Walk'], ['running', ' Run']]) {
-        const clip = optional(clips[`${name}_glb_url`]);
-        if (clip) outputs.push({ url: clip, fbx: optional(clips[`${name}_fbx_url`]), animated: true, meshyTask: rig, suffix });
+      // One card: the rigged model, holding every clip Meshy made with it (today walking and running; an empty URL is one
+      // it couldn't make) under a name, switched on the card itself.
+      const made = [];
+      for (const [key, value] of Object.entries(clips)) {
+        const name = /^([a-z][a-z0-9_]*)_glb_url$/.exec(key)?.[1], url = optional(value);
+        if (!name || name.endsWith('_armature') || !url || made.length >= maxModelClips) continue;
+        made.push({ name: meshyClipName(name), url, fbx: optional(clips[`${name}_fbx_url`]) });
       }
-      return { outputs, getFile: meshy.file };
+      return { outputs: [{ url: pick(output.rigged_character_glb_url), fbx: optional(output.rigged_character_fbx_url), meshyTask: rig, suffix: ' Rigged', clips: made }], getFile: meshy.file };
     }
     let motionTaskId;
     if (applied.toolMotion === 'text') {

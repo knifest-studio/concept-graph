@@ -7,7 +7,7 @@ import { layerIndex, maxLayer, topLayer, validLayer } from './src/layers.mjs';
 import { validateSections } from './src/sections.mjs';
 import { validateImageEdits, generationReferences, maskInstruction, imageTitle } from './src/image-edits.mjs';
 export { imageTitle };
-import { maxModelBytes, modelAssetPattern } from './src/model-assets.mjs';
+import { maxClipName, maxModelBytes, maxModelClips, modelAssetPattern } from './src/model-assets.mjs';
 import { modelers, maxModel3dImages, model3dNames, validateModel3d, validateMeshSettings, model3dCardHeight } from './src/model3d-generation.mjs';
 import { isRetopo, retopoTask, retopoNames, validateMeshyTask, validateRetopo, validateRetopoSettings } from './src/retopo-generation.mjs';
 export { isRetopo, retopoTask } from './src/retopo-generation.mjs';
@@ -533,6 +533,12 @@ export function validateGraph(value) {
     // Meshy's rigged clips play as animated GLBs; their FBX (with skin and animation, which the browser's FBX export lacks) is a second asset.
     if (node.type === 'model' && node.data.animated !== undefined && (node.data.animated !== true || (!/\.fbx$/.test(node.data.asset) && (node.data.mocapSettings || node.data.preview)))) throw new Error('Invalid animated model.');
     if (node.type === 'model' && node.data.fbx !== undefined && (!/^[\da-f-]{36}\.fbx$/.test(node.data.fbx) || !/\.glb$/.test(node.data.asset))) throw new Error('Invalid model FBX.');
+    // Clips kept beside a model (Meshy's walking and running clips of a rig, cloud/meshy-tools.mjs): each an animated GLB,
+    // maybe with its FBX, under a name of its own.
+    if (node.type === 'model' && node.data.clips !== undefined && (!/\.glb$/.test(node.data.asset) || !Array.isArray(node.data.clips) || !node.data.clips.length || node.data.clips.length > maxModelClips
+      || node.data.clips.some((clip, index) => !clip || typeof clip !== 'object' || Object.keys(clip).some(key => !['name', 'asset', 'fbx'].includes(key))
+        || typeof clip.name !== 'string' || !clip.name.trim() || clip.name !== clip.name.trim() || clip.name.length > maxClipName || node.data.clips.findIndex(other => other?.name === clip.name) !== index
+        || !/^[\da-f-]{36}\.glb$/.test(clip.asset || '') || (clip.fbx !== undefined && !/^[\da-f-]{36}\.fbx$/.test(clip.fbx))))) throw new Error('Invalid model clips.');
     if (node.type === 'model' && node.data.toolSettings !== undefined) validateMeshyToolSettings(node.data.toolSettings);
     if (node.type === 'model' && node.data.meshyRig !== undefined) validateMeshyTask(node.data.meshyRig);
     if (node.type === 'model' && node.data.preview !== undefined && !/^[\da-f-]{36}\.mp4$/.test(node.data.preview)) throw new Error('Invalid model preview video.');
