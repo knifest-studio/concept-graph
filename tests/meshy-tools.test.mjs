@@ -307,3 +307,33 @@ test('a rig keeps every clip Meshy makes under its name, and leaves out one it c
   assert.deepEqual(made.outputs[0].clips.map(clip => [clip.name, /spin\.glb/.test(clip.url), !!clip.fbx]), [['Walk', true, true], ['Jumping jacks', true, false]]);
   assert.equal(meshyClipName('running'), 'Run'); assert.equal(meshyClipName('x'.repeat(60)).length, 40);
 });
+
+test('MCP folds an older rig’s Walk and Run cards into its rigged card', () => {
+  const boardId = '11111111-1111-1111-1111-111111111111', task = { id: 'rig-1', at: 1, kind: 'rig' }, settings = { op: 'rig', body: 'quadruped', skeleton: 'mixamo', fingers: false };
+  const asset = n => `${String(n).repeat(8)}-1111-1111-1111-111111111111.glb`, fbxOf = n => `${String(n).repeat(8)}-2222-2222-2222-222222222222.fbx`;
+  const card = (id, name, n, extra = {}) => ({ id, type: 'model', position: { x: 0, y: n * 420 }, data: { asset: asset(n), fbx: fbxOf(n), name, meshyTask: task, toolSettings: settings, ...extra } });
+  const graph = { nodes: [
+    tool({ meshyOp: 'rig' }), card('r', 'Dog 3D Rigged', 3), card('w', 'Dog 3D Walk', 4, { animated: true }), card('u', 'Dog 3D Run', 5, { animated: true }),
+    card('x', 'Other 3D Walk', 6, { animated: true, meshyTask: { ...task, id: 'rig-2' } }),
+    { id: 'retopo', type: 'text', position: { x: 800, y: 0 }, data: { text: '', task: 'retopo' } },
+    card('later', 'Dog 3D Walk Animated', 7, { animated: true, meshyTask: { id: 'a', at: 1, kind: 'animate' }, meshyRig: task, toolSettings: { op: 'animate', actions: [1] }, source: { nodeId: 'w', name: 'Dog 3D Walk' } }),
+  ], edges: [{ id: 'e1', source: 'tool', target: 'r' }, { id: 'e2', source: 'tool', target: 'w' }, { id: 'e3', source: 'tool', target: 'u' }, { id: 'e4', source: 'w', target: 'retopo' }],
+  groups: [{ id: 'g', name: 'Group 1', nodeIds: ['r', 'w', 'u'], collapsed: false }], runs: [] };
+  validateGraph(graph);
+  const run = args => { const definition = toolByName.get('merge_model_clips'), input = { boardId, ...args }; checkArgs(input, definition.inputSchema); return runBoardTool(definition, { graph, args: input, prepared: {}, templates: [], revision: 'test' }); };
+  const { result, graph: merged } = run({ nodeId: 'r', clipIds: ['w', 'u'] });
+  validateGraph(merged);
+  assert.deepEqual(result, { nodeId: 'r', clips: ['Walk', 'Run'], deleted: 2 });
+  const rig = merged.nodes.find(node => node.id === 'r');
+  assert.deepEqual(rig.data.clips, [{ name: 'Walk', asset: asset(4), fbx: fbxOf(4) }, { name: 'Run', asset: asset(5), fbx: fbxOf(5) }]);
+  assert.deepEqual(imageAssets(rig), [asset(3), fbxOf(3), asset(4), fbxOf(4), asset(5), fbxOf(5)]);
+  assert.deepEqual(merged.nodes.map(node => node.id).filter(id => ['w', 'u'].includes(id)), []);
+  assert.deepEqual(merged.edges.map(edge => [edge.id, edge.source, edge.target]), [['e1', 'tool', 'r'], ['e4', 'r', 'retopo']]);
+  assert.deepEqual(merged.groups[0].nodeIds, ['r']);
+  assert.equal(merged.nodes.find(node => node.id === 'later').data.source.nodeId, 'r');
+  // Only the rigged card takes clips, only its own rig’s, and never the same name twice.
+  assert.throws(() => run({ nodeId: 'w', clipIds: ['u'] }), /rigged/);
+  assert.throws(() => run({ nodeId: 'r', clipIds: ['x'] }), /not a clip from this rig/);
+  assert.throws(() => run({ nodeId: 'r', clipIds: ['r'] }), /own clips/);
+  assert.throws(() => runBoardTool(toolByName.get('merge_model_clips'), { graph: merged, args: { boardId, nodeId: 'r', clipIds: ['later'] }, prepared: {}, templates: [], revision: 'test' }), /not a clip from this rig/);
+});

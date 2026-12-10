@@ -25,6 +25,7 @@ import { imageAspect } from '../src/image-edits.mjs';
 import { freeSpot as openSpot } from '../src/node-placement.mjs';
 import { discardPanels, splitStoredImage } from './split-image.mjs';
 import { fbxExportMaxMiB } from './assets.mjs';
+import { maxClipName, maxModelClips } from '../src/model-assets.mjs';
 
 // Expected failures carry `expected`: the agent sees the message, and nothing is logged as a fault.
 export const fail = message => { throw Object.assign(new Error(message), { expected: true }); };
@@ -739,6 +740,35 @@ define('delete_nodes', 'Delete nodes with their connections and attached stamps.
   if (args.pageId !== undefined) targetPage(graph, args.pageId, args.nodeIds);
   removeNodes(graph, new Set(args.nodeIds));
   return { deleted: args.nodeIds.length };
+} });
+// Rigs from before Rig placed one card left three: the rigged model, and its walking and running clips as cards of their
+// own. This folds such clip cards into the rigged card's switch (src/model-motion.mjs) and deletes them; whatever came out of
+// a clip card now comes out of the rigged card, and cards that named one as their source name the rigged card.
+define('merge_model_clips', 'Fold the separate clip cards an older Meshy Rig placed (Walk and Run beside the Rigged card) into the rigged card’s Pose / Walk / Run switch, then delete them. Their files stay; connections out of a clip card move to the rigged card.', { nodeId: itemId, clipIds: ids('Clip cards from the same rig'), pageId }, ['nodeId', 'clipIds'], { destructive: true, run: ctx => {
+  const { args, graph } = ctx, all = [args.nodeId, ...args.clipIds];
+  if (args.clipIds.includes(args.nodeId)) fail('The rigged card can’t be one of its own clips.');
+  ensure(graph.nodes, all, 'Node'); targetPage(graph, args.pageId, all);
+  const byId = new Map(graph.nodes.map(item => [item.id, item])), rig = byId.get(args.nodeId), task = rig.data.meshyTask;
+  if (rig.type !== 'model' || task?.kind !== 'rig' || rig.data.animated || !/\.glb$/.test(rig.data.asset)) fail('Pick the card Meshy rigged (its name ends in Rigged), not a clip.');
+  const base = rig.data.name.replace(/ Rigged$/, ''), clips = [...(rig.data.clips || [])];
+  for (const clipId of args.clipIds) {
+    const card = byId.get(clipId), data = card.data;
+    if (card.type !== 'model' || data.animated !== true || !/\.glb$/.test(data.asset) || data.meshyTask?.id !== task.id) fail(`${clipId} is not a clip from this rig.`);
+    const name = (data.name.startsWith(`${base} `) ? data.name.slice(base.length + 1) : data.name.split(' ').at(-1)).trim().slice(0, maxClipName) || 'Clip';
+    if (clips.some(clip => clip.name === name)) fail(`The rigged card already has a clip named ${name}.`);
+    clips.push({ name, asset: data.asset, ...(data.fbx ? { fbx: data.fbx } : {}) });
+  }
+  if (clips.length > maxModelClips) fail(`A card holds at most ${maxModelClips} clips.`);
+  const doomed = new Set(args.clipIds), linked = new Set(graph.edges.filter(edge => edge.source === rig.id).map(edge => edge.target));
+  graph.edges = graph.edges.flatMap(edge => {
+    if (!doomed.has(edge.source) || doomed.has(edge.target)) return [edge];
+    if (linked.has(edge.target)) return [];
+    linked.add(edge.target); return [{ ...edge, source: rig.id }];
+  });
+  for (const item of graph.nodes) if (doomed.has(item.data?.source?.nodeId)) item.data = { ...item.data, source: { ...item.data.source, nodeId: rig.id, name: rig.data.name } };
+  rig.data = { ...rig.data, clips };
+  removeNodes(graph, doomed);
+  return { nodeId: rig.id, clips: clips.map(clip => clip.name), deleted: args.clipIds.length };
 } });
 define('duplicate_nodes', 'Copy nodes from one page with their connections between them and from their inputs; the copies get new IDs and stay on that page.', { nodeIds: ids('Node IDs'), offset: position, pageId }, ['nodeIds'], { run: ctx => {
   const { args, graph } = ctx;
