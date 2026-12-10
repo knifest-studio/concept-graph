@@ -6,7 +6,7 @@ import { signSession, userColor } from '../cloud/auth.mjs';
 import { readFile } from 'node:fs/promises';
 import { defaultDailyImages, defaultMonthlyUsd, NanoError, nanoAllowed, nanoCost, nanoEstimate, nanoLayerSize, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, personalStatus, readImageResponse, staleSettings, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from '../cloud/nano-banana.mjs';
 import { gptImageResult } from '../cloud/gpt-image.mjs';
-import { answerMemoryFactor, callMemoryBytes, expectedOutputBytes, MemoryBudget, queueWaitTimeout, roomBusy, roomMemoryBudget } from '../cloud/room-memory.mjs';
+import { answerMemoryFactor, callMemoryBytes, expectedOutputBytes, MemoryBudget, queueWaitTimeout, roomBusy, roomMemoryBudget, vectorizeRenderBytes, vectorizeTransferBytes } from '../cloud/room-memory.mjs';
 import { setLanguage, t as translate } from '../src/i18n.mjs';
 import { clampVariants, collectInputs, imageSize, maxVariants, promptVariants, runInputs, validateGraph, variantPresets } from '../graph.mjs';
 import { runPlaceholders } from '../src/run-placeholders.mjs';
@@ -2440,4 +2440,169 @@ runtimeTest('Nano sends the object-edit base and binary mask, falls back to the 
   image.data.asset = base; replace();
   assert.equal((await start()).error, 'The object selection no longer matches the image. Select it again.');
   assert.equal(calls.length, 4);
+});
+
+runtimeTest('MCP Vectorize runs Baidu one input at a time, settles tokens and keeps PNG and SVG with their links', async t => {
+  const email = 'lead@studio.example', requester = { ...user, email }, transforms = [];
+  const IMAGES = { input: () => ({ transform(shape) {
+    transforms.push(shape);
+    return { async output() { return { response: () => new Response(png(343, 257)) }; } };
+  } }) };
+  const { env, boardRoom, board, cookie, request, directory, files, settle } = cloudSetup(t, { GEMINI_API_KEY: '', NANO_BANANA_DAILY_IMAGES: '2', IMAGES });
+  await boardRoom.setName(board.id);
+  const existing = readCloudGraph(boardRoom.document), small = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.png';
+  files.set('assets/' + small, { bytes: png(256, 192), size: 33 });
+  applyLocalGraph(boardRoom.document, { ...existing, nodes: [...existing.nodes,
+    { id: 'small', type: 'image', data: { asset: small, caption: 'Small sketch' }, position: { x: -300, y: 430 } }] }, existing, 'seed');
+  const mcp = (tool, args) => boardRoom.mcp({ tool, args, user: requester });
+  const { value: added } = await mcp('add_vectorize_node', { imageIds: ['i', 'small'], vectorizer: 'baidu' });
+  assert.equal((await mcp('start_run', { nodeId: added.nodeId })).error, 'Vectorize isn’t set up on this site. Ask the site owner to add a fal.ai key.');
+  env.FAL_KEY = 'fal-test-key';
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><circle cx="32" cy="24" r="20" fill="orange"/></svg>';
+  const svgBytes = new TextEncoder().encode(svg);
+  const { rasterSvg } = await import('../cloud/svg-raster.mjs');
+  await rasterSvg(svgBytes, { width: 64, height: 48 }, { module: await WebAssembly.compile(await readFile(new URL(import.meta.resolve('@resvg/resvg-wasm/index_bg.wasm')))) });
+  const timers = [], schedule = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => { timers.push(ms); return schedule(callback, ms, ...args); });
+  const queue = 'https://queue.fal.run', svgUrl = 'https://v3.fal.media/vector.svg', submits = [], held = gate(), queued = gate();
+  t.after(() => held.open());
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url === queue + '/baidu/unlimited-svg') {
+      const job = queue + '/requests/' + submits.length;
+      submits.push(await new Response(init.body).json());
+      assert.equal(init.headers.Authorization, 'Key fal-test-key');
+      return Response.json({ status_url: job + '/status', response_url: job });
+    }
+    if (url.endsWith('/status/stream')) return new Response('data: {"status":"COMPLETED"}\n\n');
+    if (url.startsWith(queue + '/requests/')) {
+      queued.open();
+      await held.promise;
+      return Response.json({ image: { url: svgUrl }, output_tokens: url.endsWith('/0') ? 1200 : 800 });
+    }
+    if (url === svgUrl) return new Response(svg, { headers: { 'Content-Type': 'image/svg+xml' } });
+    throw new Error('Unexpected request ' + url);
+  });
+  const started = (await mcp('start_run', { nodeId: added.nodeId })).value;
+  assert.equal(started.generator, 'fal');
+  assert.deepEqual(directory.nanoUsage(email), { usedToday: 2, teamSpentUsd: 6.144 });
+  const real = readCloudGraph(boardRoom.document);
+  assert.equal(expectedOutputs(real, real.runs.find(run => run.id === started.runId)).length, 2);
+  await queued.promise;
+  assert.equal(submits.length, 1);
+  assert.equal(timers.filter(ms => ms === 14 * 60_000).length, 1);
+  assert.equal(boardRoom.memory.used, 0);
+  const otherRun = await boardRoom.memory.acquire(roomMemoryBudget, AbortSignal.timeout(100));
+  otherRun.release();
+  held.open();
+  await settle();
+  assert.deepEqual(submits, [png(640, 480), png(343, 257)].map(bytes => ({ image_url: 'data:image/png;base64,' + b64(bytes), max_tokens: 30720 })));
+  assert.deepEqual(transforms, [{ width: 343, height: 343, fit: 'contain' }]);
+  assert.deepEqual(directory.nanoUsage(email), { usedToday: 2, teamSpentUsd: .20 });
+  assert.deepEqual(directory.ctx.storage.sql.exec('SELECT kind, provider, images FROM nano_usage ORDER BY rowid').toArray(),
+    [{ kind: 'vectorize', provider: 'fal', images: 1 }, { kind: 'vectorize', provider: 'fal', images: 1 }]);
+
+  const reload = new Y.Doc();
+  t.after(() => reload.destroy());
+  Y.applyUpdate(reload, Y.encodeStateAsUpdate(boardRoom.document));
+  const saved = readCloudGraph(reload), run = saved.runs.find(item => item.id === started.runId);
+  assert.deepEqual([run.status, run.task, run.model, run.count, run.usd], ['completed', 'vectorize', 'baidu/unlimited-svg', 2, .20]);
+  const { recordedKind } = await import('../src/generation-analytics.mjs');
+  assert.deepEqual(recordedKind(run), { generator: 'fal', model: run.model, task: 'vectorize', variants: 2 });
+  const outputs = run.outputIds.map(id => saved.nodes.find(node => node.id === id));
+  assert.deepEqual(outputs.map(node => [node.data.caption, node.data.pixels]), [
+    ['Front view vector', { width: 640, height: 480 }], ['Small sketch vector', { width: 256, height: 192 }],
+  ]);
+  const view = canvasView(saved.nodes.map(node => ({ ...node, selected: true })), saved.edges, []);
+  for (const output of outputs) {
+    assert.ok(saved.edges.some(edge => edge.source === added.nodeId && edge.target === output.id));
+    assert.ok(view.edges.some(edge => edge.source === added.nodeId && edge.target === output.id));
+    assert.ok(view.nodes.find(node => node.id === output.id).handles.some(handle => handle.type === 'target'));
+    assert.equal(files.get('assets/' + output.data.asset).httpMetadata.contentType, 'image/png');
+    assert.equal(files.get('assets/' + output.data.svg.asset).httpMetadata.contentType, 'image/svg+xml');
+    assert.equal(output.data.svg.bytes, svgBytes.length);
+  }
+  const download = await request('/assets/' + outputs[0].data.svg.asset, { cookie: await cookie(email) });
+  assert.match(download.headers.get('Content-Disposition'), /^attachment/);
+  assert.match(download.headers.get('Content-Security-Policy'), /sandbox/);
+  assert.equal(await download.text(), svg);
+  const { mcpApi } = await import('../cloud/mcp.mjs');
+  const links = await mcpApi.fetch(new Request('http://localhost:8787/mcp', { method: 'POST', body: JSON.stringify({
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_file_links', arguments: { boardId: board.id, assets: [outputs[0].data.svg.asset] } },
+  }) }), env, { props: requester });
+  const [{ url }] = JSON.parse((await links.json()).result.content[0].text).files;
+  const link = new URL(url), signed = await request(link.pathname + link.search);
+  assert.match(signed.headers.get('Content-Disposition'), /^attachment/);
+  assert.equal(await signed.text(), svg);
+
+  const imported = { ...saved, nodes: saved.nodes.map(node => {
+    if (!run.outputIds.includes(node.id)) return node;
+    const { runId, ...data } = node.data;
+    return { ...node, data };
+  }) };
+  applyLocalGraph(reload, imported, saved, 'import');
+  const withoutHistory = readCloudGraph(reload);
+  assert.equal(withoutHistory.edges.filter(edge => edge.source === added.nodeId).length, 2);
+});
+
+runtimeTest('Vectorize retries preview sizes and keeps the paid SVG attached if all sizes fail', async t => {
+  const size = { width: 3072, height: 2304 }, queue = 'https://queue.fal.run', svgUrl = 'https://v3.fal.media/vector.svg';
+  const module = await WebAssembly.compile(await readFile(new URL(import.meta.resolve('@resvg/resvg-wasm/index_bg.wasm'))));
+  const { rasterSvg } = await import('../cloud/svg-raster.mjs');
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><circle cx="32" cy="24" r="20" fill="orange"/></svg>';
+  const svgBytes = new TextEncoder().encode(svg);
+  await rasterSvg(svgBytes, { width: 64, height: 48 }, { module });
+  const forSide = side => vectorizeRenderBytes(svgBytes.length, size, side);
+
+  for (const [label, { budget, throws, attempts, pixels }] of Object.entries({
+    'render throws at 2048 and 1024': { budget: roomMemoryBudget, throws: 2, attempts: [2048, 1024, 512], pixels: { width: 512, height: 384 } },
+    '2048 estimate exceeds the budget': { budget: forSide(1024), throws: 0, attempts: [1024], pixels: { width: 1024, height: 768 } },
+    'all raster attempts throw': { budget: roomMemoryBudget, throws: 3, attempts: [2048, 1024, 512], pixels: size },
+    'even 512 estimate exceeds the budget': { budget: forSide(512) - 1, throws: 0, attempts: [], pixels: size },
+  })) await t.test(label, async sub => {
+    const { board, boardRoom, files, directory, settle } = cloudSetup(sub, { FAL_KEY: 'fal-test-key' });
+    await boardRoom.setName(board.id);
+    boardRoom.memory.limit = budget;
+    boardRoom.onSave = BoardRoom.prototype.onSave.bind(boardRoom);
+    files.set('assets/' + reference, { bytes: png(size.width, size.height), size: 33 });
+    const requester = { ...user, email: 'lead@studio.example' };
+    const { value: added } = await boardRoom.mcp({ tool: 'add_vectorize_node', args: { imageIds: ['i'] }, user: requester });
+    const acquire = boardRoom.memory.acquire.bind(boardRoom.memory), weights = [];
+    sub.mock.method(boardRoom.memory, 'acquire', (weight, signal) => { weights.push(weight); return acquire(weight, signal); });
+
+    const instantiate = WebAssembly.instantiate, rendered = [];
+    sub.mock.method(WebAssembly, 'instantiate', (...args) => {
+      rendered.push(boardRoom.memory.used);
+      const persisted = new Y.Doc();
+      try {
+        Y.applyUpdate(persisted, boardRoom.storedUpdate());
+        const output = readCloudGraph(persisted).nodes.find(node => node.data.svg);
+        assert.equal(output.data.asset, reference, 'the SVG is already attached and durable before rasterizing');
+        assert.deepEqual(files.get('assets/' + output.data.svg.asset).bytes, svgBytes);
+      } finally { persisted.destroy(); }
+      if (rendered.length <= throws) throw new Error('injected raster failure');
+      return instantiate(...args);
+    });
+    sub.mock.method(console, 'error', (message) => assert.equal(message, 'Could not rasterize a vector preview:'));
+    const job = queue + '/requests/vector';
+    sub.mock.method(globalThis, 'fetch', async (url) => {
+      if (url === queue + '/recraft/vectorize/pro') return Response.json({ status_url: job + '/status', response_url: job });
+      if (url === job + '/status/stream') return new Response('data: {"status":"COMPLETED"}\n\n');
+      if (url === job) return Response.json({ image: { url: svgUrl } });
+      if (url === svgUrl) return new Response(svg, { headers: { 'Content-Length': svgBytes.length } });
+      throw new Error('Unexpected request ' + url);
+    });
+    const { run } = await boardRoom.startNano({ nodeId: added.nodeId, requester });
+    await settle();
+    const saved = readCloudGraph(boardRoom.document), current = saved.runs.find(item => item.id === run.id);
+    const output = saved.nodes.find(node => node.id === current.outputIds[0]);
+    assert.deepEqual(weights, [vectorizeTransferBytes(), vectorizeTransferBytes(svgBytes.length), ...attempts.map(forSide)]);
+    assert.deepEqual(rendered, attempts.map(forSide));
+    assert.equal(boardRoom.memory.used, 0);
+    assert.deepEqual(output.data.pixels, pixels);
+    assert.equal(output.data.asset === reference, pixels === size);
+    assert.deepEqual(files.get('assets/' + output.data.svg.asset).bytes, svgBytes);
+    assert.equal(current.error, pixels === size ? 'The SVG could not be drawn. Download it from the result.' : undefined);
+    assert.deepEqual([current.status, current.count, current.usd], ['completed', 1, .04]);
+    assert.deepEqual(directory.nanoUsage(requester.email), { usedToday: 1, teamSpentUsd: .04 });
+  });
 });

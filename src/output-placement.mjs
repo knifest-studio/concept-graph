@@ -1,9 +1,9 @@
-import { captionHeight, extractTask, layersTask, upscaleTask, controlnetTask, maxControlCount, maxExtractImages, poseTask, isSiteGenerator, maxDescription, model3dTask, retopoTask, mocapTask, meshyToolTask, nodeSize, ratioAspect, runOutputPage, textNodeSize } from '../graph.mjs';
+import { captionHeight, extractTask, vectorizeTask, layersTask, upscaleTask, controlnetTask, maxControlCount, maxExtractImages, poseTask, isSiteGenerator, maxDescription, model3dTask, retopoTask, mocapTask, meshyToolTask, nodeSize, ratioAspect, runOutputPage, textNodeSize } from '../graph.mjs';
 import { canAttachStamp } from './annotations.mjs';
 import { frameBox, groupBounds } from './canvas.mjs';
 import { nextLayer } from './layers.mjs';
 import { boundingBox, nearestFreePosition } from './node-placement.mjs';
-import { boardPages, defaultPageId, pageContent, pageResolver } from './pages.mjs';
+import { boardPages, defaultPageId, nodePage, pageContent, pageResolver } from './pages.mjs';
 
 // Where generated results land: right beside their prompt, top-aligned with it, a run's results one above another in
 // one column. Every generator, the local server, the cloud room, the Codex relay and the placeholders shown while a
@@ -34,7 +34,7 @@ const runOrder = (a, b) => runKey(a) < runKey(b) ? -1 : runKey(a) > runKey(b) ? 
  */
 export function expectedOutputs(graph, run, prompt = graph.nodes.find(node => node.id === run.nodeId)) {
   const task = run.task || prompt?.data?.task, describe = task === 'describe', video = task === 'video', model3d = task === model3dTask || task === retopoTask || task === mocapTask || task === meshyToolTask;
-  const control = task === controlnetTask, upscale = task === upscaleTask || task === extractTask || task === layersTask || task === poseTask || control || model3d, outputIds = run.outputIds || [];
+  const control = task === controlnetTask, upscale = task === upscaleTask || task === vectorizeTask || task === extractTask || task === layersTask || task === poseTask || control || model3d, outputIds = run.outputIds || [];
   let connected;
   const sources = () => connected ||= [...new Set(graph.edges.filter(edge => edge.target === run.nodeId).map(edge => edge.source))]
     .map(id => graph.nodes.find(node => node.id === id)).filter(node => node?.type === (task === retopoTask || task === meshyToolTask ? 'model' : task === mocapTask ? 'video' : 'image'));
@@ -248,6 +248,7 @@ const stacked = (board, run, runs, graph) => [...new Map([...(graph.runs || []),
   .some(other => other.nodeId === run.nodeId && other.id !== run.id && runOrder(other, run) < 0 && (active(other) || (other.outputIds || []).some(id => board.byId.has(id))));
 
 const foldedTask = task => task === layersTask || task === extractTask;
+const strictPlacement = task => task === upscaleTask || task === vectorizeTask;
 // Layers output IDs have six possible PNG slots per source image.
 export function layerSlot(runId, id) {
   const prefix = `${runId}-output-`;
@@ -296,7 +297,7 @@ function planRuns(graph, board, runs, page, until) {
       plans.set(run.id, planSlides(graph, board, run, task, runAnchor(board, graph, run, runs, page), reserved));
       continue;
     }
-    const strict = task === upscaleTask;
+    const strict = strictPlacement(task);
     const expected = expectedOutputs(graph, run, board.byId.get(run.nodeId)), sizes = expected.map(spec => slotSize(spec, board.measure));
     const own = new Set(run.outputIds || []), cards = outputCards(board, own), slots = [], lists = [board.obstacles, reserved];
     for (let slot = run.outputIds?.length || 0; slot < expected.length; slot++) {
@@ -330,7 +331,7 @@ export function positionRunOutput(node, graph, run, runs = graph.runs || [], slo
   // Each new result appears above everything already on the board.
   node.z = nextLayer(graph.nodes);
   const board = placementBoard(graph, page), { reserved } = planRuns(graph, board, runs, page, run), lists = [board.obstacles, reserved];
-  const task = run.task || board.byId.get(run.nodeId)?.data.task, slideshow = foldedTask(task), strict = slideshow || task === upscaleTask;
+  const task = run.task || board.byId.get(run.nodeId)?.data.task, slideshow = foldedTask(task), strict = slideshow || strictPlacement(task);
   const outputIds = run.outputIds || [], own = new Set(task === layersTask ? outputIds.filter(id => layerSlot(run.id, id) === slot) : outputIds);
   const cards = outputCards(board, own), size = cardSize(node, board.measure);
   if (cards.length) { node.position = placeNext(cards, size, lists, own, !strict && !!startView(run.view)); return; }
@@ -344,4 +345,15 @@ export function positionRunOutput(node, graph, run, runs = graph.runs || [], slo
   // A description keeps the room its placeholder showed, so it lands there however long it turns out.
   const first = node.type === 'text' && expected?.height > size.height ? { ...size, height: expected.height } : size;
   node.position = placeBlock(runAnchor(board, graph, run, runs, page) || node.position, [first, ...rest], lists, run.nodeId, board.prompts, stacked(board, run, runs, graph), startView(run.view), arrivedSince(board, run), strict, runInputIds(run));
+}
+
+// A taller preview keeps its saved position whenever the larger card still fits.
+export function positionResizedOutput(node, graph) {
+  if (node.data.collapsed || graph.groups.some(group => group.collapsed && group.nodeIds.includes(node.id))) return node.position;
+  const otherNodes = graph.nodes.filter(other => other.id !== node.id);
+  const { measure, obstacles } = placementBoard({ ...graph, nodes: otherNodes }, nodePage(node, boardPages(graph)));
+  const room = cardBox(node, measure);
+  if (!obstacles.some(box => hits(room, box))) return node.position;
+  const spot = nearestFreePosition(room, room, obstacles, { minX: room.x, minY: room.y });
+  return { x: spot.x, y: spot.y + captionHeight(node) };
 }

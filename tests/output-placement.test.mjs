@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { imageNode, captionHeight, nodeSize, textNodeSize } from '../graph.mjs';
 import { expectedOutputs, positionRunOutput } from '../src/output-placement.mjs';
 import { runPlaceholders } from '../src/run-placeholders.mjs';
-import { placeRunOutput, placeRunText } from '../src/run-outputs.mjs';
+import { placeRunOutput, placeRunText, replaceRunPreview } from '../src/run-outputs.mjs';
 import { frameBox, groupBounds } from '../src/canvas.mjs';
 
 const asset = '12345678-1234-1234-1234-123456789abc.png';
@@ -361,4 +361,52 @@ test('Nano 8K result caption clears a 160px upscale node on a narrow board', () 
   const next = placeRunOutput(board([upscale], { runs: [run] }), { runId: run.id, nodeId: 'p', run, output: { index: 0, caption: 'Image 1 upscaled' }, asset, dimensions: { width: 8192, height: 8192 } });
   const caption = box(outputs(next, run.id)[0]);
   assert.ok(caption.y >= 420 + 160 + 24 || caption.x >= 1075 + 310 + 24);
+});
+
+for (const task of ['upscale', 'extract', 'vectorize']) test(`four successive ${task} runs clear earlier results on a crowded canvas`, () => {
+  const dimensions = { width: 800, height: 600 }, source = image('photo', 296, 320, { aspect: .75, pixels: dimensions });
+  const target = prompt('p', 468, 78, { task, text: task === 'extract' ? 'Subject' : '' });
+  // The same card geometry as the stand, with a viewport that runs out of free room beside the node.
+  const view = { x: 0, y: 60, width: 1120, height: 560 };
+  const successive = swapPreview => {
+    let graph = board([source, target], { edges: [{ id: 'input', source: source.id, target: target.id }] });
+    const vectorizers = ['recraft-pro', 'recraft', 'ideogram', 'baidu'];
+    for (const [index, vectorizer] of vectorizers.entries()) {
+      if (task === 'vectorize') {
+        graph.nodes = graph.nodes.map(node => node.id === target.id ? { ...node, data: { ...node.data, vectorizer } } : node);
+      }
+      const run = job({ id: `run-${index}`, task, view, inputs: [{ nodeId: source.id, asset }], createdAt: new Date(Date.UTC(2026, 11, 10, 12, 0, index)).toISOString() });
+      const previous = graph.nodes, prior = positions(previous);
+      const planned = task === 'vectorize' && shown(graph, [...graph.runs, run]).find(node => node.data.runId === run.id).position;
+      graph = placeRunOutput(graph, { runId: run.id, nodeId: target.id, run, output: { index: 0 }, asset, dimensions });
+      const output = outputs(graph, run.id)[0];
+      if (planned) assert.deepEqual(output.position, planned);
+      assert.deepEqual(positions(graph.nodes.slice(0, -1)), prior);
+      for (const node of previous) {
+        const footprint = node.id === target.id ? { ...node.position, ...textNodeSize(node, true) } : box(node);
+        assert.ok(!overlap(box(output), footprint), `${run.id} at ${JSON.stringify(output.position)} overlaps ${node.id} at ${JSON.stringify(node.position)}`);
+      }
+      // Freeze time so the next run sees this card as an earlier result, just as on the board after it finishes.
+      output.data.createdAt = run.createdAt;
+      if (swapPreview) graph = replaceRunPreview(graph, output.id, asset, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.png', dimensions);
+      graph.runs.at(-1).status = 'completed';
+    }
+    return positions(graph.nodes.slice(2));
+  };
+  const original = successive(false);
+  if (task === 'vectorize') assert.deepEqual(successive(true), original);
+});
+
+test('a taller Vectorize preview moves only if it would otherwise overlap an existing card', () => {
+  const task = 'vectorize', target = prompt('p', 0, 0, { task, text: '' }), obstacle = image('older', 390, 350);
+  const run = job({ task }), dimensions = { width: 800, height: 600 }, svg = { asset: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.svg', bytes: 42 };
+  const graph = placeRunOutput(board([target, obstacle]), { runId: run.id, nodeId: target.id, run, output: { index: 0, svg }, asset, dimensions });
+  const provisional = outputs(graph, run.id)[0], previewAsset = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.png';
+  const render = pixels => outputs(replaceRunPreview(graph, provisional.id, asset, previewAsset, pixels), run.id)[0];
+  assert.deepEqual(render({ width: 600, height: 480 }).position, provisional.position);
+  const pixels = { width: 300, height: 600 }, portrait = render(pixels);
+  assert.notDeepEqual(portrait.position, provisional.position);
+  assert.ok(!overlap(box(portrait), box(obstacle)));
+  assert.deepEqual([portrait.data.asset, portrait.data.pixels, portrait.data.svg], [previewAsset, pixels, svg]);
+  assert.deepEqual(graph.nodes.find(node => node.id === obstacle.id), obstacle);
 });

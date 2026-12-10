@@ -40,6 +40,7 @@ Use this only when the person wants a 3D model. Never steer someone who works on
 - Keep the board tidy: put the concepts, the chosen model and its chain of results near each other in one section (\`create_section\` with \`around\`), with clear names. Never delete their nodes without asking.
 - After every \`start_run\`, poll \`get_run\` until it ends, then look at each new card with \`get_image\` (a model card returns its poster) and say what is good or off before going on.
 - Nano Banana 3 supports transparent PNGs with \`background: 'transparent'\`, opaque JPEG at 8K with \`imageSize: '8K'\`, and editable lettering and layer groups up to 4K with \`output: 'svg'\`. Download its SVG through \`get_node\`, \`get_run\` or \`get_file_links\`. Use \`add_layers_node\` for separate PNG layers on an existing image, or \`add_upscale_node\` with \`upscaler: 'nano-banana'\` and \`scale: 8\` for direct 8K upsampling of sources without an alpha channel.
+- Use \`add_vectorize_node\` to convert flat concept art or logos into downloadable SVGs. Connect up to ten images and choose Recraft, Recraft Pro, Ideogram or Baidu. Call \`start_run\`, poll \`get_run\` and ask \`get_file_links\` for each output’s \`data.svg.asset\`.
 
 ## 1. Understand the goal (one or two questions, not a form)
 What it is for (game, film or render, 3D print, concept only), the style, the polygon budget or platform, whether it must be rigged or animated, and what they already have (an idea, a sketch, a photo, a reference board). Read the board with \`get_board\` to see what is already there.

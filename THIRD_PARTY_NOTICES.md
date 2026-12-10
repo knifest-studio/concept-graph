@@ -728,3 +728,6 @@ SOFTWARE.
 DWPose-L skeleton maps use the Apache-2.0 [DWPose 384×288 ONNX weights](https://huggingface.co/yzd-v/DWPose/tree/1a7144101628d69ee7a3768d1ee3a094070dc388) and the Apache-2.0 [YOLOX-Tiny ONNX detector](https://github.com/Megvii-BaseDetection/YOLOX/releases/tag/0.1.1rc0). The bundled gzip pieces reconstruct the original ONNX files. SHA-256 for DWPose-L is `724f4ff2439ed61afb86fb8a1951ec39c6220682803b4a8bd4f598cd913b1843` and for YOLOX-Tiny is `427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7`.
 
 Depth maps use the Apache-2.0 [Depth Anything V2 Small ONNX model](https://huggingface.co/onnx-community/depth-anything-v2-small/tree/4472b7362082ad9968fee890ca0f1e5aca36b93d). The bundled gzip contains the quantized weights from that revision. Inference uses the MIT-licensed [ONNX Runtime Web](https://github.com/microsoft/onnxruntime).
+
+Cloud Vectorize previews use [@resvg/resvg-wasm 2.6.2](https://github.com/yisibl/resvg-js/tree/v2.6.2), licensed under the [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/).
+The modified bindings in `cloud/vendor/resvg-wasm.mjs` accept a compiled module and keep Wasm state in a separate factory invocation for each preview. The Wasm binary comes from the upstream package.

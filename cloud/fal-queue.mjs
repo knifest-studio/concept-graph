@@ -59,13 +59,14 @@ const wait = (milliseconds, signal) => new Promise((resolve, reject) => {
 
 // Queue API read 2026-11-14: https://fal.ai/docs/documentation/model-apis/inference/queue.
 // onQueued marks the point where a call may be billed; cancellation also cancels the accepted job.
-export async function falQueue({ key, endpoint = falHost, model, input, submit = send => send(input), waitForSlot, signal, onQueued = () => {}, fetcher = fetch, name = 'upscaler', inputKind = 'image', maxStreams = streamTries }) {
+export async function falQueue({ key, endpoint = falHost, model, input, encode = JSON.stringify, submit = send => send(input), waitForSlot, signal, onQueued = () => {}, fetcher = fetch, name = 'upscaler', inputKind = 'image', maxStreams = streamTries }) {
   endpoint = safeFalEndpoint(endpoint);
   const error = (status, detail) => falError(status, detail, name, inputKind);
   const headers = { Authorization: `Key ${key}`, 'Content-Type': 'application/json' };
   const own = url => typeof url === 'string' && url.startsWith(`${endpoint}/`) ? url : null;
   const { statusUrl, responseUrl, cancelUrl } = await submit(async payload => {
-    const submitted = await fetcher(`${endpoint}/${model}`, { method: 'POST', headers, redirect: 'manual', body: JSON.stringify(payload), signal });
+    const body = encode(payload);
+    const submitted = await fetcher(`${endpoint}/${model}`, { method: 'POST', headers, redirect: 'manual', body, ...(body instanceof ReadableStream ? { duplex: 'half' } : {}), signal });
     const response = await json(submitted);
     if (!submitted.ok) throw error(submitted.status, detailOf(response));
     const statusUrl = own(response?.status_url), responseUrl = own(response?.response_url), cancelUrl = own(response?.cancel_url);

@@ -8,7 +8,7 @@ import { VariantChoices } from './GeneratorPicker.jsx';
 import { lodHandleProps } from './canvas.mjs';
 import { Port } from './port.jsx';
 import { useCanvasImage } from './canvas-image-hooks.jsx';
-import { controlPromptMinHeight, controlPromptPreviewHeight, controlModels, controlModelOf, controlModelProblem, controlModes, controlWeight, controlInputGroups, controlnetEstimate, controlnetSize, resolveControlInput, controlSettings, extractModeOf, extractUsd, maxControlCount, maxExtractImages, maxLayersImages, poseTask, poseDetectors, poseDetectorOf, selectedMaps, preprocessMaps, mapLabels } from '../graph.mjs';
+import { controlPromptMinHeight, controlPromptPreviewHeight, controlModels, controlModelOf, controlModelProblem, controlModes, controlWeight, controlInputGroups, controlnetEstimate, controlnetSize, resolveControlInput, controlSettings, extractModeOf, extractUsd, maxVectorizeImages, vectorizeOptions, vectorizerOf, vectorizers, maxControlCount, maxExtractImages, maxLayersImages, poseTask, poseDetectors, poseDetectorOf, selectedMaps, preprocessMaps, mapLabels } from '../graph.mjs';
 import { formatDuration, runElapsed } from '../timing.mjs';
 import { language, plural, t } from './i18n.mjs';
 import { nanoEstimate, nanoLayerSize } from '../cloud/nano-banana.mjs';
@@ -120,15 +120,16 @@ function ControlOptions({ id, data, light, disabled, canvas, images }) {
 }
 
 // These per-image fal tasks share the card, including its lightweight rows and ports.
-function ImageTaskNode({ id, data, assetUrl, Icon, task, layers = false }) {
+function ImageTaskNode({ id, data, assetUrl, Icon, task, layers = false, vectorize = false }) {
   const control = !!task;
-  const title = layers ? 'Layers' : control ? 'ControlNet' : 'Extract', icon = task || (layers ? 'split' : 'extract');
-  const working = control || layers ? 'Generating' : 'Extracting';
-  const targetLabel = layers ? 'Connect an image to separate into layers.' : control ? 'Connect a control image.' : 'Connect images to extract from';
+  const title = layers ? 'Layers' : vectorize ? 'Vectorize' : control ? 'ControlNet' : 'Extract', icon = task || (layers ? 'split' : vectorize ? 'vectorize' : 'extract');
+  const working = control || layers ? 'Generating' : vectorize ? 'Vectorizing' : 'Extracting';
+  const targetLabel = vectorize ? 'Connect an image to vectorize.' : layers ? 'Connect an image to separate into layers.' : control ? 'Connect a control image.' : 'Connect images to extract from';
+  const vectorizer = vectorize && vectorizerOf(data), vectorOptions = vectorize && vectorizeOptions(data, vectorizer);
   const canvas = useCanvas(), detail = useDetail(id), settings = control && controlSettings(data), model = control && controlModelOf(data);
   const state = useCanvasValue(state => {
     const run = state.latestRun.get(id), active = busy(run), images = state.extractInputs?.get(id) || noImages;
-    let usd = images.length * extractUsd, outputs = images.length, problem = '', warnPose = false;
+    let usd = images.length * (vectorize ? vectorizers[vectorizer].usd : extractUsd), outputs = images.length, problem = '', warnPose = false;
     if (layers) usd = images.reduce((total, image) => total + nanoEstimate({ promptLength: 100 + (data.text?.length || 0), references: 1, imageSize: nanoLayerSize(image.pixels), thinking: 'high', images: 6 }), 0);
     if (control) {
       const inputs = images.map(image => resolveControlInput(settings, data.controlRoles?.[image.nodeId], image.mapKind, image.fromPose));
@@ -142,7 +143,7 @@ function ImageTaskNode({ id, data, assetUrl, Icon, task, layers = false }) {
       }, 0);
     }
     return { images, usd, outputs, problem, warnPose, active, starting: nodeStarting(state.starting, id), runId: run?.id, status: run?.status, error: run?.error, byName: run?.by?.name,
-      timer: active ? formatDuration(runElapsed(run, state.now)) : '', readOnly: state.readOnly, ready: task ? state.imageControl[task].ready : layers ? state.nanoReady : state.extractReady, note: task ? state.imageControl[task].note : layers ? state.nanoNote : state.extractNote, falReady: state.falReady, userName: state.userName,
+      timer: active ? formatDuration(runElapsed(run, state.now)) : '', readOnly: state.readOnly, ready: task ? state.imageControl[task].ready : layers ? state.nanoReady : vectorize ? state.vectorizeReady : state.extractReady, note: task ? state.imageControl[task].note : layers ? state.nanoNote : vectorize ? state.vectorizeNote : state.extractNote, falReady: state.falReady, userName: state.userName,
       create: state.detail !== 'tiny' || !state.crowded, focus: state.focusId === id };
   }, shallowEqual);
   const card = useRef(null), promptRow = useRef(null);
@@ -162,16 +163,24 @@ function ImageTaskNode({ id, data, assetUrl, Icon, task, layers = false }) {
     <i {...lodHandleProps('target')}/><Icon name={icon} size={26}/>{pending && <span className="collapsed-run-dot"/>}
     {!light && <button type="button" className="collapsed-node-expand nodrag" aria-label={t('Expand node')} data-tooltip={t('Expand node')} onClick={() => canvas.toggleNodeCollapsed(id)}><Icon name="expand" size={15}/></button>}<i {...lodHandleProps('source')}/>
   </article></NodeContextMenu>;
-  const limit = layers ? maxLayersImages : maxExtractImages, unset = !layers && !state.falReady, tooMany = count > limit;
-  const price = `≈$${control ? state.usd.toLocaleString('en-US', { minimumFractionDigits:2, maximumFractionDigits:4, useGrouping:false }) : state.usd.toFixed(3).replace(/0$/, '')}`;
-  const missingText = !layers && !what;
-  const setup = task ? state.note : t('Extract isn’t set up on this site. Ask the site owner to add a fal.ai key.');
+  const limit = vectorize ? maxVectorizeImages : layers ? maxLayersImages : maxExtractImages, unset = !layers && !state.falReady, tooMany = count > limit;
+  const price = vectorize ? `${vectorizer === 'baidu' ? '≤' : ''}$${state.usd.toFixed(2)}`
+    : `≈$${control ? state.usd.toLocaleString('en-US', { minimumFractionDigits:2, maximumFractionDigits:4, useGrouping:false }) : state.usd.toFixed(3).replace(/0$/, '')}`;
+  const missingText = !layers && !vectorize && !what;
+  const setup = task || vectorize ? state.note : t('Extract isn’t set up on this site. Ask the site owner to add a fal.ai key.');
   const tip = unset ? setup : !count ? t('Connect an image first') : tooMany ? t('Connect at most {count} images', { count: limit })
     : state.problem ? t(state.problem) : missingText ? t(control ? 'Write an image prompt first.' : 'Write what to extract, such as “characters”.') : !state.ready ? state.note
-      : task || layers ? `${t(title)} · ${plural(outputs, '{count} image', '{count} images')} · ${price}` : plural(count, 'Extract from {count} image · {price}', 'Extract from {count} images · {price}', { price });
+      : vectorize && vectorizer === 'baidu' ? t('Vectorize · up to {price} at $0.10 per 1,000 output tokens', { price: `$${state.usd.toFixed(2)}` })
+      : task || layers || vectorize ? `${t(title)} · ${plural(outputs, '{count} image', '{count} images')} · ${price}` : plural(count, 'Extract from {count} image · {price}', 'Extract from {count} images · {price}', { price });
   const blocked = unset || !count || tooMany || state.problem || missingText || !state.ready, canCancel = state.starting || state.byName === state.userName;
   const estimate = count && !tooMany && !state.problem ? `${layers ? t('{min}–{max} layers', { min: count * 3, max: count * 6 }) : plural(outputs, '{count} image', '{count} images')} · ${price}` : '';
   const runLabel = <>{pending ? <i className="model-spinner" aria-hidden="true"/> : <Icon name="play" size={12}/>}<span>{control ? t('Generate') : estimate || t(title)}</span></>;
+  const vectorChips = (label, key, value, options) => <div className="upscale-settings control-model-picker"><small>{t(label)}</small>
+    <div className="upscale-options" role={light ? undefined : 'radiogroup'} aria-label={t(label)}>
+      {options.map(([option, name]) => light ? <span key={option} data-on={option === value || undefined}>{t(name)}</span>
+        : <button key={option} type="button" role="radio" aria-checked={option === value} disabled={disabled}
+          onClick={() => canvas.setVectorize(id, { [key]: option })}>{t(name)}</button>)}
+    </div></div>;
   const failed = ['error', 'failed'].includes(state.status) || (state.status === 'completed' && state.error);
   return <NodeContextMenu id={id} type="text" actions={canvas}><article ref={card} className={`node-card text-node describe-node upscale-node split-node extract-node${light ? ' lod-node' : ''}${pending ? ' working' : ''}`}>
     {control && !light && !state.readOnly && <PromptHeightHandle minHeight={(controlsHeight ?? 0) + controlPromptMinHeight}/>}
@@ -188,12 +197,15 @@ function ImageTaskNode({ id, data, assetUrl, Icon, task, layers = false }) {
           : <button key={key} type="button" role="radio" aria-checked={model === spec} disabled={disabled}
           onClick={() => canvas.setImageControl(id, { controlModel:key })}>{spec.name}</button>)}
       </div></div>}
+      {vectorize && vectorChips('Model', 'vectorizer', vectorizer, Object.entries(vectorizers).map(([key, spec]) => [key, spec.label]))}
+      {vectorOptions.vectorizeStacking && vectorChips('Shapes', 'vectorizeStacking', vectorOptions.vectorizeStacking, [['hierarchical', 'Stacked'], ['cut_out', 'Cut-out']])}
+      {vectorOptions.vectorizeDetail && vectorChips('Detail', 'vectorizeDetail', vectorOptions.vectorizeDetail, [['default', 'Detailed'], ['simple', 'Simple']])}
       {state.warnPose && <small role="note">{t('Z-Image Turbo can ignore a skeleton even at full strength. For pose control, choose FLUX Union Pro 2.0.')}</small>}
-      <div ref={promptRow} className="extract-what-row" style={control ? (data.height && controlsHeight !== null
+      {!vectorize && <div ref={promptRow} className="extract-what-row" style={control ? (data.height && controlsHeight !== null
         ? {height:Math.max(controlPromptMinHeight, data.height - controlsHeight)} : {maxHeight:controlPromptPreviewHeight}) : undefined}>{light ? <span className={`extract-what${control ? ' controlnet-prompt-light' : ''}`}>{(control ? data.text : what) || <em>{t(control ? 'Image prompt' : layers ? 'What to separate (optional)' : 'What to extract, such as characters')}</em>}</span>
-        : <WhatField id={id} text={String(data.text || '')} disabled={disabled} canvas={canvas} focus={state.focus} control={control} layers={layers}/>}</div>
+        : <WhatField id={id} text={String(data.text || '')} disabled={disabled} canvas={canvas} focus={state.focus} control={control} layers={layers}/>}</div>}
       {control ? <ControlOptions id={id} data={data} light={light} disabled={disabled} canvas={canvas} images={state.images}/>
-        : !layers && <div className="upscale-settings split-settings"><div className="upscale-options" role="radiogroup" aria-label={t('Cut')}>{modes.map(([value, label, hint]) => light
+        : !layers && !vectorize && <div className="upscale-settings split-settings"><div className="upscale-options" role="radiogroup" aria-label={t('Cut')}>{modes.map(([value, label, hint]) => light
         ? <span key={value} data-on={mode === value || undefined}>{t(label)}</span>
         : <button type="button" role="radio" key={value} aria-checked={mode === value} data-tooltip={t(hint)} disabled={disabled} data-analytics-name={`Extract cut: ${label}`} onClick={() => canvas.setExtract(id, value)}>{t(label)}</button>)}</div></div>}
       {state.problem && <small className="split-issue" role="alert">{t(state.problem)}</small>}
@@ -208,8 +220,8 @@ function ImageTaskNode({ id, data, assetUrl, Icon, task, layers = false }) {
           value={controlWeight(data, image.nodeId)} disabled={disabled} light={false} onSave={value => canvas.setControlWeight(id, image.nodeId, value)}/>}</div>) : <p className="split-empty">{t('Connect 1–{count} images.', { count: limit })}</p>}
       </section>
       {tooMany && <small className="split-issue" role="alert">{t('Connect at most {count} images', { count: limit })}</small>}
-      {!light && unset && <small className="split-issue">{setup}</small>}
-      {!light && !unset && !state.ready && state.note && <small className="split-issue">{state.note}</small>}
+      {!vectorize && !light && unset && <small className="split-issue">{setup}</small>}
+      {!vectorize && !light && !unset && !state.ready && state.note && <small className="split-issue">{state.note}</small>}
       {failed && <div className="node-error" role="alert">{t(state.error)}</div>}
     </div>
     {light ? <Port type="source"/> : <Handle type="source" position={Position.Right}/>}
@@ -217,6 +229,7 @@ function ImageTaskNode({ id, data, assetUrl, Icon, task, layers = false }) {
 }
 
 export const ExtractNode = props => <ImageTaskNode {...props}/>;
+export const VectorizeNode = props => <ImageTaskNode {...props} vectorize/>;
 export const LayersNode = props => <ImageTaskNode {...props} layers/>;
 function PreprocessorNode({ id, data, assetUrl, Icon }) {
   const canvas = useCanvas(), light = useDetail(id) !== 'full';

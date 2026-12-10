@@ -3,14 +3,14 @@ import { resolveModel3d } from './model3d-generation.mjs';
 import { resolveRetopo, retopoTask } from './retopo-generation.mjs';
 import { mocapModel, mocapTask } from './mocap-generation.mjs';
 import { meshyToolEndpoints, meshyOpOf, meshyToolTask } from './meshy-tools.mjs';
-import { poseTask, poseModel, controlnetTask, controlModelOf, controlSettings, extractModel, extractTask, layersTask, codexGenerator, describeModel, gptDescribeModel, describeTask, generationSettings, generatorOf, generators, gptImageModel, isSiteGenerator, model3dTask, nanoModel, legacyNanoModel, promptVariants, runInputList, runInputs, seedvrModel, topazModel, upscalerOf, upscalers, upscaleTask, withGenerator } from '../graph.mjs';
+import { poseTask, poseModel, controlnetTask, controlModelOf, controlSettings, extractModel, extractTask, vectorizeTask, vectorizerOf, vectorizers, layersTask, codexGenerator, describeModel, gptDescribeModel, describeTask, generationSettings, generatorOf, generators, gptImageModel, isSiteGenerator, model3dTask, nanoModel, legacyNanoModel, promptVariants, runInputList, runInputs, seedvrModel, topazModel, upscalerOf, upscalers, upscaleTask, withGenerator } from '../graph.mjs';
 
 // What usage analytics records about a generation: the service and model that ran it, the kind of run, how many images
 // it asked for and how many went in. Never the prompt, names, files or the room's wording of a failure.
 // AIMoCap runs Mocap; fal.ai runs 3D models and the Topaz and SeedVR2 upscales; a Nano Banana upscale stays with Gemini; descriptions use Gemini or GPT.
 export const falGenerator = 'fal';
 const modelTask = task => task === model3dTask || task === retopoTask || task === mocapTask || task === meshyToolTask;
-const tasks = [describeTask, upscaleTask, model3dTask, retopoTask, mocapTask, meshyToolTask, 'video', extractTask, layersTask, poseTask, controlnetTask];
+const tasks = [describeTask, upscaleTask, model3dTask, retopoTask, mocapTask, meshyToolTask, 'video', extractTask, vectorizeTask, layersTask, poseTask, controlnetTask];
 const upscaleModels = { [upscalers.topaz]: topazModel, [upscalers.seedvr]: seedvrModel, [upscalers.nanoBanana]: nanoModel };
 const terminal = status => ['completed', 'failed', 'cancelled'].includes(status);
 
@@ -19,9 +19,9 @@ const terminal = status => ['completed', 'failed', 'cancelled'].includes(status)
 export function recordedKind(run) {
   const task = tasks.includes(run.task) ? run.task : 'image';
   const model = typeof run.model === 'string' ? run.model : undefined;
-  const generator = task === mocapTask ? 'aimocap' : modelTask(task) && model?.startsWith('tripo/') ? 'tripo' : modelTask(task) && model?.startsWith('meshy-api/') ? 'meshy' : task === 'video' || task === extractTask || task === poseTask || task === controlnetTask || modelTask(task) ? falGenerator : task === upscaleTask ? [nanoModel, legacyNanoModel].includes(model) ? generators.nanoBanana : falGenerator
+  const generator = task === mocapTask ? 'aimocap' : modelTask(task) && model?.startsWith('tripo/') ? 'tripo' : modelTask(task) && model?.startsWith('meshy-api/') ? 'meshy' : task === 'video' || task === extractTask || task === vectorizeTask || task === poseTask || task === controlnetTask || modelTask(task) ? falGenerator : task === upscaleTask ? [nanoModel, legacyNanoModel].includes(model) ? generators.nanoBanana : falGenerator
     : isSiteGenerator(run.provider) ? run.provider : codexGenerator;
-  const count = modelTask(task) || task === poseTask || task === controlnetTask ? run.outputCount : task === 'image' ? run.variants : undefined;
+  const count = modelTask(task) || task === poseTask || task === controlnetTask || task === vectorizeTask ? run.outputCount : task === 'image' ? run.variants : undefined;
   return { generator, model, task, variants: Number.isInteger(count) && count > 1 ? count : 1 };
 }
 // From a prompt the board's site route is starting, read the way the room reads it: any prompt that is not GPT Image runs
@@ -45,6 +45,7 @@ export function siteKind(node, inputs = []) {
     const calls = node.data.controlCombine ? 1 : Math.max(1, maps.length);
     return { generator: falGenerator, model: controlModelOf(node.data).endpoint, task, variants: calls * controlSettings(node.data).count };
   }
+  if (task === vectorizeTask) return { generator: falGenerator, model: vectorizers[vectorizerOf(node.data)].endpoint, task, variants: Math.max(1, inputs.length) };
   if (task === extractTask) return { generator: falGenerator, model: extractModel, task, variants: 1 };
   if (task === upscaleTask) { const upscaler = upscalerOf(node); return { generator: upscaler === upscalers.nanoBanana ? generators.nanoBanana : falGenerator, model: upscaleModels[upscaler], task, variants: 1 }; }
   const gpt = generatorOf(node) === generators.gptImage;
