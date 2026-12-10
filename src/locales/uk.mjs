@@ -433,6 +433,7 @@ export default {
   'Compare Recraft, Recraft Pro, Ideogram and Baidu on your images. Each result has a PNG preview and a downloadable SVG.': 'Порівняйте Recraft, Recraft Pro, Ideogram і Baidu на своїх зображеннях. Кожен результат має PNG-перегляд і SVG для завантаження.',
   'Pose': 'Поза',
   'Animation': 'Анімація',
+  'Rigged': 'Є скелет',
   'Run': 'Біг',
   'Walk': 'Хода',
   'Preprocessor': 'Препроцесор',

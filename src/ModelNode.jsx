@@ -9,7 +9,7 @@ import { keepDialogFocus, restoreDialogFocus } from './dialog-focus.mjs';
 import { Port } from './port.jsx';
 import { meshStats, modelInfo, modelScene, wireframeView } from './model-info.mjs';
 import { t } from './i18n.mjs';
-import { motionOptions, motionView } from './model-motion.mjs';
+import { glbRigged, knownRigged, motionOptions, motionView } from './model-motion.mjs';
 import { loadViewer } from './model-upload.mjs';
 import { ModelInspector } from './ModelInspector.jsx';
 import { ViewerBoundary } from './viewer-boundary.mjs';
@@ -294,7 +294,7 @@ function StillModelContent({ node, assetUrl, viewer, readOnly, save, open, Icon,
   const panel = info && <ModelInfo node={node} run={run} stats={stats} id={infoId}/>;
   return <>
     <div className={`model-content${info ? ' has-info' : ''}`}>
-      {inspect ? <div className="model-viewer-area">{inspectSrc && <ViewerBoundary key={inspectSrc} onFail={() => setError(modelFormat(node.data) === 'fbx' ? t('Could not display this 3D model. Download the FBX to inspect it.') : t('Could not display this 3D model. Download the GLB to inspect it.'))}><ModelInspector src={inspectSrc} orbit={orbit || node.data.view?.orbit} onReady={inspectedThree} onError={setError}/></ViewerBoundary>}{switcher}</div>
+      {inspect ? <div className="model-viewer-area">{inspectSrc && <ViewerBoundary key={inspectSrc} onFail={() => setError(modelFormat(node.data) === 'fbx' ? t('Could not display this 3D model. Download the FBX to inspect it.') : t('Could not display this 3D model. Download the GLB to inspect it.'))}><ModelInspector src={inspectSrc} orbit={orbit || node.data.view?.orbit} onReady={inspectedThree} onError={setError} tools={switcher}/></ViewerBoundary>}{!inspectSrc && switcher}</div>
         : <ModelViewer key={`${shown.asset}:${moving}`} data={shown} assetUrl={assetUrl} viewer={viewer} onReady={inspected} onError={setError} modal={modal} orbit={orbit} onView={modal ? undefined : turned} motion={motion}>{switcher}{!modal && panel}</ModelViewer>}
       {modal && panel}
     </div>
@@ -311,12 +311,29 @@ function ModelPoster({ id, data, assetUrl, canvas, Icon, expandable, onContextMe
   return <article onContextMenu={onContextMenu} data-feel-node={id} className="node-card model-node lod-node"><Port type="target" connectable={false}/><Port type="source" label={t('Connect to a Retopology node')}/><header>{t('3D model')}</header><div className="model-viewer-area">{src ? <img src={src} alt="" draggable="false"/> : <span className="model-placeholder" aria-hidden="true"><Icon name="cube" size={48}/></span>}</div><div className="model-actions"/></article>;
 }
 
+// Each GLB is read for a skeleton once per tab (src/model-motion.mjs); Meshy's own rigs need no read.
+// The answer is kept, so a card zoomed out and back in shows its bone at once.
+const rigChecks = new Map(), rigFound = new Map();
+function useRigged(data, assetUrl) {
+  const known = knownRigged(data), url = !known && data.asset && modelFormat(data) === 'glb' ? assetUrl(data.asset) : '';
+  const [, setChecked] = useState(0);
+  useEffect(() => {
+    if (!url || rigFound.has(url)) return;
+    let live = true;
+    if (!rigChecks.has(url)) rigChecks.set(url, glbRigged(url).catch(() => false).then(value => { rigFound.set(url, value); }));
+    rigChecks.get(url).then(() => { if (live) setChecked(count => count + 1); });
+    return () => { live = false; };
+  }, [url]);
+  return known || (!!url && rigFound.get(url) === true);
+}
+
 export function ModelNode({ id, data, assetUrl, Icon }) {
   const detail = useDetail(id), canvas = useCanvas(), viewer = useRef(null);
-  const readOnly = useCanvasValue(state => state.readOnly);
-  if (detail !== 'full' || data.collapsed) return <NodeContextMenu id={id} type="model" actions={canvas}><ModelPoster id={id} data={data} assetUrl={assetUrl} canvas={canvas} Icon={Icon} expandable={detail === 'full'}/></NodeContextMenu>;
+  const readOnly = useCanvasValue(state => state.readOnly), full = detail === 'full' && !data.collapsed;
+  const rigged = useRigged(full && !isAnimatedModel(data) ? data : {}, assetUrl);
+  if (!full) return <NodeContextMenu id={id} type="model" actions={canvas}><ModelPoster id={id} data={data} assetUrl={assetUrl} canvas={canvas} Icon={Icon} expandable={detail === 'full'}/></NodeContextMenu>;
   return <NodeFeedback id={id}><NodeContextMenu id={id} type="model" actions={canvas}><article className="node-card model-node">
-    {/* Only a model a run made has a link coming in (canvasView lists the same handle); an uploaded one shows no input dot. */}{data.runId && <Handle type="target" position={Position.Left} isConnectable={false}/>}<Handle type="source" position={Position.Right} aria-label={t('Connect to a Retopology node')}/><header className="node-drag"><Icon name={isAnimatedModel(data) ? 'mocap' : 'cube'} size={16}/><span className="model-name">{data.name}</span></header>
+    {/* Only a model a run made has a link coming in (canvasView lists the same handle); an uploaded one shows no input dot. */}{data.runId && <Handle type="target" position={Position.Left} isConnectable={false}/>}<Handle type="source" position={Position.Right} aria-label={t('Connect to a Retopology node')}/><header className="node-drag">{rigged ? <span className="model-rig-mark" data-tooltip={t('Rigged')} aria-label={t('Rigged')} role="img"><Icon name="bone" size={16}/></span> : <Icon name={isAnimatedModel(data) ? 'mocap' : 'cube'} size={16}/>}<span className="model-name">{data.name}</span></header>
     <ModelContent node={{ id, data }} assetUrl={assetUrl} viewer={viewer} readOnly={readOnly} save={blob => canvas.saveModelView(id, blob)} open={() => canvas.openModel(id, viewer.current?.getCameraOrbit?.().toString())} Icon={Icon} setView={canvas.turnModel}/>
   </article></NodeContextMenu></NodeFeedback>;
 }

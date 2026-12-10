@@ -43,7 +43,8 @@ function orbitDirection(orbit) {
   return new Vector3().setFromSpherical(new Spherical(1, Number(match[2]), Number(match[1])));
 }
 
-export function ModelInspector({ src, orbit, onReady, onError }) {
+// `tools` (the animation switch) leads the toolbar row, so it never sits on top of the camera buttons.
+export function ModelInspector({ src, orbit, onReady, onError, tools }) {
   const mount = useRef(null), state = useRef(null);
   const [shading, setShading] = useState('textured'), [ortho, setOrtho] = useState(false), [wireframe, setWireframe] = useState(false);
   const [grid, setGrid] = useState(false), [spin, setSpin] = useState(false), [ready, setReady] = useState(false);
@@ -169,7 +170,8 @@ export function ModelInspector({ src, orbit, onReady, onError }) {
   };
   return <div className="model-inspector" tabIndex={-1} onKeyDown={keys}>
     <div ref={mount} className="model-inspector-view"/>
-    {ready && <div className="model-inspector-tools" role="toolbar" aria-label={t('Viewer tools')}>
+    {(ready || tools) && <div className="model-inspector-tools" role="toolbar" aria-label={t('Viewer tools')}>
+      {tools}{ready && <>
       <div className="model-inspector-group" role="radiogroup" aria-label={t('Camera')}>
         {[[false, t('Perspective')], [true, t('Orthographic')]].map(([value, label]) => <button key={String(value)} type="button" role="radio" aria-checked={ortho === value} onClick={() => setOrtho(value)}>{label}</button>)}
       </div>
@@ -183,7 +185,7 @@ export function ModelInspector({ src, orbit, onReady, onError }) {
         <button type="button" aria-pressed={wireframe} onClick={() => setWireframe(value => !value)}>{t('Wireframe')}</button>
         <button type="button" aria-pressed={grid} onClick={() => setGrid(value => !value)}>{t('Grid')}</button>
         <button type="button" aria-pressed={spin} onClick={() => setSpin(value => !value)}>{t('Turntable')}</button>
-      </div>
+      </div></>}
     </div>}
   </div>;
 }
