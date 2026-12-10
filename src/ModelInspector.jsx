@@ -8,6 +8,7 @@ import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { t } from './i18n.mjs';
 import { dracoDecoderPath } from './model-assets.mjs';
+import { mocapBones, mocapBounds, stickFigure } from './mocap-scene.mjs';
 
 // The large 3D viewer: a three.js inspector with the tools 3D generators' own viewers have (Tripo: textured, clay, normals,
 // wireframe overlay; Meshy: textured, clay, wireframe, grid, auto-rotate; Sketchfab: matcap, normals, UV checker), plus an
@@ -48,6 +49,7 @@ export function ModelInspector({ src, orbit, onReady, onError, tools }) {
   const mount = useRef(null), state = useRef(null);
   const [shading, setShading] = useState('textured'), [ortho, setOrtho] = useState(false), [wireframe, setWireframe] = useState(false);
   const [grid, setGrid] = useState(false), [spin, setSpin] = useState(false), [ready, setReady] = useState(false);
+  const [skeleton, setSkeleton] = useState(false), [hasBones, setHasBones] = useState(false);
 
   useEffect(() => {
     const element = mount.current;
@@ -102,6 +104,7 @@ export function ModelInspector({ src, orbit, onReady, onError, tools }) {
       perspective.near = current.radius / 100; perspective.far = current.radius * 100; perspective.updateProjectionMatrix();
       orthographic.near = -current.radius * 100; orthographic.far = current.radius * 100;
       root.traverse(mesh => { if (mesh.isMesh) current.originals.set(mesh, mesh.material); });
+      current.bones = mocapBones(root); setHasBones(current.bones.length >= 2);
       current.look(orbitDirection(orbit));
       loop(); setReady(true);
       onReady?.({ root, animations: gltf.animations.map(clip => clip.name), dimensions: box.getSize(new Vector3()), toBlob: ({ mimeType = 'image/png' } = {}) => new Promise(resolve => { render(); renderer.domElement.toBlob(resolve, mimeType); }) });
@@ -110,7 +113,7 @@ export function ModelInspector({ src, orbit, onReady, onError, tools }) {
       live = false; cancelAnimationFrame(frame); observer.disconnect(); controls.dispose();
       for (const line of current.lines) line.geometry.dispose();
       for (const material of Object.values(current.materials)) material.dispose();
-      current.checker?.dispose(); environment.dispose(); pmrem.dispose(); renderer.dispose(); renderer.domElement.remove(); state.current = null;
+      current.checker?.dispose(); current.skeleton?.dispose(); environment.dispose(); pmrem.dispose(); renderer.dispose(); renderer.domElement.remove(); state.current = null;
     };
   }, [src]);
 
@@ -157,6 +160,20 @@ export function ModelInspector({ src, orbit, onReady, onError, tools }) {
     if (current.grid) current.grid.visible = grid;
   }, [grid, ready]);
 
+  // The rig's bones as the mocap card draws them (src/mocap-scene.mjs), always in front of the body, as Blender's bone
+  // overlay with In Front on: a skeleton inside the mesh would otherwise be hidden. The pose is still, so it is placed once.
+  useEffect(() => {
+    const current = state.current;
+    if (!ready || !current || !hasBones) return;
+    if (skeleton && !current.skeleton) {
+      const figure = stickFigure(current.bones, mocapBounds(current.root, { bones: current.bones }).height);
+      figure.sticks.renderOrder = 998; figure.joints.renderOrder = 999;
+      for (const mesh of [figure.sticks, figure.joints]) Object.assign(mesh.material, { depthTest: false, depthWrite: false, transparent: true, opacity: .95 });
+      current.root.parent.add(figure.group); current.skeleton = figure;
+    }
+    if (current.skeleton) current.skeleton.group.visible = skeleton;
+  }, [skeleton, ready, hasBones]);
+
   useEffect(() => { const current = state.current; if (ready && current) current.project(ortho); }, [ortho, ready]);
   useEffect(() => { const current = state.current; if (ready && current) Object.assign(current.controls, { autoRotate: spin, autoRotateSpeed: 2 }); }, [spin, ready]);
 
@@ -185,6 +202,7 @@ export function ModelInspector({ src, orbit, onReady, onError, tools }) {
         <button type="button" aria-pressed={wireframe} onClick={() => setWireframe(value => !value)}>{t('Wireframe')}</button>
         <button type="button" aria-pressed={grid} onClick={() => setGrid(value => !value)}>{t('Grid')}</button>
         <button type="button" aria-pressed={spin} onClick={() => setSpin(value => !value)}>{t('Turntable')}</button>
+        {hasBones && <button type="button" aria-pressed={skeleton} onClick={() => setSkeleton(value => !value)}>{t('Skeleton')}</button>}
       </div></>}
     </div>}
   </div>;
