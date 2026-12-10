@@ -8,7 +8,8 @@ import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { t } from './i18n.mjs';
 import { dracoDecoderPath } from './model-assets.mjs';
-import { mocapBones, mocapBounds, stickFigure } from './mocap-scene.mjs';
+import { mocapBones } from './mocap-scene.mjs';
+import { boneOverlay, boneScene } from './bone-overlay.mjs';
 
 // The large 3D viewer: a three.js inspector with the tools 3D generators' own viewers have (Tripo: textured, clay, normals,
 // wireframe overlay; Meshy: textured, clay, wireframe, grid, auto-rotate; Sketchfab: matcap, normals, UV checker), plus an
@@ -67,7 +68,11 @@ export function ModelInspector({ src, orbit, onReady, onError, tools }) {
     controls.enableDamping = true;
     const current = { controls, camera: perspective, radius: 1, center: new Vector3(), root: null, lines: [], originals: new Map(), checker: null, materials: {}, grid: null };
     state.current = current;
-    const render = () => { renderer.render(scene, current.camera); };
+    const render = () => {
+      renderer.render(scene, current.camera);
+      if (!current.bonesShown || !current.boneScene) return;
+      renderer.autoClear = false; renderer.clearDepth(); renderer.render(current.boneScene, current.camera); renderer.autoClear = true;
+    };
     const resize = () => {
       const { clientWidth: width, clientHeight: height } = element;
       if (!width || !height) return;
@@ -160,18 +165,13 @@ export function ModelInspector({ src, orbit, onReady, onError, tools }) {
     if (current.grid) current.grid.visible = grid;
   }, [grid, ready]);
 
-  // The rig's bones as the mocap card draws them (src/mocap-scene.mjs), always in front of the body, as Blender's bone
-  // overlay with In Front on: a skeleton inside the mesh would otherwise be hidden. The pose is still, so it is placed once.
+  // The rig's bones (src/bone-overlay.mjs), drawn after the model in a pass of their own, so they stay in front of the body.
+  // The pose is still, so they are placed once.
   useEffect(() => {
     const current = state.current;
     if (!ready || !current || !hasBones) return;
-    if (skeleton && !current.skeleton) {
-      const figure = stickFigure(current.bones, mocapBounds(current.root, { bones: current.bones }).height);
-      figure.sticks.renderOrder = 998; figure.joints.renderOrder = 999;
-      for (const mesh of [figure.sticks, figure.joints]) Object.assign(mesh.material, { depthTest: false, depthWrite: false, transparent: true, opacity: .95 });
-      current.root.parent.add(figure.group); current.skeleton = figure;
-    }
-    if (current.skeleton) current.skeleton.group.visible = skeleton;
+    if (skeleton && !current.skeleton) { current.skeleton = boneOverlay(current.bones); current.boneScene = boneScene(current.skeleton); }
+    current.bonesShown = skeleton;
   }, [skeleton, ready, hasBones]);
 
   useEffect(() => { const current = state.current; if (ready && current) current.project(ortho); }, [ortho, ready]);
