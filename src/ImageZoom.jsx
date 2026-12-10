@@ -9,7 +9,9 @@ const clampScale = (scale, fit) => Math.min(Math.max(maxScale, fit), Math.max(fi
 // moves it, a double-click switches between the whole image and its real pixels, and + − 0 1 and the arrows do the same
 // from the keyboard. Past 300% pixels are drawn square, so detail is not blurred. Scale 1 means one image pixel per screen pixel.
 // An image of a slideshow (`slides`) has arrows to its neighbours; ← and → page while the whole image is shown and pan once zoomed in.
-export function ZoomableImage({ src, alt, crossOrigin, onLoad, slides, hint = true, Icon }) {
+// `vector` (an SVG) is laid out at its zoomed size instead of being scaled as a picture, so the browser draws it sharp at
+// every zoom; `tools` adds buttons to the zoom bar. Switching `src` to a file of the same size keeps the zoom and position.
+export function ZoomableImage({ src, alt, crossOrigin, onLoad, slides, hint = true, vector = false, outline = false, tools, Icon }) {
   const stage = useRef(null), pointers = useRef(new Map()), pinch = useRef(null), paging = useRef(slides);
   paging.current = slides;
   const [natural, setNatural] = useState(null), [view, setShown] = useState(null), [moving, setMoving] = useState(false);
@@ -109,9 +111,16 @@ export function ZoomableImage({ src, alt, crossOrigin, onLoad, slides, hint = tr
   const scale = view?.scale ?? 1, larger = natural && view && (natural.width * scale > stage.current?.clientWidth + 1 || natural.height * scale > stage.current?.clientHeight + 1);
   return <div className="lightbox-image zoom-stage" ref={stage} data-moving={moving || undefined} data-pannable={larger || undefined} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onDoubleClick={toggle}>
     <img src={src} alt={alt} crossOrigin={crossOrigin} referrerPolicy="no-referrer" draggable="false"
-      className={scale >= 3 ? 'pixelated' : undefined}
-      style={natural && view ? { width: natural.width, height: natural.height, transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` } : { visibility: 'hidden' }}
-      onLoad={event => { const size = { width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight }; latest.current.natural = size; setNatural(size); fit(size); onLoad?.(size); }}/>
+      className={[vector ? 'vector' : scale >= 3 && 'pixelated', outline && 'outline'].filter(Boolean).join(' ') || undefined}
+      style={!natural || !view ? { visibility: 'hidden' } : vector ? { width: natural.width * view.scale, height: natural.height * view.scale, transform: `translate(${view.x}px, ${view.y}px)` }
+        : { width: natural.width, height: natural.height, transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
+      onLoad={event => {
+        const size = { width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight }, before = latest.current.natural;
+        const same = before && before.width === size.width && before.height === size.height && latest.current.view;
+        latest.current.natural = size; setNatural(size);
+        if (!same) fit(size);
+        onLoad?.(size);
+      }}/>
     {natural && view && <div className="zoom-tools" onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
       <button type="button" data-analytics-repeat aria-label={t('Zoom out')} data-tooltip={t('Zoom out · −')} disabled={view.fit} onClick={() => zoom(1 / step)}>−</button>
       <button type="button" className="zoom-level" aria-label={t('Fit the whole image')} data-tooltip={t('Fit the whole image · 0')} onClick={() => fit()}>{Math.round(scale * 100)}%</button>
@@ -119,6 +128,7 @@ export function ZoomableImage({ src, alt, crossOrigin, onLoad, slides, hint = tr
       <i/>
       <button type="button" className="zoom-text" aria-pressed={view.fit} data-tooltip={t('Fit the whole image · 0')} onClick={() => fit()}>{t('Fit')}</button>
       <button type="button" className="zoom-text" aria-pressed={Math.abs(scale - 1) < 1e-6} data-tooltip={t('Real pixels, one to one · 1')} onClick={() => zoom(1, undefined, undefined, 1)}>1:1</button>
+      {tools && <><i/>{tools}</>}
     </div>}
     {slides && <>
       <span className="lightbox-slide-count">{slides.index + 1} / {slides.count}</span>

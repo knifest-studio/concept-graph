@@ -64,7 +64,8 @@ function controlMapPicture(size, model) {
 }
 
 const vectorModels = new Map(Object.entries(vectorizers).map(([id, model]) => [model.endpoint, id]));
-const fakeSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480" viewBox="0 0 640 480"><path fill="#246bb3" d="M56 380 205 100l120 180 72-114 187 214Z"/><circle fill="#ffc77a" cx="472" cy="96" r="52"/></svg>');
+// FAKE_FAL_SVG names a real SVG file to answer with instead, to try the viewer on real vectorizer output.
+const fakeSvg = process.env.FAKE_FAL_SVG ? await readFile(process.env.FAKE_FAL_SVG) : Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480" viewBox="0 0 640 480"><path fill="#246bb3" d="M56 380 205 100l120 180 72-114 187 214Z"/><circle fill="#ffc77a" cx="472" cy="96" r="52"/></svg>');
 
 export function fakeFalHandler({ delay = 2000 } = {}) {
   const videos = new Set(Object.values(videoModels).flatMap(model => ['text', 'image', 'reference'].map(mode => `${model.path}/${mode}-to-video`)));
