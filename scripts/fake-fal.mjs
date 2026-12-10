@@ -21,12 +21,12 @@ function loggedModelUrl(value) {
   } catch { return null; }
 }
 
-async function readInput(request, limit = 32 * 1024 * 1024) {
+async function readInput(request) {
   const parts = [];
   let size = 0;
   for await (const part of request) {
     size += part.length;
-    if (size > limit) return null;
+    if (size > 32 * 1024 * 1024) return null;
     parts.push(part);
   }
   return Buffer.concat(parts);
@@ -138,15 +138,18 @@ export function fakeFalHandler({ delay = 2000 } = {}) {
     if (!request.headers.authorization?.startsWith('Key ')) return send(response, 401, { detail: 'API key missing.' });
     if (request.method === 'POST' && endpoints.has(path.slice(1))) {
       let input;
-      try { const bytes = await readInput(request, vectorModels.get(path.slice(1)) === 'ideogram' ? 68 * 1024 * 1024 : undefined); if (!bytes) return send(response, 413, { detail: 'Input too large.' }); input = JSON.parse(bytes); }
+      try { const bytes = await readInput(request); if (!bytes) return send(response, 413, { detail: 'Input too large.' }); input = JSON.parse(bytes); }
       catch { return send(response, 400, { detail: 'Body is not JSON.' }); }
       const model = path.slice(1), image = input?.input_image_url || input?.image_url || input?.image_urls?.[0], retopo = model === retopoEndpoints.rodin;
       const flux = model === controlnetModel, zImage = model === controlModels['z-image'].endpoint, generation = flux || zImage;
       const modelUrl = retopo && loggedModelUrl(input?.model_url);
       if (retopo && !modelUrl) return send(response, 422, { detail: 'Expected a GLB or FBX URL.' });
-      if (!retopo && !flux && !videos.has(model) && (typeof image !== 'string' || !image.startsWith('data:image/'))) return send(response, 422, { detail: 'Expected an image data URI.' });
-      const id = randomUUID(), url = `${origin}/requests/${id}`;
       const vectorizer = vectorModels.get(model);
+      if (vectorizer === 'ideogram') {
+        const url = input?.image_url;
+        if (typeof url !== 'string' || !/^https?:\/\//i.test(url) || !URL.canParse(url)) return send(response, 422, { detail: 'Could not download the image, or it exceeds 50MB.' });
+      } else if (!retopo && !flux && !videos.has(model) && (typeof image !== 'string' || !image.startsWith('data:image/'))) return send(response, 422, { detail: 'Expected an image data URI.' });
+      const id = randomUUID(), url = `${origin}/requests/${id}`;
       if (vectorizer) {
         const { image_url, ...options } = input;
         const valid = vectorizer === 'recraft-pro' ? ['hierarchical', 'cut_out'].includes(options.shape_stacking)

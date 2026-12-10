@@ -8,7 +8,7 @@ import { runInNewContext } from 'node:vm';
 import { connectionProblem, runInputRecord, validateGraph, vectorizers } from '../graph.mjs';
 import { runBoardTool, toolByName } from '../cloud/mcp-tools.mjs';
 import { planReferences, referenceLimits, referenceProblem, sendsAsIs } from '../cloud/reference-prep.mjs';
-import { hasSvgRoot, vectorizeBody, vectorizeCost, vectorizeInput, vectorizeRequest, vectorizeTimeout } from '../cloud/vectorize.mjs';
+import { hasSvgRoot, vectorizeBody, vectorizeCost, vectorizeInput, vectorizeInputOrigin, vectorizeRequest, vectorizeTimeout } from '../cloud/vectorize.mjs';
 import { vectorizeRenderBytes } from '../cloud/room-memory.mjs';
 import { rasterSvg } from '../cloud/svg-raster.mjs';
 import { pngPixels } from '../cloud/png-frame.mjs';
@@ -78,11 +78,11 @@ test('Recraft and Baidu prepare strict input limits, with lossless first and enl
 test('each fal endpoint accepts only the selected options and the local fake serves an SVG', async t => {
   const handler = fakeFalHandler({ delay: 0 });
   t.mock.method(console, 'log', () => {});
-  const fetchFake = async (url, body) => {
+  const fetchFake = async (url, body, expectedStatus = 200) => {
     const req = Object.assign(Readable.from(body ? Readable.fromWeb(body) : []), { method: body ? 'POST' : 'GET', url: new URL(url, 'http://localhost').pathname, headers: { host: 'localhost', authorization: 'Key fake' } });
     let status, output;
     await handler(req, { writeHead: code => { status = code; }, end: value => { output = value; } });
-    assert.equal(status, 200);
+    assert.equal(status, expectedStatus);
     return output;
   };
   const expected = { recraft: {}, 'recraft-pro': { shape_stacking: 'cut_out' }, ideogram: { mode: 'simple' }, baidu: { max_tokens: 30720 } };
@@ -95,7 +95,12 @@ test('each fal endpoint accepts only the selected options and the local fake ser
     const stream = () => Readable.toWeb(Readable.from(chunks));
     const submitted = await new Response(vectorizeBody(input, stream(), 7)).json();
     assert.deepEqual(submitted, { image_url: prefix + 'AQIDBAUGBw==', ...expected[vectorizer] });
-    const queue = JSON.parse(await fetchFake(model.endpoint, vectorizeBody(input, stream(), 7)));
+    let body = vectorizeBody(input, stream(), 7);
+    if (vectorizer === 'ideogram') {
+      await fetchFake(model.endpoint, body, 422);
+      body = new Response(JSON.stringify(vectorizeInput(request, 'https://board.example/input.png?token=short-lived'))).body;
+    }
+    const queue = JSON.parse(await fetchFake(model.endpoint, body));
     const result = JSON.parse(await fetchFake(queue.response_url));
     assert.ok(hasSvgRoot(await fetchFake((result.image || result.images[0]).url)));
     assert.equal(vectorizeCost(request, result), vectorizer === 'baidu' ? .064 : model.usd);
@@ -104,6 +109,13 @@ test('each fal endpoint accepts only the selected options and the local fake ser
       assert.equal(vectorizeCost(request, { output_tokens: 0 }), 0);
     }
   }
+});
+
+test('Ideogram requires HTTPS for real fal and accepts a loopback stand with fake fal', () => {
+  assert.equal(vectorizeInputOrigin('https://board.example'), 'https://board.example');
+  assert.equal(vectorizeInputOrigin('http://localhost:8787'), null);
+  assert.equal(vectorizeInputOrigin('http://localhost:8787', 'http://127.0.0.1:8790'), 'http://localhost:8787');
+  assert.equal(vectorizeInputOrigin('http://board.example', 'http://127.0.0.1:8790'), null);
 });
 
 const compile = async () => WebAssembly.compile(await readFile(new URL(import.meta.resolve('@resvg/resvg-wasm/index_bg.wasm'))));

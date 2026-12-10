@@ -1,11 +1,18 @@
 import { baiduMaxTokens, baiduUsdPerThousand, runInputs, vectorizeOptions, vectorizerOf, vectorizers } from '../graph.mjs';
 import { readBody } from './assets.mjs';
-import { falQueue, falResultUrl, safeFalEndpoint } from './fal-queue.mjs';
+import { falHost, falQueue, falResultUrl, safeFalEndpoint } from './fal-queue.mjs';
 import { base64, NanoError, variantRunTimeout } from './nano-banana.mjs';
 
 export const maxVectorSvgBytes = 20 * 1024 * 1024;
 export const vectorizePurpose = request => request.vectorizer === 'ideogram' ? 'vectorizeIdeogram' : 'vectorize';
 export const vectorizeTimeout = (vectorizer, count) => vectorizer === 'baidu' ? 14 * 60 * 1000 : variantRunTimeout(count, 1);
+export function vectorizeInputOrigin(value, endpoint = falHost) {
+  try {
+    const { protocol, origin } = new URL(value);
+    if (protocol === 'https:' || (endpoint !== falHost && safeFalEndpoint(origin) === origin)) return origin;
+  } catch {}
+  return null;
+}
 
 export function vectorizeRequest(graph, nodeId) {
   const { target, images } = runInputs(graph, nodeId), vectorizer = vectorizerOf(target.data);
@@ -24,7 +31,7 @@ export function vectorizeCost(request, result) {
   return request.vectorizer === 'baidu' && Number.isSafeInteger(tokens) && tokens >= 0 ? tokens * baiduUsdPerThousand / 1000 : request.model.usd;
 }
 
-// Keep the data URI while encoding only a chunk at a time. Ideogram's originals can be too large to stringify in memory.
+// Recraft and Baidu take a data URI. Encoding in chunks avoids holding the entire request in memory.
 export function vectorizeBody(input, stream, byteLength) {
   const encoder = new TextEncoder(), { image_url, ...options } = input;
   const suffix = JSON.stringify(options).slice(1);
@@ -47,10 +54,12 @@ export function vectorizeBody(input, stream, byteLength) {
 }
 
 export async function falVectorize({ key, endpoint, request, submit, signal, onQueued, onResult, fetcher = fetch }) {
+  const linked = request.vectorizer === 'ideogram';
   const result = await falQueue({ key, endpoint, model: request.model.endpoint, signal, onQueued, fetcher, name: 'vectorizer',
-    submit, encode: reference => vectorizeBody(vectorizeInput(request, `data:${reference.mimeType};base64,`), reference.stream, reference.byteLength) });
+    submit, encode: linked ? url => JSON.stringify(vectorizeInput(request, url))
+      : reference => vectorizeBody(vectorizeInput(request, `data:${reference.mimeType};base64,`), reference.stream, reference.byteLength) });
   onResult(vectorizeCost(request, result));
-  const file = request.vectorizer === 'ideogram' ? result?.images?.[0] : result?.image;
+  const file = linked ? result?.images?.[0] : result?.image;
   if (typeof file?.url !== 'string' || !falResultUrl(file.url, safeFalEndpoint(endpoint))) throw new NanoError('upstream', 'The vectorizer returned no downloadable SVG.');
   if (Number(file.file_size) > maxVectorSvgBytes) throw new NanoError('upstream', 'The vectorizer returned an SVG larger than 20 MiB.');
   return file.url;

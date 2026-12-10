@@ -8,11 +8,11 @@ import { isMocap, maxMocapBytes, mocapModel, mocapOutputSettings, mocapTask } fr
 import { generateMocap, mocapRequest, mocapSourceProblem } from './mocap.mjs';
 import { splitSources } from '../src/split-node.mjs';
 import { cutElements, extractConcept, extractRequest, falExtract } from './extract.mjs';
-import { falVectorize, openVectorSvg, readVectorSvg, vectorizePurpose, vectorizeRequest, vectorizeTimeout } from './vectorize.mjs';
+import { falVectorize, openVectorSvg, readVectorSvg, vectorizeInputOrigin, vectorizePurpose, vectorizeRequest, vectorizeTimeout } from './vectorize.mjs';
 import { rasterSvg, svgPreviewSide } from './svg-raster.mjs';
 import { falImageControl, imageControlEstimate, imageControlRequest } from './image-control.mjs';
 import { falVideo, videoRequest, videoFile, storeVideoMp4 } from './video.mjs';
-import { signVideoInput } from './auth.mjs';
+import { signVectorizeInput, signVideoInput } from './auth.mjs';
 import { YServer } from 'y-partyserver';
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, getState } from 'yjs';
 import { boardStats } from './board-stats.mjs';
@@ -501,6 +501,10 @@ export class BoardRoom extends YServer {
       const payer = mocap ? 'aimocap' : model3d && ['tripo', 'meshy'].includes(request.resolved.provider) ? request.resolved.provider : model3d || fal ? 'fal' : gpt ? 'openai' : 'google';
       if (model3d && payer === 'fal' && !upscaleSettings(this.env).fal) return { error: '3D generation isn’t set up on this site. Ask the site owner to add a fal.ai key.', status: 503 };
       if ((retopo || tool) && (!siteOrigin || !this.env.SESSION_SECRET)) return { error: 'The model input link could not be created. Reload the site and try again.', status: 503 };
+      if (request.vectorizer === 'ideogram') {
+        request.inputOrigin = vectorizeInputOrigin(siteOrigin, upscaleSettings(this.env).endpoint);
+        if (!request.inputOrigin || !this.env.SESSION_SECRET) return { error: 'The Ideogram image link could not be created. Open the HTTPS site and try again.', status: 503 };
+      }
       // A describe node gets one written description; it costs the team's budget but no daily images. An upscale makes one
       // image per connected image, each reserved at the largest size it could come out.
       const describe = !!request.describe, variants = variantRun(request), batched = variants || model3d || control || layers;
@@ -849,7 +853,7 @@ export class BoardRoom extends YServer {
   // References as they are sent. Each original stays on the board untouched; one too large for the provider is sent as
   // a smaller copy that Cloudflare Images makes once and R2 keeps under derived/. A set still too large is reduced
   // further before it fails. `pair` holds the GPT Image mask and the image it edits, which must stay the same size.
-  async prepareReferences(images, purpose, { name = 'Nano Banana', pair = [], keepBytes = false, bytesFor = [], encode = true, stream = false, infos, limits = referenceLimits[purpose] } = {}) {
+  async prepareReferences(images, purpose, { name = 'Nano Banana', pair = [], keepBytes = false, bytesFor = [], encode = true, stream = false, stored = false, infos, limits = referenceLimits[purpose] } = {}) {
     const upscale = purpose === 'upscale', model3d = purpose === 'model3d', binding = !!this.env.IMAGES;
     infos ||= await this.inspectReferences(images);
     const problem = referenceProblem(infos, images, limits, { binding, name, upscale, model3d });
@@ -879,6 +883,10 @@ export class BoardRoom extends YServer {
     }
     // When an original that could not be reduced is what keeps the set too large, that image is named.
     if (!sources) throw refusal || new NanoError('bad_request', limits.lossless ? 'Could not fit the image within the vectorizer’s file size limit.' : stillTooLarge(name, limits));
+    if (stored) {
+      if (sources.some(source => source.data)) throw new NanoError('upstream', 'Could not store the prepared image for Ideogram. Try again.');
+      return sources;
+    }
     // One image in memory at a time; only its base64 text is kept.
     const prepared = [];
     for (const [index, source] of sources.entries()) {
@@ -1272,16 +1280,27 @@ export class BoardRoom extends YServer {
 
   async callVectorize(job, index, info, result, begin) {
     const { request } = job, image = request.images[index], signal = job.controller.signal;
-    const purpose = vectorizePurpose(request), limits = referenceLimits[purpose];
+    const purpose = vectorizePurpose(request), limits = referenceLimits[purpose], linked = request.vectorizer === 'ideogram';
     const prepBytes = info && this.env.IMAGES && !sendsAsIs(info, limits) ? Math.min(limits.maxBytes, MAX_IMAGE_BYTES) : 0;
+    const prepare = async () => {
+      begin();
+      const [reference] = await this.prepareReferences([image], purpose, { name: 'Vectorize', infos: [info], stream: !linked, stored: linked });
+      return reference;
+    };
     const url = await falVectorize({ key: this.env.FAL_KEY, endpoint: upscaleSettings(this.env).endpoint, request, signal,
-      submit: send => this.memory.use(vectorizeTransferBytes(prepBytes), signal, async () => {
-        begin();
-        const [reference] = await this.prepareReferences([image], purpose, { name: 'Vectorize', infos: [info], stream: true });
-        signal.throwIfAborted();
-        this.startedUpscale(job);
-        return send(reference);
-      }),
+      submit: async send => {
+        const start = input => {
+          signal.throwIfAborted();
+          this.startedUpscale(job);
+          return send(input);
+        };
+        const weight = vectorizeTransferBytes(prepBytes);
+        if (!linked) return this.memory.use(weight, signal, async () => start(await prepare()));
+        // Only a conversion needs a lease. fal reads the stored original or copy from the Worker.
+        const { key } = prepBytes ? await this.memory.use(weight, signal, prepare) : await prepare();
+        const token = await signVectorizeInput(key, this.env.SESSION_SECRET);
+        return start(`${request.inputOrigin}/api/vectorize-inputs/${key}?token=${token}`);
+      },
       onQueued: () => { result.usd = request.model.usd; }, onResult: usd => { result.usd = usd; } });
 
     const svgAsset = `${crypto.randomUUID()}.svg`, key = `assets/${svgAsset}`;

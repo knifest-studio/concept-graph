@@ -2606,3 +2606,76 @@ runtimeTest('Vectorize retries preview sizes and keeps the paid SVG attached if 
     assert.deepEqual(directory.nanoUsage(requester.email), { usedToday: 1, teamSpentUsd: .04 });
   });
 });
+
+runtimeTest('Ideogram fetches signed originals and prepared copies without a room upload buffer', async t => {
+  const original = largePng(1_780_000, 1254, 1254), converted = png(480, 320), transforms = [];
+  const IMAGES = { input: () => ({ transform(shape) {
+    transforms.push(shape);
+    return { async output() { return { response: () => new Response(converted) }; } };
+  } }) };
+  const { env, board, boardRoom, files, settle } = cloudSetup(t, { FAL_KEY: 'fal-test-key', IMAGES });
+  await boardRoom.setName(board.id);
+  const clip = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.gif', gif = Uint8Array.of(71, 73, 70, 56, 57, 97, 224, 1, 64, 1);
+  files.set('assets/' + reference, { bytes: original, size: original.length });
+  files.set('assets/' + clip, { bytes: gif, size: gif.length });
+  const graph = readCloudGraph(boardRoom.document);
+  applyLocalGraph(boardRoom.document, { ...graph, nodes: [...graph.nodes,
+    { id: 'gif', type: 'image', data: { asset: clip }, position: { x: 0, y: 460 } }] }, graph, 'seed');
+  const requester = { ...user, email: 'lead@studio.example' }, siteOrigin = 'https://board.example';
+  const mcp = (tool, args) => boardRoom.mcp({ tool, args, user: requester, siteOrigin });
+  const { value: added } = await mcp('add_vectorize_node', { imageIds: ['i', 'gif'], vectorizer: 'ideogram', vectorizeDetail: 'simple' });
+  assert.match((await boardRoom.startNano({ nodeId: added.nodeId, requester, siteOrigin: 'http://localhost:8787' })).error, /HTTPS/);
+
+  const queue = 'https://queue.fal.run', svgUrl = 'https://v3.fal.media/vector.svg';
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><circle cx="32" cy="24" r="20" fill="orange"/></svg>';
+  const svgBytes = new TextEncoder().encode(svg), { rasterSvg } = await import('../cloud/svg-raster.mjs');
+  await rasterSvg(svgBytes, { width: 64, height: 48 }, { module: await WebAssembly.compile(await readFile(new URL(import.meta.resolve('@resvg/resvg-wasm/index_bg.wasm')))) });
+  const { signVectorizeInput, verifyVectorizeInput, signVideoInput } = await import('../cloud/auth.mjs');
+  const signedFetch = (url, method = 'GET') => worker.fetch(new Request(url, { method }), env, { waitUntil() {} });
+  const get = env.FILES.get.bind(env.FILES), roomReads = [], sources = [];
+  t.mock.method(env.FILES, 'get', (key, options) => { if (!options?.range) roomReads.push(key); return get(key, options); });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url === queue + '/ideogram/vector/image-to-vector') {
+      assert.equal(typeof init.body, 'string');
+      assert.equal(boardRoom.memory.used, 0);
+      const input = JSON.parse(init.body), link = new URL(input.image_url), index = sources.length;
+      const key = index ? 'derived/' + clip + '/vector-480x320.png' : 'assets/' + reference;
+      assert.equal(link.origin, siteOrigin);
+      assert.equal(link.pathname, '/api/vectorize-inputs/' + key);
+      assert.equal(input.mode, 'simple');
+      assert.ok(!roomReads.includes(key), 'the room did not open the signed file body');
+      const now = Date.now(), token = link.searchParams.get('token');
+      assert.equal(await verifyVectorizeInput(token, key, env.SESSION_SECRET, now + 14 * 60_000), true);
+      assert.equal(await verifyVectorizeInput(token, key, env.SESSION_SECRET, now + 20 * 60_000), false);
+      const download = await signedFetch(link);
+      assert.equal(download.status, 200);
+      assert.equal(download.headers.get('Content-Type'), 'image/png');
+      assert.equal(download.headers.get('Cache-Control'), 'no-store');
+      assert.deepEqual(new Uint8Array(await download.arrayBuffer()), index ? converted : original);
+      assert.equal((await signedFetch(link, 'HEAD')).headers.get('Content-Length'), String(index ? converted.length : original.length));
+      sources.push({ key, url: link.href });
+      const job = queue + '/requests/' + index;
+      return Response.json({ status_url: job + '/status', response_url: job });
+    }
+    if (url.endsWith('/status/stream')) return new Response('data: {"status":"COMPLETED"}\n\n');
+    if (url.startsWith(queue + '/requests/')) return Response.json({ images: [{ url: svgUrl }] });
+    if (url === svgUrl) return new Response(svg);
+    throw new Error('Unexpected request ' + url);
+  });
+  const { value: started } = await mcp('start_run', { nodeId: added.nodeId });
+  await settle();
+  const run = readCloudGraph(boardRoom.document).runs.find(job => job.id === started.runId);
+  assert.deepEqual([run.status, run.count, run.error], ['completed', 2, undefined]);
+  assert.deepEqual(transforms, [{ width: 480, height: 480, fit: 'scale-down', anim: false }]);
+
+  const originalLink = new URL(sources[0].url), derivedLink = new URL(sources[1].url);
+  const token = derivedLink.searchParams.get('token');
+  originalLink.searchParams.set('token', token);
+  assert.equal((await signedFetch(originalLink)).status, 403);
+  derivedLink.searchParams.delete('token');
+  assert.equal((await signedFetch(derivedLink)).status, 403);
+  derivedLink.searchParams.set('token', await signVectorizeInput(sources[1].key, env.SESSION_SECRET, Date.now() - 21 * 60_000));
+  assert.equal((await signedFetch(derivedLink)).status, 403);
+  originalLink.searchParams.set('token', await signVideoInput(reference, env.SESSION_SECRET));
+  assert.equal((await signedFetch(originalLink)).status, 403);
+});
