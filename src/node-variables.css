@@ -1,0 +1,29 @@
+/* One 30px row per variable (graph.mjs variableRowsHeight): the name, then its value. */
+.node-variables{display:grid;gap:4px;padding:6px 12px 2px;flex-shrink:0}
+.node-variables label{display:grid;grid-template-columns:minmax(0,38%) minmax(0,1fr);align-items:center;gap:8px;height:26px;margin:0;font-size:11px;color:var(--muted)}
+.node-variables label>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.node-variables :is(input,select,i){box-sizing:border-box;width:100%;min-width:0;height:26px;padding:0 8px;border:1px solid var(--border);border-radius:6px;background:var(--card);color:var(--text);font:inherit;font-size:12px;font-style:normal}
+.node-variables i{line-height:24px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.node-variables select{cursor:pointer;text-overflow:ellipsis}
+.node-variables :is(input,select):focus-visible{outline:2px solid color-mix(in srgb,var(--template-color,var(--blue)) 70%,transparent);outline-offset:0;border-color:transparent}
+.node-variables input[readonly]{color:var(--muted)}
+/* The card's square limit and the dragged height make room for the rows. */
+.text-node.has-variables{max-height:calc(310px + var(--variable-rows))}
+
+/* The custom node editor: one line per variable. */
+/* `.board-modal form>div` lays its children out as a row of buttons; these are lists. */
+.board-modal form>.template-variables{display:grid;gap:6px;margin:0 0 6px}
+.template-variable{display:grid;grid-template-columns:minmax(0,1.1fr) 96px minmax(0,1.3fr) 34px 26px;gap:6px;align-items:center}
+.template-variable :is(input,select){box-sizing:border-box;width:100%;min-width:0;height:32px;margin:0;padding:0 9px;border:1px solid var(--border);border-radius:7px;background:var(--card);color:var(--text);font:inherit;font-size:12px}
+.template-variable{align-items:start}.template-variable button.template-variable-remove{margin-top:3px}
+.template-editor .template-variable textarea{box-sizing:border-box;min-height:32px;padding:6px 9px;resize:vertical;background:var(--card)}
+.template-editor .template-variables-hint{margin:0 0 9px}
+.template-variable button.template-variable-remove{display:grid;place-items:center;width:26px;height:26px;padding:0;border-radius:6px;color:var(--muted)}
+.template-variable button.template-variable-remove:hover{background:var(--soft-purple);color:var(--purple)}
+.template-variable button.template-variable-mention{height:26px;margin-top:3px;padding:0;border-radius:6px;background:var(--soft-purple);color:var(--purple);font:11px ui-monospace,SFMono-Regular,Menlo,monospace}
+.template-variable-mention:hover{filter:brightness(.96)}
+.board-modal form>.template-variables-actions{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:6px;align-items:center;margin:0}
+.template-variables-actions button{padding:5px 9px;border:1px dashed var(--purple);border-radius:7px;color:var(--purple);font-size:11px}
+.template-variables-actions button:hover:not(:disabled){background:var(--soft-purple)}
+.template-details .template-variable-list{display:grid;gap:4px;margin:0 0 14px;padding:0;list-style:none;font-size:12px}
+.template-details .template-variable-list code{color:var(--purple)}

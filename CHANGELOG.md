@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Custom nodes can have variables: text, a number or a list to choose from, mentioned in the instructions as `{{name}}`. Each prompt made from the custom node shows a field per variable and sends the instructions with its values filled in. MCP: `create_template` and `update_template` take `variables`; `add_template_node` and `update_node` set a prompt’s values.
+
 - Cloud board editors can select objects by clicking an image, then change the font, colour or material, move or remove the object, or apply a custom edit with Nano Banana 3. MCP supports point-based edits through `edit_object`.
 
 - Cloud team boards and MCP now use Nano Banana 3 for image generation with transparent PNG, hard masks, editable SVG and 8K output. The Layers node separates an image into ordered PNGs, and Nano Banana Upscale uses direct 2K, 4K or 8K upsampling.

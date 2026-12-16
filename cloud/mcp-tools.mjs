@@ -12,11 +12,11 @@ import { controlModels, controlModes, controlRoles, controlSettings, controlnetT
 // board. Board tools run inside the board's room (BoardRoom.mcp), so every edit reaches the people on the board at once.
 import { alignNodes, captureSections, detachArrows, estimatedSize, moveCaptured, moveGroup, pruneGroups, sectionContents, wrapBounds } from '../src/canvas.mjs';
 import { arrowPalette, boardAuthor, canAttachArrow, canAttachStamp, drawingFromStroke, penPalette, penWidths, reconcileArrows, shapeDefault, shapeKinds, shapePalette, shiftArrow, stamps, stickyPalette, textboxPalette, textboxSize, textboxSizes, textboxWidths, arrowPosition } from '../src/annotations.mjs';
-import { withModelGeneration, withSharedGeneration, aspectRatios, byConnection, captionHeight, describeTask, duplicateNodes, generationCapabilities, generationFields, generationFor, generationReasons, nano8kReason, generators, isModel3d, imageSize, imageSizes, maxUpscaleImages, maxModel3dImages, model3dTask, modelers, maxVariants, nanoOnlyRatios, reconcileStampGraph, templatePalette, templateSnapshot, upscalers, upscalerOf, isUpscale, upscaleTask, validateGraph, imageName, uniqueImageName, uniqueModelName } from '../graph.mjs';
+import { withModelGeneration, withSharedGeneration, aspectRatios, byConnection, captionHeight, describeTask, duplicateNodes, generationCapabilities, generationFields, generationFor, generationReasons, nano8kReason, generators, isModel3d, imageSize, imageSizes, maxUpscaleImages, maxModel3dImages, model3dTask, modelers, maxVariants, nanoOnlyRatios, reconcileStampGraph, variableTypes, validVariableName, fitsVariable, maxVariables, maxVariableText, maxVariableOptions, templatePalette, templateSnapshot, upscalers, upscalerOf, isUpscale, upscaleTask, validateGraph, imageName, uniqueImageName, uniqueModelName } from '../graph.mjs';
 import { boardPages, defaultPages, maxPages, nextPageName, nodePage, pageContent, pageField, pageName, targetPage } from '../src/pages.mjs';
 import { maxSections, nextSectionName, sectionDefault, sectionMinimum, sectionPalette } from '../src/sections.mjs';
 import { maxLayer, nextLayer } from '../src/layers.mjs';
-import { switchNodeTemplate } from '../src/node-template.mjs';
+import { switchNodeTemplate, setNodeVariable } from '../src/node-template.mjs';
 import { upscaleSettings } from './upscale.mjs';
 import { mp4Info } from '../src/video-assets.mjs';
 import { maxSplitSide, panelLayout, validSplit } from '../src/storyboard-split.mjs';
@@ -194,7 +194,13 @@ function setVideoSettings(data, settings = {}) {
 }
 const end = object({ x: number('Canvas x of a free end'), y: number('Canvas y of a free end'), nodeId: text('Node this end holds on to: a prompt, image, sticky, shape or text box', { minLength: 1, maxLength: 120 }) }, [], { description: 'An arrow end: a node to hold on to, or a point' });
 const templateFields = { name: text('Custom node name', { minLength: 1, maxLength: 80 }), instructions: text('Instructions added to every prompt made from it', { maxLength: 100000 }),
-  assets: array('Reference image asset IDs, in order', assetId, { maxItems: 10 }), color: hex('Tag colour', templatePalette) };
+  assets: array('Reference image asset IDs, in order', assetId, { maxItems: 10 }), color: hex('Tag colour', templatePalette),
+  variables: array('Variables: values each prompt made from it sets for itself, filled in wherever the instructions say {{name}}. Pass the whole list; an empty list removes them', object({
+    name: text('Name the instructions mention as {{name}}: letters, digits, spaces, - and _', { minLength: 1, maxLength: 40 }), type: choice('text, number, or choice (one of options)', variableTypes),
+    value: { type: ['string', 'number'], description: 'Value new prompts start with: a string for text, a number for number, one of options for choice', maxLength: maxVariableText },
+    options: array('What a choice offers', text('Option', { minLength: 1, maxLength: 200 }), { minItems: 1, maxItems: maxVariableOptions, uniqueItems: true }) }, ['name', 'type', 'value']), { maxItems: maxVariables }) };
+const variableValues = object({}, [], { description: 'Values for the variables of the prompt’s custom node, by name, e.g. {"style": "noir", "count": 3}; null puts one back to its starting value. See the node’s data.template.variables',
+  maxProperties: maxVariables, additionalProperties: { type: ['string', 'number', 'null'], maxLength: maxVariableText } });
 const graphNode = { ...object({ id: itemId, type: text('text (a prompt), image, model, video, drawing, sticky, stamp, shape, arrow or textbox (plain text)'), position, page: pageId, z: layer, data: { type: 'object', properties: {}, additionalProperties: true } }, ['id', 'type', 'position', 'data']), additionalProperties: true };
 const graphEdge = { ...object({ id: itemId, source: itemId, target: itemId }, ['id', 'source', 'target']), additionalProperties: true };
 const graphGroup = { ...object({ id: itemId, name: text('Group name', { minLength: 1, maxLength: 80 }), nodeIds: ids('Member node IDs'), collapsed: boolean('Folded'), slideshow: boolean('Folded, shows one image at a time'), slide: text('Image the folded slideshow shows', { minLength: 1, maxLength: 120 }) }, ['id', 'name', 'nodeIds', 'collapsed']), additionalProperties: true };
@@ -215,7 +221,8 @@ export const toolByName = new Map();
 export function checkArgs(value, schema, label = 'arguments') {
   if (Array.isArray(schema.type)) {
     if (value === null) return;
-    schema = { ...schema, type: schema.type[0] };
+    // A value that may be text or a number is checked as the one it is.
+    schema = { ...schema, type: schema.type.find(type => type === typeof value) || schema.type[0] };
   }
   if (schema.type === 'object') {
     if (!value || typeof value !== 'object' || Array.isArray(value)) fail(`${label} must be an object.`);
@@ -289,6 +296,34 @@ async function imageShape(env, asset) {
 }
 async function assetsExist(env, assets = []) {
   for (const asset of assets) if (!await env.FILES.head(`assets/${asset}`)) fail(`Image not found: ${asset}. Upload it with upload_image first.`);
+}
+// The reasons a list of variables cannot be saved, in words an agent can act on.
+function checkedVariables(list) {
+  const names = new Set();
+  for (const variable of list) {
+    const { name, type, value, options } = variable;
+    if (!validVariableName(name)) fail(`“${name}” cannot be a variable name: use letters, digits, spaces, - and _, starting and ending with a letter, digit or _.`);
+    if (names.has(name.toLowerCase())) fail(`Two variables are named “${name}”.`);
+    names.add(name.toLowerCase());
+    if (type !== 'choice' && options !== undefined) fail(`options apply to choice variables only (“${name}” is ${type}).`);
+    if (type === 'choice' && (!options?.length || options.some(option => !option.trim()))) fail(`Choice variable “${name}” needs options, none of them blank.`);
+    if (!fitsVariable(variable, value)) fail(type === 'number' ? `“${name}” needs a number as its value.` : type === 'choice' ? `The value of “${name}” must be one of its options.` : `“${name}” needs a text value.`);
+  }
+  return list;
+}
+// Sets values on a prompt made from a custom node; `item.data` is changed in place.
+function setVariables(item, values) {
+  const variables = item.type === 'text' && item.data.template?.variables || [];
+  if (!variables.length) fail('variables apply to prompts made from a custom node that has variables.');
+  let next = item;
+  for (const [name, given] of Object.entries(values)) {
+    const variable = variables.find(value => value.name === name) || fail(`This prompt’s custom node has no variable “${name}”. It has: ${variables.map(value => value.name).join(', ')}.`);
+    const value = given === null ? variable.value : given;
+    if (!fitsVariable(variable, value)) fail(variable.type === 'number' ? `“${name}” takes a number.` : variable.type === 'choice' ? `“${name}” takes one of: ${variable.options.join(', ')}.` : `“${name}” takes text.`);
+    next = setNodeVariable(next, name, value);
+  }
+  if (next.data.variables) item.data.variables = next.data.variables;
+  else delete item.data.variables;
 }
 const templateOf = (ctx, value) => ctx.templates.find(item => item.id === value) || fail('Custom node not found. Use list_templates.');
 
@@ -580,8 +615,9 @@ define('add_pose_node', `Add a Preprocessor for up to ${maxExtractImages} connec
   { ...controlImageArgs, ...preprocessArgs }, [], { run: ctx => addImageControl(ctx, poseTask) });
 define('add_controlnet_node', `Add a ControlNet node that generates images from a prompt and each of up to ${maxExtractImages} connected images using fal.ai. Choose controlModel flux (Union Pro 2.0) or z-image (Z-Image Turbo, one skeleton, depth or edge map per output). Use controlCombine and controlWeights to guide each output with multiple maps. Set controlMode, controlMap, controlStrength and controlCount here or with update_node. For FLUX, set one photo’s controlRoles entry to reference for character appearance and set its strength in controlWeights. Connect maps or photos with imageIds or connect_nodes. Use start_run and poll get_run. FLUX costs USD ${controlnetUsdPerMegapixel} per megapixel plus an estimated USD ${poseUsd} for each photo needing DWPose. Z-Image Turbo costs USD ${controlModels['z-image'].rate} per megapixel. Each placed image counts as one daily image.`,
   { ...controlImageArgs, text: text('Image prompt', { minLength: 1, maxLength: 100000 }), ...controlArgs }, ['text'], { run: ctx => addImageControl(ctx, controlnetTask) });
-define('add_template_node', 'Add a prompt made from one of the board’s custom nodes, optionally with extra text.', { templateId, text: text('Extra prompt text', { maxLength: 100000 }), position: at, pageId, generator, ...generationArgs }, ['templateId'], { run: ctx => {
+define('add_template_node', 'Add a prompt made from one of the board’s custom nodes, optionally with extra text and values for its variables.', { templateId, text: text('Extra prompt text', { maxLength: 100000 }), variables: variableValues, position: at, pageId, generator, ...generationArgs }, ['templateId'], { run: ctx => {
   const { args } = ctx, data = { text: args.text || '', template: templateSnapshot(templateOf(ctx, args.templateId)) };
+  if (args.variables !== undefined) setVariables({ type: 'text', data }, args.variables);
   setGenerator(data, args.generator); setGeneration(data, args);
   return addNode(ctx, 'text', data, targetPage(ctx.graph, args.pageId), args.position, { author: false });
 } });
@@ -618,8 +654,8 @@ define('add_drawing', 'Draw a freehand line through points on the canvas.', { po
   return addNode(ctx, 'drawing', drawing.data, targetPage(ctx.graph, args.pageId), drawing.position, { author: false });
 } });
 
-define('update_node', 'Edit, move, restack or fold a node. Set vectorizer, vectorizeStacking and vectorizeDetail on Vectorize nodes, controlMode and controlMap on ControlNet nodes, mocapBody and mocapFps on Mocap nodes. For 3D, Retopology, Mocap and Video nodes, generation shows the resolved run, including prices and issues.',
-  { nodeId: itemId, pageId, position, z: layer, collapsed: boolean('Folded'), text: text('Prompt, sticky, shape or text box text; on a Meshy 3D node, its Text to 3D or texture prompt (at most 800 characters)', { maxLength: 100000 }), generator, variants, ...generationArgs, describe: boolean('Prompt describes its images instead of making new ones'),
+define('update_node', 'Edit, move, restack or fold a node. Set variables on a prompt made from a custom node. Set vectorizer, vectorizeStacking and vectorizeDetail on Vectorize nodes, controlMode and controlMap on ControlNet nodes, mocapBody and mocapFps on Mocap nodes. For 3D, Retopology, Mocap and Video nodes, generation shows the resolved run, including prices and issues.',
+  { nodeId: itemId, pageId, position, z: layer, collapsed: boolean('Folded'), text: text('Prompt, sticky, shape or text box text; on a Meshy 3D node, its Text to 3D or texture prompt (at most 800 characters)', { maxLength: 100000 }), variables: variableValues, generator, variants, ...generationArgs, describe: boolean('Prompt describes its images instead of making new ones'),
     ...model3dArgs, ...splitArgs, extractMode, ...vectorizeArgs, upscaler: upscaleProvider, scale: upscaleSize, ...preprocessArgs, ...controlArgs, provider: retopoProvider, retopoSettings, operation: meshyOperation, toolSettings: meshyToolSettings, mocapBody, mocapFps, videoModel, videoSettings, videoRoles: object({}, [], { description: 'Set video input roles by connected node ID', maxProperties: 50, propertyNames: itemId, additionalProperties: choice('Input role', [...new Set([...videoRoles, ...clipRoles])]) }),
     playbackRate: number('On-board video speed; 1 clears the override', { enum: videoSpeeds }),
     caption: text('Image caption; empty clears it', { maxLength: 120 }), label: text('Image label', { maxLength: 100000 }), color: hex('Sticky, shape, arrow, drawing or text box colour'), size: number(`Text box font size: ${textboxSizes.join(', ')}`, { enum: [...textboxSizes] }), shape: choice('Shape', shapeKinds),
@@ -628,6 +664,7 @@ define('update_node', 'Edit, move, restack or fold a node. Set vectorizer, vecto
     targetPage(graph, args.pageId, [item.id]);
     const only = (key, types) => { if (args[key] !== undefined && !types.includes(type)) fail(`${key} does not apply to a ${type} node.`); return args[key] !== undefined; };
     const mesh = isModel3d(item), retopo = isRetopo(item), video = isVideo(item), split = isSplit(item);
+    if (args.variables !== undefined) setVariables(item, args.variables);
     if (!mesh && (args.modeler !== undefined || args.settings !== undefined)) fail('modeler and settings apply to 3D generator nodes only.');
     const tool = isMeshyTool(item);
     if (!mesh && !retopo && !tool && args.settingsHidden !== undefined) fail('settingsHidden applies to 3D generator, Retopology and Meshy tools nodes only.');
@@ -908,14 +945,15 @@ define('apply_graph', 'Replace the board’s nodes, connections and groups in on
     return { applied: true };
   } });
 
-define('create_template', 'Save a custom node on this board: instructions and reference images that every prompt made from it carries.', templateFields, ['name', 'instructions', 'assets'],
-  { prepare: (args, env) => assetsExist(env, args.assets), run: ctx => ({ template: ctx.saveTemplate({ name: ctx.args.name, instructions: ctx.args.instructions, assets: ctx.args.assets, ...(ctx.args.color ? { color: ctx.args.color } : {}) }) }) });
+define('create_template', 'Save a custom node on this board: instructions and reference images that every prompt made from it carries. Give it variables for the parts each prompt should set itself (a style, a count, one of a list) and mention them in the instructions as {{name}}.', templateFields, ['name', 'instructions', 'assets'],
+  { prepare: (args, env) => assetsExist(env, args.assets), run: ctx => ({ template: ctx.saveTemplate({ name: ctx.args.name, instructions: ctx.args.instructions, assets: ctx.args.assets, ...(ctx.args.color ? { color: ctx.args.color } : {}), ...(ctx.args.variables ? { variables: checkedVariables(ctx.args.variables) } : {}) }) }) });
 define('update_template', 'Change a custom node. Prompts already made from it keep their own copy.', { templateId, ...templateFields }, ['templateId'], { prepare: (args, env) => assetsExist(env, args.assets), run: ctx => {
   const existing = templateOf(ctx, ctx.args.templateId), { templateId: _, ...changes } = ctx.args;
-  return { template: ctx.saveTemplate({ name: existing.name, instructions: existing.instructions, assets: existing.assets, color: existing.color, ...changes }, existing) };
+  if (changes.variables) checkedVariables(changes.variables);
+  return { template: ctx.saveTemplate({ name: existing.name, instructions: existing.instructions, assets: existing.assets, color: existing.color, ...(existing.variables ? { variables: existing.variables } : {}), ...changes }, existing) };
 } });
 define('delete_template', 'Delete a custom node. Prompts already made from it keep their own copy.', { templateId }, ['templateId'], { destructive: true, run: ctx => { templateOf(ctx, ctx.args.templateId); ctx.deleteTemplate(ctx.args.templateId); return { deleted: ctx.args.templateId }; } });
-define('set_node_template', 'Turn a prompt into one made from a custom node, keeping its text, place and connections.', { nodeId: itemId, templateId }, ['nodeId', 'templateId'], { run: ctx => {
+define('set_node_template', 'Turn a prompt into one made from a custom node, keeping its text, place and connections. Set its variables with update_node.', { nodeId: itemId, templateId }, ['nodeId', 'templateId'], { run: ctx => {
   const item = node(ctx, ctx.args.nodeId), template = templateOf(ctx, ctx.args.templateId);
   if (item.type !== 'text') fail('Only prompts can use a custom node.');
   ctx.graph.nodes = ctx.graph.nodes.map(value => value.id === item.id ? switchNodeTemplate(value, template) : value);

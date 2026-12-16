@@ -5,7 +5,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { deflateSync } from 'node:zlib';
 import { pngPixels } from '../cloud/png-frame.mjs';
-import { generationFor, imageSize } from '../graph.mjs';
+import { generationFor, imageSize, promptText } from '../graph.mjs';
 import { signSession } from '../cloud/auth.mjs';
 import { signInReturn } from '../src/cloud-boards.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
@@ -349,6 +349,18 @@ runtimeTest('an agent sees and edits a board live, within the person’s role', 
   const custom = await lead.tool('add_template_node', { boardId, templateId: template.id, text: 'Robot', pageId: 'page-1' });
   assert.equal(readCloudGraph(rooms.get(boardId).document).nodes.find(node => node.id === custom.nodeId).data.template.instructions, 'Warm light');
   assert.equal((await lead.tool('list_templates', { boardId })).templates.length, 1);
+  // Variables: the custom node names them, each prompt sets its own values, and the instructions go out filled in.
+  const { template: poster } = await lead.tool('create_template', { boardId, name: 'Poster', instructions: 'A {{style}} poster with {{count}} stars', assets: [],
+    variables: [{ name: 'style', type: 'choice', value: 'noir', options: ['noir', 'retro'] }, { name: 'count', type: 'number', value: 3 }] });
+  assert.equal((await lead.tool('list_templates', { boardId })).templates.find(item => item.id === poster.id).variables.length, 2);
+  const filled = await lead.tool('add_template_node', { boardId, templateId: poster.id, variables: { style: 'retro' }, pageId: 'page-1' });
+  assert.equal((await lead.tool('update_node', { boardId, nodeId: filled.nodeId, variables: { count: 7 } })).error, undefined);
+  const stored = readCloudGraph(rooms.get(boardId).document).nodes.find(node => node.id === filled.nodeId);
+  assert.deepEqual(stored.data.variables, { style: 'retro', count: 7 });
+  assert.deepEqual((await lead.tool('get_node', { boardId, nodeId: filled.nodeId })).data.variables, { style: 'retro', count: 7 });
+  assert.equal(promptText(stored), 'Custom node instructions:\nA retro poster with 7 stars');
+  assert.match((await lead.tool('update_node', { boardId, nodeId: filled.nodeId, variables: { style: 'oil' } })).error, /takes one of: noir, retro/);
+  assert.match((await lead.tool('update_node', { boardId, nodeId: custom.nodeId, variables: { style: 'retro' } })).error, /custom node that has variables/);
 
   // Codex prompts run only in a browser; Nano Banana needs the site's key.
   await lead.tool('update_node', { boardId, nodeId: prompt.nodeId, generator: 'codex' });

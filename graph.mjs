@@ -426,8 +426,52 @@ export function nextTemplateColor(templates) {
 }
 
 export function templateSnapshot(template) {
-  return { name: template.name, instructions: template.instructions, assets: [...template.assets], color: templateColor(template) };
+  return { name: template.name, instructions: template.instructions, assets: [...template.assets], color: templateColor(template),
+    ...(template.variables?.length ? { variables: template.variables.map(copyVariable) } : {}) };
 }
+
+// A custom node's variables: named values its instructions mention as {{name}}. A variable is a text, a number or a
+// choice from a list, with the value new prompts start with; each prompt made from the custom node keeps its own values
+// (node.data.variables, by name) and sends the instructions with them filled in.
+export const variableTypes = Object.freeze(['text', 'number', 'choice']);
+export const maxVariables = 20, maxVariableText = 2000, maxVariableOptions = 50;
+const variableName = /^[\p{L}\p{N}_](?:[\p{L}\p{N}_ -]{0,38}[\p{L}\p{N}_])?$/u;
+export const validVariableName = value => typeof value === 'string' && variableName.test(value);
+const validVariableText = value => typeof value === 'string' && value.length <= maxVariableText;
+// Whether a prompt's stored value still fits the variable: a custom node can change type or options after the value was set.
+export const fitsVariable = (variable, value) => variable.type === 'number' ? Number.isFinite(value)
+  : validVariableText(value) && (variable.type !== 'choice' || variable.options.includes(value));
+const copyVariable = ({ name, type, value, options }) => ({ name, type, value, ...(type === 'choice' ? { options: [...options] } : {}) });
+function validVariables(value) {
+  if (!Array.isArray(value) || value.length > maxVariables) return false;
+  const names = new Set();
+  return value.every(variable => {
+    if (!variable || typeof variable !== 'object' || Array.isArray(variable) || !validVariableName(variable.name) || !variableTypes.includes(variable.type)) return false;
+    const key = variable.name.toLowerCase();
+    if (names.has(key)) return false;
+    names.add(key);
+    if (variable.type === 'choice' && (!Array.isArray(variable.options) || !variable.options.length || variable.options.length > maxVariableOptions
+      || new Set(variable.options).size !== variable.options.length || !variable.options.every(option => typeof option === 'string' && option.trim() && option.length <= 200))) return false;
+    return fitsVariable(variable, variable.value);
+  });
+}
+// The variables of a prompt's custom node with the values this prompt uses: its own where they still fit, else the defaults.
+export function variableValues(node) {
+  const own = node?.data?.variables || {};
+  return (node?.data?.template?.variables || []).map(variable => ({ ...variable, value: Object.hasOwn(own, variable.name) && fitsVariable(variable, own[variable.name]) ? own[variable.name] : variable.value }));
+}
+// Names mentioned as {{name}}, in the order they first appear.
+const mention = /\{\{[ \t]*([^{}\n]+?)[ \t]*\}\}/gu;
+export const mentionedVariables = text => [...new Set([...String(text || '').matchAll(mention)].map(match => match[1]))];
+// A custom node's instructions as this prompt sends them; a {{name}} that is not one of its variables stays as written.
+export function filledInstructions(node) {
+  const template = node?.data?.template;
+  if (!template?.variables?.length) return template?.instructions || '';
+  const values = new Map(variableValues(node).map(variable => [variable.name, String(variable.value)]));
+  return template.instructions.replace(mention, (whole, name) => values.has(name) ? values.get(name) : whole);
+}
+// Renaming a variable keeps the places that mention it.
+export const renameMentions = (text, from, to) => String(text || '').replace(mention, (whole, name) => name === from ? `{{${to}}}` : whole);
 
 export function validateTemplate(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)
@@ -435,10 +479,16 @@ export function validateTemplate(value) {
     || typeof value.instructions !== 'string' || value.instructions.length > 100000
     || !Array.isArray(value.assets) || value.assets.length > 10 || !value.assets.every(asset => typeof asset === 'string' && assetPattern.test(asset))
     || (value.labelOutputs !== undefined && typeof value.labelOutputs !== 'boolean')
-    || (value.color !== undefined && !templatePalette.includes(value.color))) {
+    || (value.color !== undefined && !templatePalette.includes(value.color))
+    || (value.variables !== undefined && !validVariables(value.variables))) {
     throw new Error('Invalid custom node template.');
   }
-  return { name: value.name.trim(), instructions: value.instructions, assets: [...value.assets], ...(value.labelOutputs === true ? { labelOutputs: true } : {}), ...(value.color === undefined ? {} : { color: value.color }) };
+  return { name: value.name.trim(), instructions: value.instructions, assets: [...value.assets], ...(value.labelOutputs === true ? { labelOutputs: true } : {}), ...(value.color === undefined ? {} : { color: value.color }),
+    ...(value.variables?.length ? { variables: value.variables.map(copyVariable) } : {}) };
+}
+function validateVariableValues(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length > maxVariables
+    || !Object.entries(value).every(([name, item]) => validVariableName(name) && (Number.isFinite(item) || validVariableText(item)))) throw new Error('Invalid custom node values.');
 }
 
 function validPoseParts(parts) {
@@ -470,6 +520,7 @@ export function validateGraph(value) {
     if (node.type === 'text' && node.data.model !== undefined && (typeof node.data.model !== 'string' || !/^[\w.\/:+-]{1,128}$/.test(node.data.model))) throw new Error('Invalid model.');
     if (node.type === 'text' && node.data.effort !== undefined && (typeof node.data.effort !== 'string' || !/^[a-z0-9_-]{1,32}$/.test(node.data.effort))) throw new Error('Invalid reasoning effort.');
     if (node.type === 'text' && node.data.template !== undefined) validateTemplate(node.data.template);
+    if (node.data.variables !== undefined) { if (node.type !== 'text') throw new Error('Invalid custom node values.'); validateVariableValues(node.data.variables); }
     if (node.type === 'text' && node.data.labelOutputs !== undefined && typeof node.data.labelOutputs !== 'boolean') throw new Error('Invalid image caption setting.');
     if (node.type === 'text' && node.data.generator !== undefined && !isSiteGenerator(node.data.generator)) throw new Error('Invalid image generator.');
     if (node.type === 'text' && node.data.mainImage !== undefined && (typeof node.data.mainImage !== 'string' || node.data.mainImage.length > 120)) throw new Error('Invalid main image.');
@@ -867,7 +918,7 @@ export function validateRunInputs(value) {
 // Any editor can write a cloud run, so the details show only well-formed entries and never fail on the rest.
 export const runInputList = run => Array.isArray(run?.inputs) ? run.inputs.slice(0, maxRunInputs).filter(validRunInput) : undefined;
 
-export const promptText = node => [node.data.template?.instructions.trim() ? `Custom node instructions:\n${node.data.template.instructions}` : '', node.data.text.trim() ? node.data.text : ''].filter(Boolean).join('\n\n');
+export const promptText = node => { const instructions = filledInstructions(node); return [instructions.trim() ? `Custom node instructions:\n${instructions}` : '', node.data.text.trim() ? node.data.text : ''].filter(Boolean).join('\n\n'); };
 
 export function collectInputs(graph, nodeId, { maskInput = false } = {}) {
   const { target, ordered, images, context } = runInputs(graph, nodeId);
@@ -1003,6 +1054,8 @@ export const nodeSize = node => isAnnotation(node) ? annotationSize(node) : node
   : { width: node.measured?.width || imageWidth(node), height: node.measured?.height || (node.type === 'text' ? node.data?.height || 80 : imageWidth(node) * (node.data?.aspect || 1)) };
 
 // Prompt buttons sit below settings; describe nodes have the same model row, while upscale/3D keep their own controls.
+// A prompt made from a custom node with variables shows one row per variable under its header.
+export const variableRowsHeight = node => { const count = node?.data?.task ? 0 : node?.data?.template?.variables?.length || 0; return count ? 4 + 30 * count : 0; };
 export const promptRowHeight = node => (takesGenerationSettings(node) ? 28 : 0) + (isUpscale(node) || isModel3d(node) || isSplit(node) || isExtract(node) || isVectorize(node) || isLayers(node) || isImageControl(node) ? 0 : 39);
 // Shared with the canvas, so a server can reserve a prompt's text, settings row and Inputs row without browser measurements.
 export function textNodeSize(node, inputs = false, inputCount = 1) {
@@ -1020,10 +1073,11 @@ export function textNodeSize(node, inputs = false, inputCount = 1) {
   if (isRetopo(node)) return { width: 310, height: node.data.settingsHidden ? 86 : 290 };
   if (isMocap(node)) return { width: 310, height: 200 };
   if (isMeshyTool(node)) return { width: 310, height: node.data.settingsHidden ? 86 : 330 };
-  if (node.data?.height) return { width: 310, height: node.data.height };
+  const rows = variableRowsHeight(node);
+  if (node.data?.height) return { width: 310, height: Math.max(node.data.height, 80 + rows) };
   // An empty image prompt shows its two-line placeholder ("Describe the image you want, then click Generate").
   const text = String(node.data?.text || ''), lines = text ? text.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 44)), 0) : node.data?.task ? 1 : 2;
-  return { width: 310, height: Math.min(310, Math.round(58 + 22.1 * Math.min(lines, 400) + promptRowHeight({ type: 'text', ...node }) + (inputs ? 21.4 : 0))) };
+  return { width: 310, height: rows + Math.min(310, Math.round(58 + 22.1 * Math.min(lines, 400) + promptRowHeight({ type: 'text', ...node }) + (inputs ? 21.4 : 0))) };
 }
 
 // Outputs stay on the page frozen when the run was submitted, or the first page if it is gone.

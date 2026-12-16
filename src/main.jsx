@@ -24,7 +24,7 @@ import { XYDrag } from '@xyflow/system';
 import '@xyflow/react/dist/style.css';
 import './style.css';
 import { formatDuration, runElapsed } from '../timing.mjs';
-import { codexGenerator, withGenerator, onePromptImages, sameGeneration, withModelGeneration, inheritedGeneration, generatorOf, takesGenerationSettings, generationReasons, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, describeTask, isDescribe, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, uniqueModelName, modelSource, splitTask, maxSplitImages, splitGrid, extractTask, vectorizeTask, maxVectorizeImages, setVectorizeOptions, layersTask, maxLayersImages, maxExtractImages, poseTask, controlnetTask, isImageControl, poseDetectorOf, selectedMaps, mapLabels, preparedMapKind, controlRoles } from '../graph.mjs';
+import { codexGenerator, withGenerator, onePromptImages, sameGeneration, withModelGeneration, inheritedGeneration, generatorOf, takesGenerationSettings, generationReasons, generators, maxNodes, runInputList, templatePalette, templateColor, nextTemplateColor, templateSnapshot, variableRowsHeight, filledInstructions, describeTask, isDescribe, imageSize, nodeSize, captionHeight, model3dTask, modelNames, modelers, modelerOf, maxModel3dImages, upscaleTask, upscalers, upscalerOf, upscaleScale, maxUpscaleImages, resolutionLabel, imageName, uniqueImageName, nameImageConnections, uniqueModelName, modelSource, splitTask, maxSplitImages, splitGrid, extractTask, vectorizeTask, maxVectorizeImages, setVectorizeOptions, layersTask, maxLayersImages, maxExtractImages, poseTask, controlnetTask, isImageControl, poseDetectorOf, selectedMaps, mapLabels, preparedMapKind, controlRoles } from '../graph.mjs';
 import { ButtonHelp } from './ButtonHelp.jsx';
 import { nodeClipboardType, selectedGraph, readNodeClipboard, cloneSelection, copyImageToClipboard } from './clipboard.mjs';
 import { historyPeople as peopleInHistory, runsBy } from './history-filter.mjs';
@@ -83,7 +83,10 @@ import { ConnectionNumbers, NumberedEdge } from './NumberedEdge.jsx';
 import { connectionNumbers, curveOf } from './edge-numbers.mjs';
 import { observePendingSpawns, pendingPulseKeyframes } from './pending-animation.mjs';
 import { generationFocusNodes, runRemains } from './generation-tray.mjs';
-import { switchNodeTemplate, templateFromNode } from './node-template.mjs';
+import { switchNodeTemplate, templateFromNode, setNodeVariable } from './node-template.mjs';
+import { NodeVariables } from './NodeVariables.jsx';
+import { TemplateVariables } from './TemplateVariables.jsx';
+import { variableDraft, variablesFromDrafts } from './template-variables.mjs';
 import { GettingStarted, useGettingStarted } from './GettingStarted.jsx';
 import { HelpMenu } from './HelpMenu.jsx';
 import { bindingLabel, matchShortcut, platformIsMac, shortcutHint, withShortcut } from './shortcuts.mjs';
@@ -193,7 +196,9 @@ const runView = (state, id, generator) => {
 
 const toolType = 'application/x-concept-graph-tool';
 // A prompt grows with its text up to a square, then scrolls; dragging its bottom edge stores its own height instead.
-const textHeight = data => data.height ? { height: data.height, maxHeight: 'none' } : undefined;
+// A dragged height never hides the rows of a custom node's variables.
+const textHeight = data => data.height ? { height: Math.max(data.height, textHeights.min + variableRowsHeight({ data })), maxHeight: 'none' } : undefined;
+const variableRows = data => { const rows = variableRowsHeight({ data }); return rows ? { '--variable-rows': `${rows}px` } : undefined; };
 
 // With the Stamp tool the pointer carries the chosen stamp over the board, as in FigJam; over the toolbar and panels the
 // usual pointer comes back.
@@ -268,10 +273,11 @@ function ExpandedTextNode({ id, data, selected }) {
     }, 0);
     return () => clearTimeout(timer);
   }, [view.focus, id]);
-  return <NodeContextMenu id={id} type="text" actions={canvas}><article className={`node-card text-node ${pending ? 'working' : ''} ${data.template ? 'custom-node' : ''}${describe ? ' describe-node' : ''}${data.height ? ' sized' : ''}`} style={{ ...(data.template ? { '--template-color': templateColor(data.template) } : {}), ...textHeight(data) }}>
-    {!view.readOnly && <PromptHeightHandle/>}
+  return <NodeContextMenu id={id} type="text" actions={canvas}><article className={`node-card text-node ${pending ? 'working' : ''} ${data.template ? 'custom-node' : ''}${describe ? ' describe-node' : ''}${data.height ? ' sized' : ''}${variableRows(data) ? ' has-variables' : ''}`} style={{ ...(data.template ? { '--template-color': templateColor(data.template) } : {}), ...variableRows(data), ...textHeight(data) }}>
+    {!view.readOnly && <PromptHeightHandle minHeight={textHeights.min + variableRowsHeight({ data })}/>}
     <PromptInputs/>
     <header className="node-drag">{describe ? <span className="describe-label"><Icon name="describe" size={14}/>{t('Describe image')}</span> : <NodeTemplatePicker id={id} template={data.template} templates={view.templates} switchTemplate={canvas.switchTemplate} viewTemplate={canvas.viewTemplate} disabled={view.readOnly}/>}<button className="text-node-collapse nodrag" type="button" aria-label={t('Collapse text node')} data-tooltip={t('Collapse node')} onClick={() => canvas.toggleNodeCollapsed(id)}><Icon name="collapse" size={15}/></button></header>
+    {!describe && <NodeVariables id={id} data={data} change={canvas.setVariable} checkpoint={canvas.checkpoint} disabled={view.readOnly}/>}
     <div className={`prompt-editor${more ? ' has-more' : ''}`}>
       <textarea ref={editor} className="nodrag" rows={1} onScroll={event => setMore(hiddenBelow(event.currentTarget))} aria-label={describe ? t('Description focus') : t('Image prompt')} readOnly={view.readOnly} value={draft} placeholder={describe ? t('Optional: what should the description focus on?') : t('Describe the image you want, then click Generate')} onFocus={() => { edited.current = false; }} onChange={event => { if (dictation.active) dictation.cancel(); changeText(event.target.value); }} onKeyDown={event => { if (matchShortcut(event, { scopes: ['prompt'], editing: true }) === 'prompt.generate') { event.preventDefault(); dictation.cancel(); if (canRun) canvas.run(id); } }}/>
       {dictation.supported && <button type="button" className={`dictation-button nodrag ${dictation.active ? 'active' : ''} ${dictation.listening ? 'recording' : ''}`} aria-label={dictation.active ? t('Stop dictation') : t('Dictate prompt')} aria-pressed={dictation.active} disabled={dictation.stopping} data-tooltip={dictation.active ? dictation.stopping ? t('Finishing dictation…') : t('Stop dictation · Esc') : t('Dictate (speech is recognised by your browser’s service)')} onPointerDown={event => event.preventDefault()} onClick={dictation.toggle} onDoubleClick={event => event.stopPropagation()}><Icon name="mic" size={13}/>{dictation.active && <i aria-hidden="true"/>}</button>}
@@ -506,8 +512,8 @@ function LightNode({ id, type, data, selected }) {
     </article>;
   }
   const describe = data.task === describeTask;
-  return <article data-feel-node={id} className={`node-card text-node lod-node${view.working ? ' working' : ''}${template ? ' custom-node' : ''}${describe ? ' describe-node' : ''}${sized ? ' sized' : ''}`} style={{ ...template, ...sized }}>
-    <PromptInputs light/><header/><div className={`lod-text${text ? '' : ' empty'}${text && promptOverflows({ data }) ? ' has-more' : ''}`}>{text || (describe ? t('Connect images, then click Describe') : t('Describe the image you want, then click Generate'))}</div>
+  return <article data-feel-node={id} className={`node-card text-node lod-node${view.working ? ' working' : ''}${template ? ' custom-node' : ''}${describe ? ' describe-node' : ''}${sized ? ' sized' : ''}${variableRows(data) ? ' has-variables' : ''}`} style={{ ...template, ...variableRows(data), ...sized }}>
+    <PromptInputs light/><header/>{!describe && <NodeVariables id={id} data={data} light/>}<div className={`lod-text${text ? '' : ' empty'}${text && promptOverflows({ data }) ? ' has-more' : ''}`}>{text || (describe ? t('Connect images, then click Describe') : t('Describe the image you want, then click Generate'))}</div>
     {!describe && <div className="variant-row" aria-hidden="true"/>}
     {/* From afar the model buttons are hidden, like the variants above; the empty row keeps the card the height it has up close. */}
     <div className="generator-buttons generator-chips" aria-hidden="true"/>
@@ -830,8 +836,15 @@ function TemplateEditor({ template, initial = template, templates, onClose, onSa
   const [colorPicked, setColorPicked] = useState(false);
   const [instructions, setInstructions] = useState(initial?.instructions || '');
   const [assets, setAssets] = useState(initial?.assets || []);
+  const [variables, setVariables] = useState(() => (initial?.variables || []).map(variableDraft));
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const imageInput = useRef(null);
+  const imageInput = useRef(null), instructionsInput = useRef(null);
+  // A variable's chip puts its {{name}} where the caret is in the instructions.
+  const insertMention = text => {
+    const input = instructionsInput.current, start = input?.selectionStart ?? instructions.length, end = input?.selectionEnd ?? start;
+    setInstructions(current => current.slice(0, start) + text + current.slice(end));
+    requestAnimationFrame(() => { input?.focus(); input?.setSelectionRange(start + text.length, start + text.length); });
+  };
   const perform = async task => {
     setError(''); setBusy(true); onBusyChange(true);
     try { await task(); } catch (failure) { setError(failure.message || t('Something went wrong. Please try again.')); }
@@ -849,15 +862,18 @@ function TemplateEditor({ template, initial = template, templates, onClose, onSa
     });
   };
   return <div className="board-modal" data-analytics-area="dialog:Custom node editor" role="dialog" aria-modal="true" aria-labelledby="template-editor-title" onKeyDown={event => { if (event.key === 'Escape' && !busy) onClose(); }}>
-    <form className="template-editor" onSubmit={event => { event.preventDefault(); if (!name.trim() || busy) return; perform(() => onSave({ name: name.trim(), instructions, assets, ...(template || colorPicked ? { color } : {}), ...(initial?.labelOutputs === undefined ? {} : { labelOutputs: initial.labelOutputs }) })); }}>
+    <form className="template-editor" onSubmit={event => { event.preventDefault(); if (!name.trim() || busy) return; perform(async () => onSave({ name: name.trim(), instructions, assets, variables: variablesFromDrafts(variables), ...(template || colorPicked ? { color } : {}), ...(initial?.labelOutputs === undefined ? {} : { labelOutputs: initial.labelOutputs }) })); }}>
       <h2 id="template-editor-title">{template ? t('Edit custom node') : t('Create custom node')}</h2>
       <p className="template-intro">{cloud ? t('Save instructions and reference images to reuse on this board. Everyone on it can use and change them.') : t('Save instructions and reference images to reuse on any board.')}</p>
       <label htmlFor="template-name">{t('Name')}</label>
       <input id="template-name" autoFocus value={name} maxLength={80} placeholder={t('e.g. Character multiview')} onChange={event => setName(event.target.value)} disabled={busy} required/>
       <fieldset className="template-colors"><legend>{t('Colour')}</legend>{templatePalette.map(value => <button key={value} type="button" aria-label={t('Colour {value}', { value })} aria-pressed={color === value} style={{ '--swatch-color': value }} disabled={busy} onClick={() => { setColor(value); setColorPicked(true); }}>{color === value && <Icon name="check" size={14}/>}</button>)}</fieldset>
       <label htmlFor="template-instructions">{t('Additional instructions')}</label>
-      <textarea id="template-instructions" value={instructions} maxLength={100000} placeholder={t('Describe the result you want this node to create…')} onChange={event => setInstructions(event.target.value)} disabled={busy} rows={5}/>
+      <textarea id="template-instructions" ref={instructionsInput} value={instructions} maxLength={100000} placeholder={t('Describe the result you want this node to create…')} onChange={event => setInstructions(event.target.value)} disabled={busy} rows={5}/>
       <p className="template-hint">{t('These instructions are included with the text you write in the node.')}</p>
+      <div className="template-reference-heading"><span>{t('Variables')} <small>{variables.length}/20</small></span></div>
+      <p className="template-hint template-variables-hint">{t('Write {mention} in the instructions. Every prompt made from this node gets a field for its value.', { mention: '{{name}}' })}</p>
+      <TemplateVariables drafts={variables} setDrafts={setVariables} instructions={instructions} setInstructions={setInstructions} insert={insertMention} disabled={busy} Icon={Icon}/>
       <div className="template-reference-heading"><span>{t('Reference images')} <small>{assets.length}/10</small></span><button type="button" onClick={() => imageInput.current?.click()} disabled={busy || assets.length >= 10}>{t('+ Add images')}</button></div>
       <input ref={imageInput} className="template-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple onChange={upload} tabIndex={-1} aria-label={t('Choose reference images')}/>
       {assets.length ? <div className="template-reference-grid">{assets.map((asset, index) => <div className="template-reference" key={`${asset}-${index}`}><img src={assetUrl(asset)} referrerPolicy="no-referrer" crossOrigin={hosted ? 'anonymous' : undefined} alt={t('Reference {number}', { number: index + 1 })}/><button type="button" aria-label={t('Remove reference {number}', { number: index + 1 })} data-tooltip={t('Remove reference')} disabled={busy} onClick={() => setAssets(current => current.filter((_, i) => i !== index))}><Icon name="close" size={13}/></button></div>)}</div> : <p className="template-hint">{t('Optional. These images are included every time you run the node.')}</p>}
@@ -873,6 +889,7 @@ function TemplateDetails({ template, library = false, onClose }) {
       <h2 id="template-details-title">{template.name}</h2>
       <p className="template-hint">{library ? t('A custom node saved on this board.') : t('These settings are saved in this node. Editing the library won’t change them.')}</p>
       <h3>{t('Additional instructions')}</h3><p className="template-instructions">{template.instructions || t('No additional instructions')}</p>
+      {template.variables?.length > 0 && <><h3>{t('Variables')}</h3><ul className="template-variable-list">{template.variables.map(variable => <li key={variable.name}><code>{`{{${variable.name}}}`}</code> {variable.type === 'choice' ? variable.options.join(' · ') : String(variable.value)}</li>)}</ul></>}
       <h3>{t('Reference images')}</h3>
       {template.assets?.length ? <div className="template-reference-grid">{template.assets.map((asset, index) => <div className="template-reference" key={`${asset}-${index}`}><img src={assetUrl(asset)} referrerPolicy="no-referrer" crossOrigin={hosted ? 'anonymous' : undefined} alt={t('Reference {number}', { number: index + 1 })}/></div>)}</div> : <p className="template-hint">{t('No saved reference images')}</p>}
       <div className="template-details-actions"><button className="primary-button" autoFocus onClick={onClose}>{t('Done')}</button></div>
@@ -2461,6 +2478,14 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (mcpLocked.current || node?.type !== 'text') return;
     checkpoint(); putNodes(current => current.map(item => item.id === nodeId ? { ...item, data: { ...item.data, height: Math.round(Math.min(4000, Math.max(80, height))) } } : item)); markDirty();
   };
+  // A value of a custom node's variable on one prompt. A typed field makes its own undo step when its editing starts
+  // (like the prompt text) and is drawn from its own draft, so the board can follow a moment later.
+  const setVariable = (nodeId, name, value, typed = false) => {
+    const node = nodeRef.current.find(item => item.id === nodeId), next = node && setNodeVariable(node, name, value);
+    if (mcpLocked.current || !next || next === node) return;
+    if (!typed) checkpoint();
+    (typed ? putNodesSoon : putNodes)(current => current.map(item => item.id === nodeId ? setNodeVariable(item, name, value) : item)); markDirty();
+  };
   const setVariants = (nodeId, count) => {
     const node = nodeRef.current.find(item => item.id === nodeId);
     if (mcpLocked.current || node?.type !== 'text' || (node.data.variants || 1) === count) return;
@@ -3807,7 +3832,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     downloadNodeImage: nodeId => { const node = nodeRef.current.find(item => item.id === nodeId && item.type === 'image'); if (node?.data.asset) downloadImage(downloadAsset(node), imageName(node)); },
     hasNodeSvg: id => !!nodeRef.current.find(node => node.id === id)?.data.svg?.asset,
     downloadNodeSvg: id => { const node = nodeRef.current.find(node => node.id === id); if (node?.data.svg?.asset) downloadImage(node.data.svg.asset, imageName(node)); },
-    downloadImages, downloadCount: id => imagesToDownload(id).length, arrange, duplicateNode, saveTemplateFromNode, switchTemplate, setGenerator, requestAccess, setGenerationSettings, clearFocus: () => setFocusId(null), followPeer, returnTo, setVariants, setPromptHeight, setArrowEnd, learnAspect: (asset, aspect) => setLearnedAspects(current => Math.abs((current.get(asset) || 0) - aspect) < .005 ? current : new Map(current).set(asset, aspect)), toggleNodeCollapsed, toggleGroup, ungroup, toggleSlideshow, showSlide,
+    downloadImages, downloadCount: id => imagesToDownload(id).length, arrange, duplicateNode, saveTemplateFromNode, switchTemplate, setVariable, setGenerator, requestAccess, setGenerationSettings, clearFocus: () => setFocusId(null), followPeer, returnTo, setVariants, setPromptHeight, setArrowEnd, learnAspect: (asset, aspect) => setLearnedAspects(current => Math.abs((current.get(asset) || 0) - aspect) < .005 ? current : new Map(current).set(asset, aspect)), toggleNodeCollapsed, toggleGroup, ungroup, toggleSlideshow, showSlide,
     chatNode, focusNode, copyNodeLink, showPage,
     editText: (nodeId, text) => { if (mcpLocked.current) return; putNodesSoon(current => current.map(node => node.id === nodeId ? { ...node, data: { ...node.data, text } } : node)); markDirty(); },
     editCaption: (nodeId, caption) => { if (mcpLocked.current) return; putNodesSoon(current => current.map(node => node.id === nodeId ? { ...node, data: { ...node.data, caption } } : node)); markDirty(); },
@@ -4010,7 +4035,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
           {cloud && viewRunInputs && <RunInputs inputs={viewRunInputs} canOpen={id => nodes.some(node => node.id === id && node.type === 'image')} open={setViewId} assetUrl={assetUrl} Icon={Icon}/>}
           {viewRun.snapshot?.filter(node => node.type === 'text' && node.data.template).map(node => <div className="run-template" key={node.id}>
             <span className="detail-label">{t('Custom node: {name}', { name: node.data.template.name })}</span>
-            {node.data.template.instructions && <p>{node.data.template.instructions}</p>}
+            {node.data.template.instructions && <p>{filledInstructions(node)}</p>}
             {node.data.template.assets?.length > 0 && <div className="run-inputs">{node.data.template.assets.map((asset, index) => <img key={`${asset}-${index}`} src={assetUrl(asset)} referrerPolicy="no-referrer" crossOrigin={hosted ? 'anonymous' : undefined} alt={t('{name} reference {number}', { name: node.data.template.name, number: index + 1 })} loading="lazy"/>)}</div>}
           </div>)}</>}
         <div className="lightbox-actions">{cloud && !readOnly && <><button type="button" onClick={() => editImage(viewNode.id, 'crop')}>{t('Crop')}</button><button type="button" onClick={() => editImage(viewNode.id, 'mask')}>{viewNode.data.mask ? t('Edit mask') : t('Mask')}</button><button type="button" onClick={() => editImage(viewNode.id, 'resize')}>{t('Resize…')}</button>{canSelectObject && <button type="button" onClick={() => editImage(viewNode.id, 'select')}>{t('Select object')}</button>}</>}{!readOnly && <button type="button" onClick={() => splitImage(viewNode.id)}>{t('Split into panels…')}</button>}{viewNode.data.svg?.asset && <button type="button" onClick={() => downloadImage(viewNode.data.svg.asset, imageName(viewNode))}>{t('Download SVG')}</button>}<button data-tooltip={t('Download original image')} onClick={() => downloadImage(originalAsset(viewNode.data))}><Icon name="download" size={17}/> {t('Download original')}</button></div>

@@ -1,4 +1,4 @@
-import { nodeSize, captionHeight, textNodeSize, promptRowHeight, isSplit, isLayers, isVectorize, isImageControl } from '../graph.mjs';
+import { nodeSize, captionHeight, textNodeSize, promptRowHeight, variableRowsHeight, isSplit, isLayers, isVectorize, isImageControl } from '../graph.mjs';
 import { isAnnotation, canAttachStamp, canAttachArrow, arrowPad, arrowPosition, reconcileStampAttachments } from './annotations.mjs';
 import { layerIndex, sameShape } from './layers.mjs';
 import { sectionMinimum, sectionPadding } from './sections.mjs';
@@ -216,7 +216,7 @@ export const lodHandleProps = (type, id) => ({ className: `lod-handle ${type}`, 
 // up to a square (the card scrolls past that), or the height its bottom edge was dragged to.
 export const promptSquare = 310;
 // Whether a prompt's text runs past its card, judged as estimatedSize lays it out (light cards cannot measure).
-export const promptOverflows = node => 58 + promptRowHeight({ type: 'text', data: node.data }) + 22.1 * String(node.data?.text || '').split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 44)), 0) > (node.data?.height || promptSquare) + 4;
+export const promptOverflows = node => 58 + (node.data?.height ? variableRowsHeight(node) : 0) + promptRowHeight({ type: 'text', data: node.data }) + 22.1 * String(node.data?.text || '').split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 44)), 0) > (node.data?.height || promptSquare) + 4;
 export function estimatedSize(node, inputs = false) {
   if (node.type !== 'text' || node.measured || node.data?.collapsed) return size(node);
   return textNodeSize(node, inputs);
