@@ -41,12 +41,15 @@ import { splitGlbParts } from '../src/glb-parts.mjs';
 import { isMeshyTool, meshyToolTask, meshyToolOutputSettings } from '../src/meshy-tools.mjs';
 import { falInput, falUpscale, nanoContent, nanoFrame, nanoUpscaleFrame, upscaleCost, upscaleEstimate, upscaleFactor, upscaleModels, upscaleRequest, upscaleSettings } from './upscale.mjs';
 import { backupKey, expiredVersions, keyOf, listAll, pack, removedMany, restoreDocument, shownVersion, unpack, versionEvery, versionKey, versionMetadata, versionPrefixes } from './versions.mjs';
+import { problemLevel } from './alerts.mjs';
 import { base64Bytes, callMemoryBytes, expectedOutputBytes, extractCallBytes, vectorizeRenderBytes, vectorizeTransferBytes, roomMemoryBudget, imageControlDownloadBytes, imageResponseCap, imageResponseLimit, maxImageResponseBytes, maxLayerResponseBytes, streamImageCallBytes, videoMemoryBytes, MemoryBudget, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomBusy, upscaleOutputBytes } from './room-memory.mjs';
 
 const chunkSize = 512 * 1024, maxAgentDeletes = 200, mocapTimeout = 14 * 60 * 1000;
 // A provider's own account of a failed call (gpt-image.mjs providerFailure) travels on its NanoError to the run record.
 const withFailure = (read, failure) => { try { return read(); } catch (cause) { if (failure && cause instanceof NanoError) cause.failure = failure; throw cause; } };
 const failureOf = cause => cause?.failure ? { failure: cause.failure } : {};
+// Why a run failed, as the owner's alerts sort it (cloud/alerts.mjs): the person's own doing or the site's.
+const problemKind = (cause, job) => job?.queueTimedOut ? 'busy' : job?.timedOut ? 'timeout' : cause instanceof NanoError ? cause.kind : 'error';
 const abortableDelay = (ms, signal) => new Promise((resolve, reject) => {
   if (signal.aborted) return reject(signal.reason);
   const stop = () => { clearTimeout(timer); reject(signal.reason); }, timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolve(); }, ms);
@@ -129,7 +132,7 @@ export class BoardRoom extends YServer {
     // Edits from here on reach connected people. A paid call is never repeated blindly: a site-provider run that this
     // instance is not running was cut off when the room stopped.
     for (const run of [...this.document.getMap('runs').values()]) {
-      if (isSiteGenerator(run?.provider) && active(run) && !this.nanoJobs.has(run.id)) this.writeRun(run.id, { status: 'failed', error: 'Generation was interrupted. Run the prompt again.', count: run.outputIds?.length || 0 });
+      if (isSiteGenerator(run?.provider) && active(run) && !this.nanoJobs.has(run.id)) this.writeRun(run.id, { status: 'failed', error: 'Generation was interrupted. Run the prompt again.', count: run.outputIds?.length || 0 }, 'interrupted');
     }
     // Found from storage rather than the board, which may have been saved before the run began.
     for (const id of Object.keys(kv.get(variantsKey) || {})) if (!this.nanoJobs.has(id)) this.ctx.waitUntil(this.releaseUnsent(id));
@@ -448,9 +451,18 @@ export class BoardRoom extends YServer {
     }, origin);
   }
 
-  writeRun(id, fields) {
+  writeRun(id, fields, problem) {
     const runs = this.document.getMap('runs'), run = runs.get(id);
-    if (run && !terminalRun(run.status)) this.document.transact(() => runs.set(id, { ...run, finishedAt: timestamp(), ...fields }), origin);
+    if (!run || terminalRun(run.status)) return;
+    this.document.transact(() => runs.set(id, { ...run, finishedAt: timestamp(), ...fields }), origin);
+    if (fields.error && isSiteGenerator(run.provider)) this.reportProblem(run, fields, problem);
+  }
+
+  // The owner hears of a failure that is not the person's own doing; the Directory gathers them from every board.
+  reportProblem(run, fields, kind = 'error') {
+    if (!problemLevel(kind)) return;
+    const problem = { source: 'generation', kind, name: [run.task, run.model].filter(Boolean).join(' · ') || run.provider, error: fields.error, facts: fields.failure, board: this.name, run: run.id, person: run.by?.name };
+    this.ctx.waitUntil(Promise.resolve().then(() => this.directory().reportProblem(problem)).catch(cause => console.error('Could not report a problem:', cause)));
   }
 
   // The person's latest edits travel over their socket and can arrive after this request; wait briefly for them.
@@ -793,7 +805,7 @@ export class BoardRoom extends YServer {
     const job = this.nanoJobs.get(runId), run = this.document.getMap('runs').get(runId);
     if (!job) {
       if (!isSiteGenerator(run?.provider)) return { error: 'Generation not found.', status: 404 };
-      if (active(run)) this.writeRun(runId, { status: 'failed', error: 'Generation was interrupted. Run the prompt again.', count: run.outputIds?.length || 0 });
+      if (active(run)) this.writeRun(runId, { status: 'failed', error: 'Generation was interrupted. Run the prompt again.', count: run.outputIds?.length || 0 }, 'interrupted');
       this.ctx.waitUntil(this.releaseUnsent(runId));
       return { ok: true };
     }
@@ -1508,7 +1520,7 @@ export class BoardRoom extends YServer {
   // Reserve the unknown-length download's multipart buffer, including while the queue is pending.
   async runVideo(job) {
     const { run, request, controller } = job, signal = controller.signal;
-    let timer, lease, placed = 0, usd = 0, outcome = { status: 'completed' };
+    let timer, lease, placed = 0, usd = 0, outcome = { status: 'completed' }, problem;
     try {
       timer = setTimeout(() => { job.queueTimedOut = true; controller.abort(); }, 60000);
       lease = await this.memory.acquire(videoMemoryBytes, signal);
@@ -1529,12 +1541,13 @@ export class BoardRoom extends YServer {
       const a = request.generation.applied, start = request.images.find(image => image.role === 'start') || request.images.find(image => image.role === 'end');
       if (this.placeOutput(job, 0, asset, undefined, undefined, { name: request.target.data.text.trim().slice(0, 120) || videoModels[a.videoModel].name, ...a, duration: request.generation.outputSeconds, endpoint: request.generation.endpoint, usd, bytes, ...(start ? { poster: start.asset, aspect: start.aspect } : {}) })) placed = 1;
     } catch (cause) {
+      problem = problemKind(cause, job);
       outcome = { status: 'failed', error: job.queueTimedOut ? roomBusy : job.timedOut ? 'Video generation took longer than 14 minutes. Try again.' : cause instanceof NanoError ? cause.message : 'Video generation failed. Try again.' };
       if (!(cause instanceof NanoError) && !signal.aborted) console.error('Video generation failed:', cause);
       this.pauseKeyAfter(job, [cause]);
     } finally {
       clearTimeout(timer); lease?.release(); this.nanoJobs.delete(run.id);
-      this.writeRun(run.id, { ...(job.cancelled ? { status: 'cancelled' } : outcome), count: placed, usd });
+      this.writeRun(run.id, { ...(job.cancelled ? { status: 'cancelled' } : outcome), count: placed, usd }, problem);
       try { await this.directory().settleNano(job.reservations[0], { images: placed, usd }); } catch (cause) { console.error('Could not record video usage:', cause); }
       await this.onSave().catch(cause => console.error('Could not save video board:', cause));
     }
@@ -1547,7 +1560,7 @@ export class BoardRoom extends YServer {
   async runMocap(job) {
     const { run, request, controller } = job, signal = controller.signal, { resolved } = request, runs = this.document.getMap('runs');
     const update = fields => { const current = runs.get(run.id); if (current && active(current)) this.document.transact(() => runs.set(run.id, { ...current, ...fields }), origin); };
-    let timer, lease, placed = 0, usd = 0, outcome = { status: 'completed' };
+    let timer, lease, placed = 0, usd = 0, outcome = { status: 'completed' }, problem;
     try {
       update({ status: 'running', startedAt: timestamp() });
       timer = setTimeout(() => { job.timedOut = true; controller.abort(); }, mocapTimeout);
@@ -1568,12 +1581,13 @@ export class BoardRoom extends YServer {
         source: { nodeId: source.nodeId, name: label }, bytes: fbx.bytes, usd })) placed = 1;
     } catch (cause) {
       if (cause?.refunded) usd = 0; // AIMoCap gave the credit back (cloud/mocap.mjs jobError).
+      problem = problemKind(cause, job);
       outcome = { status: 'failed', error: job.timedOut ? `Mocap took longer than ${mocapTimeout / 60000} minutes. Try again.` : cause instanceof NanoError ? cause.message : cause?.name === 'TypeError' ? 'Could not reach the mocap service. Try again.' : 'Mocap failed. Try again.' };
       if (!(cause instanceof NanoError) && !signal.aborted) console.error('Mocap failed:', cause);
       this.pauseKeyAfter(job, [cause]);
     } finally {
       clearTimeout(timer); lease?.release(); this.nanoJobs.delete(run.id);
-      this.writeRun(run.id, { ...(job.cancelled ? { status: 'cancelled' } : outcome), count: placed, usd });
+      this.writeRun(run.id, { ...(job.cancelled ? { status: 'cancelled' } : outcome), count: placed, usd }, problem);
       try { await this.directory().settleNano(job.reservations[0], { images: placed, usd }); } catch (cause) { console.error('Could not record mocap usage:', cause); }
       await this.onSave().catch(cause => console.error('Could not save the board after mocap:', cause));
     }
@@ -1588,7 +1602,7 @@ export class BoardRoom extends YServer {
     const variants = variantRun(request), limit = request.model3d ? 14 * 60 * 1000 : request.layers || request.scale === 8 ? Math.min(14, 5 * job.reservations.length + (request.scale === 8 ? 5 : 0)) * 60000 : request.vectorize ? vectorizeTimeout(request.vectorizer, job.reservations.length) : variants || request.imageControl ? variantRunTimeout(job.reservations.length, job.lanes) : nanoTimeout;
     const late = `${name} took longer than ${Math.round(limit / 60000)} minutes. Try again.`;
     const results = job.reservations.map(() => ({ placed: 0, usd: 0 }));
-    let outcome = { status: 'completed' }, timer, primary, running = false;
+    let outcome = { status: 'completed' }, timer, primary, running = false, problem;
     const begin = () => {
       if (running) return;
       running = true;
@@ -1686,9 +1700,11 @@ export class BoardRoom extends YServer {
       if (failures.length) {
         const reason = job.timedOut ? late : failures[0] instanceof NanoError ? failures[0].message : `${name} failed.`;
         const partial = request.imageControl ? 'input images had errors' : `${request.model3d ? 'models' : request.upscale || request.extract || request.vectorize || request.layers ? 'images' : 'variants'} failed`;
+        problem = problemKind(failures[0], job);
         outcome = { status: 'completed', error: request.vectorize && calls.length === 1 ? reason : `${failures.length} of ${calls.length} ${partial}: ${reason}`, ...failureOf(failures[0]) };
       }
     } catch (cause) {
+      problem = problemKind(cause, job);
       outcome = { status: 'failed', error: job.queueTimedOut ? roomBusy : job.timedOut ? late : cause instanceof NanoError ? cause.message
         : cause?.name === 'TypeError' ? `Could not reach ${request.upscale ? 'the upscaler' : request.extract ? 'the extractor' : name}. Try again.` : `${name} failed. Try again.`, ...failureOf(cause) };
       if (!(cause instanceof NanoError) && !job.cancelled && !controller.signal.aborted) console.error(`${name} failed:`, cause);
@@ -1698,7 +1714,7 @@ export class BoardRoom extends YServer {
       primary?.release();
       this.nanoJobs.delete(run.id);
       const current = this.document.getMap('runs').get(run.id);
-      this.writeRun(run.id, { ...(job.cancelled ? { status: 'cancelled' } : outcome), count: current?.outputIds?.length || 0, ...(request.vectorize ? { usd: results.reduce((sum, result) => sum + result.usd, 0) } : {}), ...(job.report ? { report: job.report } : {}), ...(job.answerNote ? { answer: job.answerNote } : {}) });
+      this.writeRun(run.id, { ...(job.cancelled ? { status: 'cancelled' } : outcome), count: current?.outputIds?.length || 0, ...(request.vectorize ? { usd: results.reduce((sum, result) => sum + result.usd, 0) } : {}), ...(job.report ? { report: job.report } : {}), ...(job.answerNote ? { answer: job.answerNote } : {}) }, problem);
       this.foldRun(run.id);
       // An extract counts one daily image per image it cut something out of, however many things it found there.
       const settled = job.reservations.map((id, index) => ({ id, images: request.extract || request.tool ? Math.min(1, results[index].placed) : results[index].placed, usd: results[index].usd }));

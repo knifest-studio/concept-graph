@@ -17,6 +17,7 @@
     "build:cloud": "vite build --mode cloud --outDir dist-cloud",
     "cloud:dev": "npm run build:cloud && wrangler dev -c cloud/wrangler.jsonc --port 8787",
     "cloud:deploy": "npm run build:cloud && (test -z \"$CONCEPT_GRAPH_NODE_ARCHIVES\" || npm run cloud:helpers) && (test -z \"$CONCEPT_GRAPH_MAC_SIGN_IDENTITY\" || npm run cloud:helpers:mac) && (test -z \"$CONCEPT_GRAPH_NODE_ARCHIVES$CONCEPT_GRAPH_MAC_SIGN_IDENTITY\" || npm run cloud:helpers:upload) && wrangler deploy -c cloud/wrangler.jsonc",
+    "alerts:telegram": "node scripts/telegram-alerts.mjs",
     "helper": "node helper.mjs",
     "cloud:helpers": "node scripts/build-portable-helper.mjs --cloud",
     "cloud:helpers:mac": "node scripts/build-macos-helper.mjs",

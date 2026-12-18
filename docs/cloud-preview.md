@@ -438,6 +438,20 @@ npx wrangler kv namespace create OAUTH_KV -c cloud/wrangler.jsonc
 
 Local development (`npm run cloud:dev`, or `wrangler dev` with `DEV_LOGIN=1`) uses a local namespace. With `DEV_LOGIN=1`, the consent step's sign-in page also offers the local test sign-in.
 
+## Telegram alerts for the site owner
+
+The site can write to the owner's Telegram bot when something goes wrong, so the owner does not learn of it from teammates. It reports a failed generation that is not the person's own doing (a declined prompt or a bad reference is never reported), a refused key or unpaid account, a spent team budget and any request that ends in an unexpected error. The first problem of a kind is sent at once; its repeats arrive as one summary after 30 minutes ("the same error 4× more, for 2 people on 2 boards"). A model that answers without an image is reported only when three such answers pile up within 15 minutes. Messages carry what failed, the error text people saw and short board and run IDs, never board names, people's names or prompt text.
+
+Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`), deploy the Worker, then run:
+
+```sh
+node scripts/telegram-alerts.mjs https://your-site.example
+```
+
+The command asks for the bot token without showing it, gives a link whose **Start** tells it your chat, stores `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` as Worker secrets and has the site send a test message. Without both secrets the site sends nothing. To stop the alerts, delete the secrets with `npx wrangler secret delete TELEGRAM_BOT_TOKEN -c cloud/wrangler.jsonc`.
+
+For local testing, run `node scripts/fake-telegram.mjs` (port 8793; it prints every message) and add `TELEGRAM_BOT_TOKEN=1:fake`, `TELEGRAM_CHAT_ID=1` and `TELEGRAM_API=http://127.0.0.1:8793` to the local Worker environment. Only the first problem of a kind is told within the quiet period, so restart the Worker to see it again.
+
 ## Not yet supported in cloud boards
 
 Board export/import, ownership transfer, access requests and email invitations, run diagnostics beyond the error text, voice chat.

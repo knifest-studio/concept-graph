@@ -7,6 +7,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { transformWithEsbuild } from 'vite';
 import { signSession } from '../cloud/auth.mjs';
+import { alertQuiet } from '../cloud/alerts.mjs';
 import { forbiddenRetryDelays, gptImageCost, gptImageError, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, providerFailure, retriesForbidden, serverPlace } from '../cloud/gpt-image.mjs';
 import { clampVariants, generators, gptDescribeModel, gptImagePixels, imageSize, maxVariants, modelNames, validateGraph, variantPresets } from '../graph.mjs';
 import { gptDescribeCost, gptDescribeEstimate } from '../cloud/gpt-describe.mjs';
@@ -727,4 +728,46 @@ runtimeTest('cancelled GPT descriptions keep the billed estimate and discard lat
   assert.equal(app.room.document.getMap('runs').get(id).status, 'cancelled'); assert.equal(calls.length, 1);
   assert.equal(readCloudGraph(app.room.document).nodes.length, 2);
   assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: gptDescribeEstimate({ promptLength: calls[0].body.input[0].content[0].text.length, references: 1 }) });
+});
+
+runtimeTest('a failure that is the site’s doing reaches the owner’s Telegram once; a declined prompt does not', async t => {
+  const app = setup(t, { TELEGRAM_BOT_TOKEN: '123:abc', TELEGRAM_CHAT_ID: '77' }), sent = [], alarms = [], pending = [];
+  Object.assign(app.directory.ctx, { waitUntil: promise => pending.push(promise) }); app.directory.ctx.storage.setAlarm = async at => { alarms.push(at); };
+  let answer = () => Response.json({ error: { message: 'boom', type: 'server_error' } }, { status: 500 });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (String(url) === 'https://api.telegram.org/bot123:abc/sendMessage') { sent.push(JSON.parse(init.body)); return Response.json({ ok: true, result: {} }); }
+    return answer();
+  });
+  const run = async () => { const { run: { id } } = await (await app.start()).json(); await app.settle(); await app.settle(); return app.room.document.getMap('runs').get(id); };
+  const failed = await run(), id = `id: ${app.board.id.slice(0, 8)}/${failed.id.slice(0, 8)}`;
+  assert.equal(failed.status, 'failed');
+  assert.equal(sent.length, 1); assert.equal(sent[0].chat_id, '77');
+  assert.equal(sent[0].text.startsWith(`🔴 ${gptImageModel} · невдала генерація\n${failed.error}\n`), true); assert.equal(sent[0].text.endsWith(`\n${id}`), true);
+  assert.doesNotMatch(sent[0].text, /Lead|GPT tests|lead@/);
+  // The same failure again waits for the summary; the person's own declined prompt is never reported.
+  assert.equal((await run()).status, 'failed'); assert.equal(sent.length, 1); assert.equal(alarms.length, 1);
+  answer = () => Response.json({ error: { code: 'moderation_blocked', message: 'blocked' } }, { status: 400 });
+  assert.match((await run()).error, /declined/); assert.equal(sent.length, 1);
+  await app.directory.alerts.flush(Date.now() + alertQuiet);
+  assert.match(sent[1].text, /^🔴 gpt-image-2\.5-flare · та сама помилка ще 1× за \d+ хв\n/);
+  // A spent team budget is told once, whoever runs into it; the setup command's test goes the same way.
+  for (const email of [user.email, 'second@studio.example']) assert.equal(app.directory.reserveNano(email, { dailyImages: 9, monthlyUsd: 0, estimateUsd: 1 }).error, 'Team budget for this month is used up.');
+  await Promise.all(pending);
+  assert.deepEqual(sent.slice(2).map(message => message.text), ['⛔ Бюджет команди · генерації зупинено\nTeam budget for this month is used up ($0).']);
+  assert.equal((await app.request('/api/alerts/test', { method: 'POST', headers: { Authorization: 'Bearer 123:wrong' } })).status, 404);
+  assert.deepEqual(await (await app.request('/api/alerts/test', { method: 'POST', headers: { Authorization: 'Bearer 123:abc' } })).json(), { sent: true });
+  assert.match(sent.at(-1).text, /^✅ Concept Graph/);
+  const silent = setup(t);
+  assert.equal((await silent.request('/api/alerts/test', { method: 'POST', headers: { Authorization: 'Bearer 123:abc' } })).status, 404);
+  // An error nothing expected is told by its route; when the Directory is what fails, the Worker writes itself, once.
+  app.env.FILES.get = async () => { throw new Error('R2 is down'); };
+  const broken = async () => { const response = await worker.fetch(new Request('http://localhost:8787/concept-graph-helper-downloads.json'), app.env, { waitUntil: promise => pending.push(promise) }); await Promise.all(pending); return response.status; };
+  const error = t.mock.method(console, 'error', () => {});
+  assert.equal(await broken(), 500);
+  assert.equal(sent.at(-1).text, '🔴 GET /concept-graph-helper-downloads.json · помилка сайту\nError: R2 is down');
+  app.directory.reportProblem = async () => { throw new Error('Directory is down'); };
+  const before = sent.length;
+  assert.equal(await broken(), 500); assert.equal(await broken(), 500);
+  assert.deepEqual(sent.slice(before).map(message => message.text), ['🔴 GET /concept-graph-helper-downloads.json · помилка сайту\nError: R2 is down']);
+  error.mock.restore();
 });

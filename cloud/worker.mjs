@@ -26,6 +26,7 @@ import { purgeTrash } from './trash.mjs';
 import { voiceIce } from './voice.mjs';
 import { analyticsRoute, purgeAnalytics } from './analytics.mjs';
 import { templateCopy } from './template-copy.mjs';
+import { alertQuiet, telegramSender } from './alerts.mjs';
 
 export { BoardRoom } from './board-room.mjs';
 export { Directory } from './directory.mjs';
@@ -207,6 +208,7 @@ async function mcpUpload(request, env, id, token) {
 
 async function route(request, env) {
   const url = new URL(request.url), path = url.pathname, method = request.method;
+  if (path === '/api/alerts/test' && method === 'POST') return alertTest(request, env);
   if (path === '/concept-graph-helper-downloads.json') {
     if (!['GET', 'HEAD'].includes(method)) return error('Method not allowed.', 405);
     const object = await env.FILES[method === 'HEAD' ? 'head' : 'get']('downloads/concept-graph-helper-downloads.json');
@@ -560,12 +562,36 @@ async function route(request, env) {
   return page(env.ASSETS.fetch(request));
 }
 
+// An error nothing expected is the site's problem, whoever met it, so the owner hears of it (cloud/alerts.mjs). The
+// Directory gathers such reports; when it is the Directory that fails, this instance writes to the owner itself.
+let wroteDirectly = 0;
+function reportSiteError(request, env, ctx, cause) {
+  const path = new URL(request.url).pathname.replace(/[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}/gi, ':id').slice(0, 120);
+  const problem = { source: 'site', kind: 'error', name: `${request.method} ${path}`, error: `${cause?.name || 'Error'}: ${cause?.message || cause}`.slice(0, 500) };
+  const direct = async () => {
+    if (Date.now() - wroteDirectly < alertQuiet) return;
+    wroteDirectly = Date.now();
+    await telegramSender(env)?.(`🔴 ${problem.name} · помилка сайту\n${problem.error}`);
+  };
+  ctx?.waitUntil(Promise.resolve().then(() => directory(env).reportProblem(problem)).catch(direct).catch(() => {}));
+}
+// The bot's own token proves the caller set the alerts up: the setup command checks the whole way a real alert travels.
+async function alertTest(request, env) {
+  const token = env.TELEGRAM_BOT_TOKEN, given = (request.headers.get('Authorization') || '').replace(/^Bearer /, '');
+  const digest = async value => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
+  // Digests are compared, in full, so the time taken says nothing about the token.
+  const same = (a, b) => !a.reduce((difference, byte, index) => difference | (byte ^ b[index]), 0);
+  if (!token || !given || !same(await digest(token), await digest(given))) return error('Not found.', 404);
+  return Response.json({ sent: await directory(env).testAlert() }, { headers: { 'Cache-Control': 'no-store' } });
+}
+
 const site = {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try { return await route(request, env); }
     catch (cause) {
       if (cause.status >= 400 && cause.status < 500) return error(cause.message, cause.status);
       console.error('Cloud request failed:', cause);
+      reportSiteError(request, env, ctx, cause);
       return error('Cloud request failed.', 500);
     }
   }

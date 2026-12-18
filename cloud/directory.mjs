@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { accessModes, boardRole, canEdit, shareRoles } from './access.mjs';
 import { normalizeEmail } from './auth.mjs';
 import { nanoAllowed } from './nano-banana.mjs';
+import { ProblemAlerts, telegramSender } from './alerts.mjs';
 
 // A key paused by a billing or key error is tried again after this long (cloud/nano-banana.mjs stopsKey).
 export const keyPause = 3 * 60 * 1000;
@@ -32,6 +33,7 @@ const accessEntry = value => {
 export class Directory extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    this.alerts = new ProblemAlerts({ send: telegramSender(env) });
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS boards (id TEXT PRIMARY KEY, name TEXT NOT NULL, createdAt TEXT NOT NULL)');
     const columns = new Set(ctx.storage.sql.exec('PRAGMA table_info(boards)').toArray().map(column => column.name));
     // Boards made before sharing have no owner and stay open to everyone who signs in, with editing, until their owner
@@ -287,6 +289,21 @@ export class Directory extends DurableObject {
     for (const [provider, pause] of this.keyPauses) if (pause.until > now) paused[provider] = pause;
     return paused;
   }
+  // Problems from every board and from the Worker meet here, so the owner hears of each once (cloud/alerts.mjs).
+  // What is waiting when this object stops is lost with it: the next problem is simply reported as new.
+  async reportProblem(problem, now = Date.now()) {
+    if (!this.alerts.send) return;
+    await this.alerts.report(problem, now);
+    await this.scheduleAlerts(now);
+  }
+  async alarm() { const now = Date.now(); await this.alerts.flush(now); await this.scheduleAlerts(now); }
+  async scheduleAlerts(now) { const next = this.alerts.next(now); if (next) await this.ctx.storage.setAlarm(next); }
+  // The whole way a real alert travels, for the owner setting the bot up.
+  async testAlert() { return this.alerts.send ? this.alerts.send('✅ Concept Graph · сповіщення про проблеми на сайті підключено') : false; }
+  budgetUsedUp(monthlyUsd) {
+    if (this.alerts.send) this.ctx.waitUntil(this.reportProblem({ source: 'budget', kind: 'budget', name: 'Бюджет команди', error: `Team budget for this month is used up ($${monthlyUsd}).` }).catch(cause => console.error('Could not send an alert:', cause)));
+    return 'Team budget for this month is used up.';
+  }
   pauseKey(provider, reason, now = Date.now()) {
     if (!spendProviders.includes(provider) || typeof reason !== 'string' || !reason) return;
     this.pausedKeys(now);
@@ -311,7 +328,7 @@ export class Directory extends DurableObject {
     const { usedToday, teamSpentUsd } = this.nanoUsage(email, now), paused = this.keyPaused(provider, now);
     if (paused) return { error: paused.reason, status: 503, paused: true };
     if (images && usedToday + images > dailyImages) return { error: `Daily limit reached (${Math.min(usedToday, dailyImages)}/${dailyImages}).`, status: 429 };
-    if (teamSpentUsd + estimateUsd > monthlyUsd) return { error: 'Team budget for this month is used up.', status: 429 };
+    if (teamSpentUsd + estimateUsd > monthlyUsd) return { error: this.budgetUsedUp(monthlyUsd), status: 429 };
     const id = crypto.randomUUID(), day = new Date(now).toISOString().slice(0, 10);
     this.ctx.storage.sql.exec('INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt, kind, via, provider) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)', id, email, day, day.slice(0, 7), images ? 1 : 0, estimateUsd, now, spendKind(kind), callSource(via), spendProvider(provider));
     this.usageTotals = null;
@@ -335,7 +352,7 @@ export class Directory extends DurableObject {
       // The same words reserveNano would answer with after reserving the calls that fit.
       if (images && usedToday + (fit + 1) * images > dailyImages) return { error: `Daily limit reached (${Math.min(usedToday + fit * images, dailyImages)}/${dailyImages}).`, status: 429, fit };
       // Decimal per-model prices can accumulate just above an exact budget in binary arithmetic.
-      if (spent + estimateUsd - monthlyUsd > Number.EPSILON * Math.max(1, monthlyUsd, spent) * estimates.length) return { error: 'Team budget for this month is used up.', status: 429, fit };
+      if (spent + estimateUsd - monthlyUsd > Number.EPSILON * Math.max(1, monthlyUsd, spent) * estimates.length) return { error: fit ? 'Team budget for this month is used up.' : this.budgetUsedUp(monthlyUsd), status: 429, fit };
       spent += estimateUsd; fit++;
     }
     const day = new Date(now).toISOString().slice(0, 10), rows = estimates.map(usd => ({ id: crypto.randomUUID(), usd }));

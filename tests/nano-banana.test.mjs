@@ -631,8 +631,9 @@ runtimeTest('a Nano Banana run cut off by a room restart fails on load and is ne
   assert.equal(runs.get('nano').status, 'failed'); assert.equal(runs.get('nano').error, 'Generation was interrupted. Run the prompt again.');
   assert.equal(runs.get('nano').count, 1); assert.ok(runs.get('nano').finishedAt);
   assert.equal(runs.get('codex').status, 'running'); assert.equal(runs.get('done').status, 'completed');
-  // The only background work is reading the size of the image placed before sizes were recorded; nothing is sent again.
-  assert.equal(waits.length, 1); await Promise.all(waits.splice(0));
+  // The background work is reading the size of the image placed before sizes were recorded and telling the Directory
+  // of the cut-off run for the owner's alerts; nothing is sent again.
+  assert.equal(waits.length, 2); await Promise.all(waits.splice(0));
   assert.equal(calls.length, 0);
   assert.deepEqual(restarted.document.getMap('nodes').get('i').get('data').get('pixels'), { width: 640, height: 480 });
   assert.equal(restarted.recordSizes(), null);
