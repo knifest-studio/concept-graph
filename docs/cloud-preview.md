@@ -450,6 +450,18 @@ node scripts/telegram-alerts.mjs https://your-site.example
 
 The command asks for the bot token without showing it, gives a link whose **Start** tells it your chat, stores `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` as Worker secrets and has the site send a test message. Without both secrets the site sends nothing. To stop the alerts, delete the secrets with `npx wrangler secret delete TELEGRAM_BOT_TOKEN -c cloud/wrangler.jsonc`.
 
+### When the whole site is down
+
+A site that does not answer cannot report itself, so a second, tiny Worker watches it. Every minute `concept-graph-watch` opens the site's page and `/api/health` at the public address (the health answer also asks the Directory, without which nobody can sign in). After two failed checks in a row the owner gets "сайт не працює" with what failed, a reminder every 30 minutes while it lasts, and "сайт знову працює" after two good checks. The watcher has no address on the internet and no token of its own: it writes through the site Worker's private `Alerts` entrypoint, so the Telegram setup above is all it needs.
+
+Set `SITE_URL` in `cloud/watch/wrangler.jsonc` to the address people open, deploy the site first, then the watcher:
+
+```sh
+npm run alerts:watch:deploy
+```
+
+Its first good check sends "перевірку доступності сайту підключено". A watcher that has never seen the site work treats that as a wrong `SITE_URL` and tells nobody. It runs on the same Cloudflare account as the site, so it does not see an outage of Cloudflare itself or of the account; an uptime service outside Cloudflare covers that. To remove it: `npx wrangler delete -c cloud/watch/wrangler.jsonc`.
+
 For local testing, run `node scripts/fake-telegram.mjs` (port 8793; it prints every message) and add `TELEGRAM_BOT_TOKEN=1:fake`, `TELEGRAM_CHAT_ID=1` and `TELEGRAM_API=http://127.0.0.1:8793` to the local Worker environment. Only the first problem of a kind is told within the quiet period, so restart the Worker to see it again.
 
 ## Not yet supported in cloud boards

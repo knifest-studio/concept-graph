@@ -19,13 +19,13 @@ import { runPlaceholders } from '../src/run-placeholders.mjs';
 import { setLanguage, t as translate } from '../src/i18n.mjs';
 
 // Only Cloudflare base classes are replaced; the Worker, rooms, Yjs and directory SQL run for real.
-let worker, BoardRoom, Directory, DatabaseSync;
+let worker, BoardRoom, Directory, Alerts, DatabaseSync;
 if (nodeModule.registerHooks) {
   ({ DatabaseSync } = await import('node:sqlite'));
   const hooks = nodeModule.registerHooks({ resolve(specifier, context, next) {
     return specifier === 'cloudflare:workers' ? { url: 'data:text/javascript,' + encodeURIComponent('export const env = {}; export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }'), shortCircuit: true } : next(specifier, context);
   } });
-  try { ({ default: worker, BoardRoom, Directory } = await import('../cloud/worker.mjs')); }
+  try { ({ default: worker, BoardRoom, Directory, Alerts } = await import('../cloud/worker.mjs')); }
   finally { hooks.deregister(); }
 }
 const runtimeTest = nodeModule.registerHooks ? test : test.skip;
@@ -770,4 +770,33 @@ runtimeTest('a failure that is the site’s doing reaches the owner’s Telegram
   assert.equal(await broken(), 500); assert.equal(await broken(), 500);
   assert.deepEqual(sent.slice(before).map(message => message.text), ['🔴 GET /concept-graph-helper-downloads.json · помилка сайту\nError: R2 is down']);
   error.mock.restore();
+});
+
+runtimeTest('the watcher gets a health answer without signing in and writes to the owner through the site’s private entry', async t => {
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (String(url) === 'https://api.telegram.org/bot123:abc/sendMessage') { sent.push(JSON.parse(init.body)); return Response.json({ ok: true, result: {} }); }
+    throw new Error(`Unexpected request to ${url}`);
+  });
+  const app = setup(t, { TELEGRAM_BOT_TOKEN: '123:abc', TELEGRAM_CHAT_ID: '42' });
+  const health = () => worker.fetch(new Request('http://localhost:8787/api/health'), app.env, { waitUntil() {} });
+  let response = await health();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  assert.deepEqual(await response.json(), { ok: true });
+  assert.equal((await worker.fetch(new Request('http://localhost:8787/api/health', { method: 'POST' }), app.env, { waitUntil() {} })).status, 401, 'only the question itself is open');
+  // A Directory that cannot answer makes the site useless: the answer names the part and keeps the reason to the log.
+  const error = t.mock.method(console, 'error', () => {});
+  app.directory.health = () => { throw new Error('SQLITE_FULL: secret detail'); };
+  response = await health();
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { ok: false, part: 'directory' });
+  assert.equal(sent.length, 0, 'the watcher tells the owner, not the health check');
+  error.mock.restore();
+  assert.equal(await new Alerts({}, app.env).send('⛔ Concept Graph · сайт не працює'), true);
+  assert.deepEqual(sent, [{ chat_id: '42', text: '⛔ Concept Graph · сайт не працює' }]);
+  assert.equal(await new Alerts({}, app.env).send('x'.repeat(5000)), true);
+  assert.equal(sent.at(-1).text.length, 4096);
+  assert.equal(await new Alerts({}, {}).send('nobody to tell'), false);
+  assert.equal(Alerts.prototype.fetch, undefined, 'no way in from the internet');
 });

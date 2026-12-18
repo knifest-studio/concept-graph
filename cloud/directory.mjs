@@ -291,6 +291,9 @@ export class Directory extends DurableObject {
   }
   // Problems from every board and from the Worker meet here, so the owner hears of each once (cloud/alerts.mjs).
   // What is waiting when this object stops is lost with it: the next problem is simply reported as new.
+  // The health check reads the database, so a Directory that answers but cannot read is caught too.
+  health() { return this.ctx.storage.sql.exec('SELECT 1 AS ok').toArray().length === 1; }
+
   async reportProblem(problem, now = Date.now()) {
     if (!this.alerts.send) return;
     await this.alerts.report(problem, now);

@@ -27,9 +27,16 @@ import { voiceIce } from './voice.mjs';
 import { analyticsRoute, purgeAnalytics } from './analytics.mjs';
 import { templateCopy } from './template-copy.mjs';
 import { alertQuiet, telegramSender } from './alerts.mjs';
+import { WorkerEntrypoint } from 'cloudflare:workers';
 
 export { BoardRoom } from './board-room.mjs';
 export { Directory } from './directory.mjs';
+
+// The site's watcher (cloud/watch) writes to the owner through this. It has no fetch, so nothing on the internet
+// reaches it: only a Worker of the same account that binds to it, and the bot token stays with the site.
+export class Alerts extends WorkerEntrypoint {
+  async send(text) { return await telegramSender(this.env)?.(String(text).slice(0, 4096)) ?? false; }
+}
 
 const boardPattern = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/;
 const json = (value, status = 200, headers = {}) => Response.json(value, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
@@ -209,6 +216,7 @@ async function mcpUpload(request, env, id, token) {
 async function route(request, env) {
   const url = new URL(request.url), path = url.pathname, method = request.method;
   if (path === '/api/alerts/test' && method === 'POST') return alertTest(request, env);
+  if (path === '/api/health' && method === 'GET') return health(env);
   if (path === '/concept-graph-helper-downloads.json') {
     if (!['GET', 'HEAD'].includes(method)) return error('Method not allowed.', 405);
     const object = await env.FILES[method === 'HEAD' ? 'head' : 'get']('downloads/concept-graph-helper-downloads.json');
@@ -574,6 +582,16 @@ function reportSiteError(request, env, ctx, cause) {
     await telegramSender(env)?.(`🔴 ${problem.name} · помилка сайту\n${problem.error}`);
   };
   ctx?.waitUntil(Promise.resolve().then(() => directory(env).reportProblem(problem)).catch(direct).catch(() => {}));
+}
+// The site's watcher asks this every minute (cloud/watch). The Worker answering is not enough: without the Directory
+// nobody can sign in or open a board, so it is asked too. The answer names the part that failed, never the reason.
+async function health(env) {
+  try { await directory(env).health(); }
+  catch (cause) {
+    console.error('Health check failed:', cause);
+    return json({ ok: false, part: 'directory' }, 503);
+  }
+  return json({ ok: true });
 }
 // The bot's own token proves the caller set the alerts up: the setup command checks the whole way a real alert travels.
 async function alertTest(request, env) {

@@ -1,0 +1,24 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "concept-graph-watch",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-10-01",
+  // The site is a Worker of the same account: its public address is reachable only with this flag.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "triggers": { "crons": ["* * * * *"] },
+  // The address people open. Change it when the site moves to another address.
+  "vars": { "SITE_URL": "https://concept-graph-cloud.concept-graph.workers.dev" },
+  "services": [
+    { "binding": "SITE_ALERTS", "service": "concept-graph-cloud", "entrypoint": "Alerts" }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "Watch", "class_name": "Watch" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Watch"] }
+  ]
+}
