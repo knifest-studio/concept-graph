@@ -7,6 +7,8 @@ import { decodeImage, localEndpoint, NanoError, nanoPrompt, nanoSettings, nanoSt
 export { gptImageModel };
 export const gptImagePrices = Object.freeze({ readOn: '2026-11-13', textInput: 5, imageInput: 8, imageOutput: 30 });
 const endpoint = 'https://api.openai.com', maxDataUrl = 20971520;
+// Besides the image, an Images API answer holds only short strings the board reads; a longer one is left out.
+export const gptAnswerStringLimit = 64 * 1024;
 
 export function gptImageSettings(env) {
   return { ...nanoSettings(env), provider: 'openai', configured: typeof env.OPENAI_API_KEY === 'string' && !!env.OPENAI_API_KEY.trim(),

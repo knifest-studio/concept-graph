@@ -1,7 +1,7 @@
 import { nanoLayerSize } from '../src/object-edits.mjs';
 export { nanoLayerSize };
 import { scanImageResponse } from './image-response.mjs';
-import { maxImageResponseBytes } from './room-memory.mjs';
+import { maxImageResponseBytes, roomBusy } from './room-memory.mjs';
 import { describePrompt, describeModel, isDescribe, nanoModel, promptText, runInputs, imageAttachment, imageAttachments } from '../graph.mjs';
 import { binaryEditMask } from './png-frame.mjs';
 import { MAX_IMAGE_BYTES, imageFormat, imageTypes } from './assets.mjs';
@@ -270,9 +270,24 @@ const decodedImages = new WeakMap();
 export const imageResponseTooLarge = (name = 'Nano Banana', bytes) => new NanoError('upstream', `${name} returned more than the board can hold${bytes >= 1048576 ? ` (over ${Math.floor(bytes / 1048576)} MB)` : ''}. Try a smaller size.`);
 
 // A single image may use the whole cap only on calls that run alone in their room (8K); otherwise the board's image limit.
-export async function readImageResponse(response, { maxBytes = maxImageResponseBytes, name = 'Nano Banana', imageLimit = Math.min(MAX_IMAGE_BYTES, maxBytes) } = {}) {
-  const { body, images } = await scanImageResponse(response.body, maxBytes, Math.min(imageLimit, maxBytes), info => { console.error('Image response too large:', JSON.stringify(info)); return imageResponseTooLarge(name, info?.held); });
+// Long strings the board never reads that were left out of an answer (image-response.mjs), by the answer's body.
+const droppedStrings = new WeakMap();
+export const answerDropped = body => (body && typeof body === 'object' && droppedStrings.get(body)) || [];
+const fieldName = value => typeof value === 'string' && /^[\w.:-]{1,100}$/.test(value) ? value : undefined;
+// The room's log does not outlive the call, so which limit an answer hit travels on the error to the run's record.
+function answerTooLarge(name, info = {}) {
+  const error = info.where === 'memory' ? new NanoError('busy', roomBusy) : imageResponseTooLarge(name, info.held);
+  const facts = { answer: fieldName(info.where), key: fieldName(info.key), held: info.held, limit: info.limit, envelope: info.length, images: info.images };
+  error.failure = Object.fromEntries(Object.entries(facts).filter(([, value]) => value !== undefined));
+  return error;
+}
+
+// `reserved` and `take` let an answer heavier than the call reserved use what the room can still give (room-memory.mjs).
+export async function readImageResponse(response, { maxBytes = maxImageResponseBytes, name = 'Nano Banana', imageLimit = Math.min(MAX_IMAGE_BYTES, maxBytes), stringLimit, reserved, take } = {}) {
+  const { body, images, dropped } = await scanImageResponse(response.body, maxBytes, Math.min(imageLimit, maxBytes),
+    info => { console.error('Image response too large:', JSON.stringify(info)); return answerTooLarge(name, info); }, { stringLimit, reserved, take });
   if (body && typeof body === 'object' && images?.length) decodedImages.set(body, images);
+  if (body && typeof body === 'object' && dropped?.length) droppedStrings.set(body, dropped.slice(0, 4).map(({ key, bytes }) => ({ ...(fieldName(key) ? { key } : {}), bytes })));
   return body;
 }
 

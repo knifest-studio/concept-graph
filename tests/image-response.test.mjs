@@ -27,3 +27,32 @@ test('thought signatures stay out of the envelope, whatever their length or esca
   assert.equal(body.steps[1].content[0].data, '#0');
   assert.equal(images[0].length, 10000);
 });
+
+// Dec 18 2026: live GPT Image answers with a heavy PNG failed as "more than the board can hold (over 2 MB)" although the
+// image was well inside its limit: something long besides the image filled the envelope.
+test('a long string the board does not read is left out instead of filling the envelope', async () => {
+  const image = Buffer.from('y'.repeat(300000)).toString('base64'), long = 'A"\\é'.repeat(700000);
+  const json = JSON.stringify({ created: 1, data: [{ b64_json: image, preview: long, revised_prompt: 'short "one"' }], list: [long], usage: { total_tokens: 3 } });
+  const tooLarge = info => new Error(`too large ${JSON.stringify(info)}`);
+  await assert.rejects(scanImageResponse(streamOf(json), 64e6, 30e6, tooLarge), /"where":"envelope","key":"preview"/);
+  const { body, images, dropped } = await scanImageResponse(streamOf(json), 64e6, 30e6, tooLarge, { stringLimit: 65536 });
+  assert.deepEqual(body, { created: 1, data: [{ b64_json: '#0', preview: '', revised_prompt: 'short "one"' }], list: [''], usage: { total_tokens: 3 } });
+  assert.equal(images[0].length, 300000);
+  assert.deepEqual(dropped.map(item => item.key), ['preview', undefined]);
+  assert.ok(dropped.every(item => item.bytes > 3000000));
+});
+
+test('past what the call reserved, an image grows only while the room gives the memory', async () => {
+  const mb = 1024 * 1024, image = Buffer.alloc(5 * mb, 7).toString('base64');
+  const json = JSON.stringify({ data: [{ b64_json: image }] }), tooLarge = info => Object.assign(new Error('too large'), { info });
+  const asked = [];
+  const taken = await scanImageResponse(streamOf(json, 100000), 8 * mb, 8 * mb, tooLarge, { reserved: 2 * mb, take: total => { asked.push(total); return true; } });
+  assert.equal(taken.images[0].length, 5 * mb);
+  assert.ok(asked.length >= 3 && asked.length <= 4 && asked.every((total, index) => total > 2 * mb && total <= 8 * mb && (!index || total > asked[index - 1])));
+  const refused = await scanImageResponse(streamOf(json, 100000), 8 * mb, 8 * mb, tooLarge, { reserved: 2 * mb, take: () => false }).catch(error => error.info);
+  assert.equal(refused.where, 'memory'); assert.equal(refused.held, 2 * mb);
+  const within = await scanImageResponse(streamOf(json, 100000), 8 * mb, 8 * mb, tooLarge, { reserved: 6 * mb, take: () => assert.fail('asked inside the reservation') });
+  assert.equal(within.images[0].length, 5 * mb);
+  const over = await scanImageResponse(streamOf(json, 100000), 4 * mb, 4 * mb, tooLarge, { reserved: 2 * mb, take: () => true }).catch(error => error.info);
+  assert.deepEqual([over.where, over.held, over.limit], ['images', 4 * mb, 4 * mb]);
+});

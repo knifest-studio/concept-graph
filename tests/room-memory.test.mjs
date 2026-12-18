@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answerMemoryFactor, base64Bytes, callMemoryBytes, expectedOutputBytes, imageResponseCap, streamImageCallBytes, maxImageResponseBytes, MemoryBudget, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomMemoryBudget, upscaleOutputBytes } from '../cloud/room-memory.mjs';
+import { answerMemoryFactor, base64Bytes, callMemoryBytes, expectedOutputBytes, imageResponseCap, imageResponseLimit, streamImageCallBytes, maxImageResponseBytes, MemoryBudget, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomMemoryBudget, upscaleOutputBytes } from '../cloud/room-memory.mjs';
 
 test('memory leases are FIFO, including an oversized head that must run alone', async () => {
   const budget = new MemoryBudget(10), first = await budget.acquire(6), seen = [];
@@ -61,4 +61,25 @@ test('8K calls exceed the room lane budget and transparent Nano answers use PNG 
   assert.equal(streamImageCallBytes(123, basic), 123 + basic + 2 * 1024 * 1024);
   assert.equal(streamImageCallBytes(0, basic, true), roomMemoryBudget);
   assert.ok(streamImageCallBytes(0, maxImageResponseBytes, true) >= roomMemoryBudget);
+});
+
+// Dec 18 2026: a noisy 2K Nano Banana image passed the 5 MB its call reserved and the paid answer was thrown away.
+test('an answer may weigh an unpacked PNG of its size, and a lease grows for it only inside the room budget', async () => {
+  const mb = 1024 * 1024;
+  assert.deepEqual(['1K', '2K', '4K'].map(imageSize => imageResponseLimit({ imageSize })), [8 * mb, 20 * mb, 48 * mb]);
+  assert.equal(imageResponseLimit(), 8 * mb);
+  assert.equal(imageResponseLimit({ describe: true }), imageResponseCap(expectedOutputBytes({ describe: true })));
+  for (const imageSize of ['1K', '2K', '4K']) {
+    assert.ok(imageResponseLimit({ imageSize }) > imageResponseCap(expectedOutputBytes({ imageSize })));
+    assert.equal(imageResponseLimit({ imageSize }), imageResponseCap(expectedOutputBytes({ gpt: true, imageSize })));
+  }
+  const budget = new MemoryBudget(10), first = await budget.acquire(4), second = await budget.acquire(3);
+  assert.equal(first.grow(7), true); assert.equal(budget.used, 10);
+  assert.equal(first.grow(8), false); assert.equal(second.grow(4), false); assert.equal(budget.used, 10);
+  const waiting = budget.acquire(3); let admitted = false; waiting.then(() => { admitted = true; });
+  await Promise.resolve(); assert.equal(admitted, false);
+  first.resize(4);
+  const third = await waiting; assert.equal(budget.used, 10);
+  third.release(); second.release(); first.release();
+  assert.equal(first.grow(5), false); assert.equal(budget.used, 0);
 });

@@ -17,9 +17,9 @@ import { YServer } from 'y-partyserver';
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, getState } from 'yjs';
 import { boardStats } from './board-stats.mjs';
 import { assetPattern, imageFormat, imageTypes, MAX_IMAGE_BYTES, readBody } from './assets.mjs';
-import { base64, imageResponseTooLarge, stopsKey, describeCost, describeEstimate, describeModel, describeResult, NanoError, nanoCost, nanoEstimate, nanoModel, nanoEditPrompt, nanoBinaryMask, hardMaskPixels, hardMaskSize, nanoLayerSize, nanoLayersRequest, nanoNeeds2K, nanoUpscaleTiers, nanoUpscaleEstimate, nanoRequest, nanoResult, nanoSettings, nanoTimeout, readImageResponse, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from './nano-banana.mjs';
+import { answerDropped, base64, imageResponseTooLarge, stopsKey, describeCost, describeEstimate, describeModel, describeResult, NanoError, nanoCost, nanoEstimate, nanoModel, nanoEditPrompt, nanoBinaryMask, hardMaskPixels, hardMaskSize, nanoLayerSize, nanoLayersRequest, nanoNeeds2K, nanoUpscaleTiers, nanoUpscaleEstimate, nanoRequest, nanoResult, nanoSettings, nanoTimeout, readImageResponse, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from './nano-banana.mjs';
 import { gptDescribeCost, gptDescribeEstimate, gptDescribeModel, gptDescribeRequest, gptDescribeResult } from './gpt-describe.mjs';
-import { forbiddenRetryDelays, gptImageCost, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, providerFailure, retriesForbidden, serverPlace } from './gpt-image.mjs';
+import { forbiddenRetryDelays, gptImageCost, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, gptAnswerStringLimit, providerFailure, retriesForbidden, serverPlace } from './gpt-image.mjs';
 import { extractModel, extractUsd, isVectorize, vectorizeTask, browserPreprocessorMessage, foldRunGroup, generationReasons, nano8kReason, generators, hasModelGeneration, imageSize, isDescribe, isExtract, isLayers, layersTask, isImageControl, isPose, poseTask, controlnetTask, isSiteGenerator, isSplit, isUpscale, isModel3d, promptVariants, resolveGeneration, runInputRecord, runSettings, upscalerOf, upscalers, withGenerator } from '../graph.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
 import { boardAuthor } from '../src/annotations.mjs';
@@ -41,7 +41,7 @@ import { splitGlbParts } from '../src/glb-parts.mjs';
 import { isMeshyTool, meshyToolTask, meshyToolOutputSettings } from '../src/meshy-tools.mjs';
 import { falInput, falUpscale, nanoContent, nanoFrame, nanoUpscaleFrame, upscaleCost, upscaleEstimate, upscaleFactor, upscaleModels, upscaleRequest, upscaleSettings } from './upscale.mjs';
 import { backupKey, expiredVersions, keyOf, listAll, pack, removedMany, restoreDocument, shownVersion, unpack, versionEvery, versionKey, versionMetadata, versionPrefixes } from './versions.mjs';
-import { base64Bytes, callMemoryBytes, expectedOutputBytes, extractCallBytes, vectorizeRenderBytes, vectorizeTransferBytes, roomMemoryBudget, imageControlDownloadBytes, imageResponseCap, maxImageResponseBytes, maxLayerResponseBytes, streamImageCallBytes, videoMemoryBytes, MemoryBudget, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomBusy, upscaleOutputBytes } from './room-memory.mjs';
+import { base64Bytes, callMemoryBytes, expectedOutputBytes, extractCallBytes, vectorizeRenderBytes, vectorizeTransferBytes, roomMemoryBudget, imageControlDownloadBytes, imageResponseCap, imageResponseLimit, maxImageResponseBytes, maxLayerResponseBytes, streamImageCallBytes, videoMemoryBytes, MemoryBudget, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomBusy, upscaleOutputBytes } from './room-memory.mjs';
 
 const chunkSize = 512 * 1024, maxAgentDeletes = 200, mocapTimeout = 14 * 60 * 1000;
 // A provider's own account of a failed call (gpt-image.mjs providerFailure) travels on its NanoError to the run record.
@@ -1156,7 +1156,7 @@ export class BoardRoom extends YServer {
 
   // One connected image becomes one larger image, placed beside the upscale node in the order of the connections. Once
   // Google or fal.ai has taken the call it may be billed even without an answer, so the estimate stands until one arrives.
-  async callUpscale(job, index, reference, result) {
+  async callUpscale(job, index, reference, result, hold) {
     const { upscaler, scale } = job.request, source = reference.size, signal = job.controller.signal, queued = () => { result.usd = job.estimates[index]; };
     signal.throwIfAborted();
     if (!source) throw new NanoError('bad_request', 'Could not read the size of an image to upscale.');
@@ -1172,7 +1172,7 @@ export class BoardRoom extends YServer {
         result.usd += estimate;
         const response = await fetch(url, { ...init, signal: AbortSignal.any([signal, AbortSignal.timeout(nanoTimeout)]) });
         if (!response.ok) result.usd -= estimate;
-        const { images, usage } = nanoResult(response.status, await readImageResponse(response, { maxBytes: job.responseCap, ...(job.imageCap ? { imageLimit: job.imageCap } : {}) }), { limit: 1 });
+        const { images, usage } = nanoResult(response.status, await readImageResponse(response, this.answerLimits(job, hold)), { limit: 1 });
         if (usage) result.usd += nanoCost(usage, { references: 1, imageSize: tier, thinking: false }) - estimate;
         image = images[0];
         if (tier === '8K' && image.format !== 'jpg') throw new NanoError('upstream', 'Nano Banana returned a non-JPEG 8K image. Try a smaller size.');
@@ -1230,7 +1230,7 @@ export class BoardRoom extends YServer {
     delete input.data;
     delete reference.bytes;
     const maxBytes = Math.min(job.responseCap, maxImageResponseBytes - requestBytes(call.init.body));
-    let { response, body, failure } = await this.providerCall(call.url, call.init, AbortSignal.any([signal, AbortSignal.timeout(nanoTimeout)]), false, maxBytes);
+    let { response, body, failure } = await this.providerCall(call.url, call.init, AbortSignal.any([signal, AbortSignal.timeout(nanoTimeout)]), false, { maxBytes });
     if (!response.ok) result.usd = 0;
     const { images, usage } = withFailure(() => nanoResult(response.status, body, { limit: 6, deferDecode: true }), failure);
     body = null;
@@ -1385,12 +1385,20 @@ export class BoardRoom extends YServer {
     if (cause && job.payer) this.ctx.waitUntil(Promise.resolve().then(() => this.directory().pauseKey(job.payer, cause.message)).catch(error => console.error('Could not pause the key:', error)));
   }
 
+  // What a call may read of its answer: what it reserved, and past that (a noisy image, an unasked-for PNG) only what
+  // the room can still give (room-memory.mjs). `hold` is the call's memory lease and what it holds between answers.
+  answerLimits(job, hold) {
+    const reserved = job.responseCap, image = job.imageCap ? { imageLimit: job.imageCap } : {};
+    if (!hold || !(job.responseLimit > reserved)) return { maxBytes: reserved, ...image };
+    return { maxBytes: job.responseLimit, reserved, take: bytes => hold.lease.grow(hold.base + bytes - reserved), ...image };
+  }
+
   // One provider call. GPT answers refused for where the call came from are sent again (gpt-image.mjs); a failed answer
   // leaves its status, codes and this room's data centre on the error, and the run's record keeps them as `failure`.
-  async providerCall(url, init, signal, gpt, maxBytes, imageLimit) {
+  async providerCall(url, init, signal, gpt, limits) {
     for (let attempt = 1; ; attempt++) {
       const response = await fetch(url, { ...init, signal });
-      const body = await readImageResponse(response, { maxBytes, name: gpt ? 'GPT Image' : 'Nano Banana', ...(imageLimit ? { imageLimit } : {}) });
+      const body = await readImageResponse(response, { ...limits, name: gpt ? 'GPT Image' : 'Nano Banana' });
       signal.throwIfAborted();
       if (response.ok) return { response, body };
       const pause = gpt && retriesForbidden(response.status, body) ? this.retryDelays[attempt - 1] : undefined;
@@ -1403,7 +1411,7 @@ export class BoardRoom extends YServer {
   // The description lands as a text prompt beside the describe node, as with Codex; it holds no images to count.
   async callDescribe(job, { url, init }, fallback, result) {
     result.usd = job.estimateUsd;
-    const { response, body, failure } = await this.providerCall(url, init, job.controller.signal, job.run.provider === generators.gptImage, job.responseCap);
+    const { response, body, failure } = await this.providerCall(url, init, job.controller.signal, job.run.provider === generators.gptImage, { maxBytes: job.responseCap });
     const gpt = job.run.provider === generators.gptImage;
     result.usd = response.ok ? (gpt ? gptDescribeCost : describeCost)(body?.usage, fallback) : 0;
     const { text } = withFailure(() => (gpt ? gptDescribeResult : describeResult)(response.status, body), failure);
@@ -1436,8 +1444,10 @@ export class BoardRoom extends YServer {
           // Stored before fetch, so a restart never refunds a call already sent.
           if (variantRun(job.request) || job.request.imageControl) this.trackVariants(job.run.id, { started: next });
           if (run && !job.request.upscale && !job.request.extract && !job.request.vectorize && !job.request.imageControl) this.document.transact(() => runs.set(job.run.id, { ...run, variantsStarted: next }), origin);
-          try { await invoke(index, results[index]); outcomes[index] = { status: 'fulfilled' }; }
+          try { await invoke(index, results[index], lease ? { lease, base: weights[index] } : job.hold); outcomes[index] = { status: 'fulfilled' }; }
           catch (reason) { outcomes[index] = { status: 'rejected', reason }; }
+          // The primary lease lives on: whatever a heavy answer took goes back once that answer is stored.
+          finally { if (!lease) job.hold?.lease.resize(job.hold.base); }
         } catch (cause) { if (!waiting.signal.aborted) throw cause; }
         finally { lease?.release(); }
       }
@@ -1447,7 +1457,7 @@ export class BoardRoom extends YServer {
     return outcomes;
   }
 
-  async callNano(job, { url, init }, fallback, result) {
+  async callNano(job, { url, init }, fallback, result, hold) {
     const gpt = job.run.provider === generators.gptImage, cost = gpt ? gptImageCost : nanoCost, parse = gpt ? gptImageResult : nanoResult;
     // Each call also has its own limit, so one slow answer cannot hold a lane until the whole run times out.
     const controller = new AbortController(), stop = () => controller.abort(), parent = job.controller.signal;
@@ -1456,7 +1466,9 @@ export class BoardRoom extends YServer {
     try {
       // The provider may bill even without an answer, so the estimate stands until the answer says otherwise.
       result.usd = job.estimateUsd;
-      let { response, body, failure } = await this.providerCall(url, init, controller.signal, gpt, job.responseCap, job.imageCap);
+      let { response, body, failure } = await this.providerCall(url, init, controller.signal, gpt, { ...this.answerLimits(job, hold), ...(gpt ? { stringLimit: gptAnswerStringLimit } : {}) });
+      // An answer carrying something long the board does not read still lands; the run's record names what was left out.
+      if (answerDropped(body).length) job.answerNote = { dropped: answerDropped(body) };
       result.usd = response.ok ? cost(body?.usage, { ...fallback, images: gpt ? 1 : 0 }) : 0;
       const output = job.run.settings?.applied.nanoOutput;
       const { images, usage, svg } = withFailure(() => parse(response.status, body, { output, limit: output === 'svg' ? 1 : Infinity }), failure);
@@ -1611,6 +1623,7 @@ export class BoardRoom extends YServer {
           : imageResponseCap(nanoUpscale ? upscaleOutputBytes({ nano: true, scale: request.scale }) : output);
         // An 8K JPEG can pass the 30 MB a board image normally holds; such calls run alone, so one image may use the cap.
         job.imageCap = exclusive && !request.layers ? job.responseCap : undefined;
+        job.responseLimit = exclusive ? job.responseCap : Math.max(job.responseCap, imageResponseLimit({ imageSize: nanoUpscale ? `${request.scale}K` : applied?.imageSize || (svg ? '2K' : undefined), describe: request.describe }));
         const imageWeight = bytes => streamImageCallBytes(bytes, job.responseCap, exclusive);
         const layerWeights = request.layers && request.tiers.map(() => imageWeight(2 * encoded));
         const upscaleWeights = request.upscale && infos.map(info => {
@@ -1644,8 +1657,9 @@ export class BoardRoom extends YServer {
             const bytes = reference.data.length + 4096;
             return nanoUpscale ? imageWeight(bytes) : callMemoryBytes(bytes, upscaleOutputBytes({ scale: request.scale, source: reference.size }));
           });
-          primary.resize(references.reduce((sum, reference) => sum + reference.data.length, 0) + Math.max(...weights));
-          calls = await this.runLanes(job, results, weights, (index, result) => this.callUpscale(job, index, references[index], result));
+          job.hold = { lease: primary, base: references.reduce((sum, reference) => sum + reference.data.length, 0) + Math.max(...weights) };
+          primary.resize(job.hold.base);
+          calls = await this.runLanes(job, results, weights, (index, result, hold) => this.callUpscale(job, index, references[index], result, hold));
         } else {
           // One body per run; nothing below needs the references' base64 once it is built.
           const generation = variants && resolveGeneration(request.target, gpt ? generators.gptImage : generators.nanoBanana, { referenceSize: references[0]?.size, mask: !!mask });
@@ -1659,8 +1673,9 @@ export class BoardRoom extends YServer {
           for (const reference of references) delete reference.data;
           if (mask) delete mask.data;
           const resident = requestBytes(call.init.body), weight = imageWeight(resident);
-          primary.resize(resident + weight);
-          calls = await this.runLanes(job, results, results.map(() => weight), (index, result) => request.describe ? this.callDescribe(job, call, fallback, result) : this.callNano(job, call, fallback, result));
+          job.hold = { lease: primary, base: resident + weight };
+          primary.resize(job.hold.base);
+          calls = await this.runLanes(job, results, results.map(() => weight), (index, result, hold) => request.describe ? this.callDescribe(job, call, fallback, result) : this.callNano(job, call, fallback, result, hold));
         }
       }
       const failures = calls.filter(call => call.status === 'rejected').map(call => call.reason);
@@ -1683,7 +1698,7 @@ export class BoardRoom extends YServer {
       primary?.release();
       this.nanoJobs.delete(run.id);
       const current = this.document.getMap('runs').get(run.id);
-      this.writeRun(run.id, { ...(job.cancelled ? { status: 'cancelled' } : outcome), count: current?.outputIds?.length || 0, ...(request.vectorize ? { usd: results.reduce((sum, result) => sum + result.usd, 0) } : {}), ...(job.report ? { report: job.report } : {}) });
+      this.writeRun(run.id, { ...(job.cancelled ? { status: 'cancelled' } : outcome), count: current?.outputIds?.length || 0, ...(request.vectorize ? { usd: results.reduce((sum, result) => sum + result.usd, 0) } : {}), ...(job.report ? { report: job.report } : {}), ...(job.answerNote ? { answer: job.answerNote } : {}) });
       this.foldRun(run.id);
       // An extract counts one daily image per image it cut something out of, however many things it found there.
       const settled = job.reservations.map((id, index) => ({ id, images: request.extract || request.tool ? Math.min(1, results[index].placed) : results[index].placed, usd: results[index].usd }));

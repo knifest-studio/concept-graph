@@ -1,5 +1,5 @@
 // The JSON envelope stays small while base64 image strings go straight into their decoded buffers.
-const text = new TextDecoder(), encode = new TextEncoder(), maxEnvelopeBytes = 2 * 1024 * 1024, inlineBytes = 4096, growBy = 64 * 1024;
+const text = new TextDecoder(), encode = new TextEncoder(), maxEnvelopeBytes = 2 * 1024 * 1024, inlineBytes = 4096, growBy = 64 * 1024, takeBy = 1024 * 1024;
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/', digits = new Int16Array(256).fill(-1);
 for (let i = 0; i < alphabet.length; i++) digits[alphabet.charCodeAt(i)] = i;
 const hex = byte => byte >= 48 && byte <= 57 ? byte - 48 : (byte | 32) >= 97 && (byte | 32) <= 102 ? (byte | 32) - 87 : -1;
@@ -8,11 +8,13 @@ const malformed = () => new SyntaxError('Malformed image response JSON.');
 // Thought signatures are long opaque strings the board never reads; they stay out of the envelope.
 const skippedKeys = new Set(['signature', 'thought_signature', 'thoughtSignature']);
 
-export async function scanImageResponse(stream, limit, imageLimit, tooLarge) {
+// `stringLimit` is for answers whose long strings the board never reads (GPT Image): one becomes "" instead of filling
+// the envelope, and `dropped` names it. Past `reserved` image bytes, `take(total)` says whether the room has the memory.
+export async function scanImageResponse(stream, limit, imageLimit, tooLarge, { stringLimit = Infinity, reserved = Infinity, take } = {}) {
   if (!stream) return { body: null };
   const reader = stream.getReader(), envelope = new Uint8Array(maxEnvelopeBytes), prefix = new Uint8Array(inlineBytes);
-  const stack = [], images = [];
-  let length = 0, held = 0, string, done = false;
+  const stack = [], images = [], dropped = [];
+  let length = 0, held = 0, granted = take ? reserved : Infinity, string, done = false;
   const append = byte => {
     if (length === envelope.length) throw tooLarge({ where: 'envelope', key: string?.frame?.key, length, held, images: images.length });
     envelope[length++] = byte;
@@ -25,7 +27,12 @@ export async function scanImageResponse(stream, limit, imageLimit, tooLarge) {
   };
   const grow = payload => {
     const current = payload.bytes?.byteLength || 0, extra = Math.min(growBy, limit - held, imageLimit - current);
-    if (extra <= 0) throw tooLarge({ where: 'images', current, held, images: images.length, step: payload.step });
+    if (extra <= 0) throw tooLarge({ where: 'images', current, held, limit, imageLimit, images: images.length, step: payload.step });
+    if (held + extra > granted) {
+      const wanted = Math.min(limit, held + extra + takeBy);
+      if (!take(wanted)) throw tooLarge({ where: 'memory', held, limit, images: images.length });
+      granted = wanted;
+    }
     // A resizable backing store grows without copying the decoded image into a second buffer.
     if (current) payload.bytes.buffer.resize(current + extra);
     else payload.bytes = new Uint8Array(new ArrayBuffer(extra, { maxByteLength: imageLimit }));
@@ -106,9 +113,14 @@ export async function scanImageResponse(stream, limit, imageLimit, tooLarge) {
           if (byte < 32) throw malformed();
           if (byte === 34 && !string.escape) { closeString(string); string = undefined; continue; }
           string.escape = !string.escape && byte === 92;
-          if (string.skip) continue;
-          if (!string.data) append(byte);
-          else if (string.buffered < inlineBytes && !string.payload) prefix[string.buffered++] = byte;
+          if (string.skip) { if (string.dropped) string.dropped.bytes++; continue; }
+          if (!string.data) {
+            if (string.plain && length - string.start > stringLimit) {
+              length = string.start + 1; string.skip = true;
+              // The opening quote is in the count so far and this byte is not, so the total comes out as the string's own length.
+              dropped.push(string.dropped = { key: string.frame.key, bytes: stringLimit + 1 });
+            } else append(byte);
+          } else if (string.buffered < inlineBytes && !string.payload) prefix[string.buffered++] = byte;
           else {
             if (!string.payload) {
               const step = string.frame.step;
@@ -124,6 +136,7 @@ export async function scanImageResponse(stream, limit, imageLimit, tooLarge) {
           const key = frame?.kind === 123 && frame.expectKey;
           const data = frame?.kind === 123 && !key && (frame.key === 'data' || frame.key === 'b64_json');
           string = { frame, key, data, skip: frame?.kind === 123 && !key && skippedKeys.has(frame.key), stepType: frame && frame.step === frame && !key && frame.key === 'type', start: length, buffered: 0 };
+          string.plain = !!frame && !key && !data && !string.skip && !string.stepType;
           if (!data) append(byte);
           continue;
         }
@@ -143,7 +156,7 @@ export async function scanImageResponse(stream, limit, imageLimit, tooLarge) {
     }
     if (string || stack.length) throw malformed();
     const body = JSON.parse(text.decode(envelope.subarray(0, length)));
-    return { body, images: images.map(item => item?.bytes?.subarray(0, item.used)) };
+    return { body, images: images.map(item => item?.bytes?.subarray(0, item.used)), dropped };
   } catch (error) {
     if (error instanceof SyntaxError) return { body: null };
     throw error;

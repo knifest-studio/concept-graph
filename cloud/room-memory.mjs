@@ -6,6 +6,9 @@ export const maxImageResponseBytes = 64 * mb;
 // Leave space for a compressed layer's chunks and assembled crop, as well as the room itself.
 export const maxLayerResponseBytes = 48 * mb;
 export const imageResponseCap = output => Math.min(maxImageResponseBytes, Math.max(4 * mb, 2 * output));
+// A call reserves what its answer usually weighs (imageResponseCap). Noise, fine detail or an unasked-for PNG can make
+// one several times heavier, so it may run up to an unpacked PNG of that size, taking the rest while the room has it.
+export const imageResponseLimit = ({ imageSize, describe = false } = {}) => imageResponseCap(expectedOutputBytes({ png: true, imageSize, describe }));
 export const streamImageCallBytes = (request, limit, exclusive = false) =>
   Math.max(exclusive ? roomMemoryBudget : 0, request + limit + 2 * mb);
 // One 32 MiB multipart buffer plus stream chunks and the small URL request.
@@ -85,6 +88,12 @@ export class MemoryBudget {
         // Preparation reserves the temporary copies; once built, retain only the resident body and one call.
         resize: size => { if (!released) { this.used += size - bytes; bytes = size; this.drain(); } },
         release: () => { if (!released) { released = true; this.used -= bytes; this.drain(); } },
+        // An answer heavier than reserved takes more only while the room has it: nothing can wait mid-answer.
+        grow: size => {
+          if (released || this.used + size - bytes > this.limit) return false;
+          this.used += size - bytes; bytes = size;
+          return true;
+        },
       });
     }
   }

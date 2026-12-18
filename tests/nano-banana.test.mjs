@@ -4,7 +4,7 @@ import * as nodeModule from 'node:module';
 import * as Y from 'yjs';
 import { signSession, userColor } from '../cloud/auth.mjs';
 import { readFile } from 'node:fs/promises';
-import { defaultDailyImages, defaultMonthlyUsd, NanoError, nanoAllowed, nanoCost, nanoEstimate, nanoLayerSize, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, personalStatus, readImageResponse, staleSettings, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from '../cloud/nano-banana.mjs';
+import { answerDropped, defaultDailyImages, defaultMonthlyUsd, NanoError, nanoAllowed, nanoCost, nanoEstimate, nanoLayerSize, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, personalStatus, readImageResponse, staleSettings, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from '../cloud/nano-banana.mjs';
 import { gptImageResult } from '../cloud/gpt-image.mjs';
 import { answerMemoryFactor, callMemoryBytes, expectedOutputBytes, MemoryBudget, queueWaitTimeout, roomBusy, roomMemoryBudget, vectorizeRenderBytes, vectorizeTransferBytes } from '../cloud/room-memory.mjs';
 import { setLanguage, t as translate } from '../src/i18n.mjs';
@@ -270,8 +270,27 @@ test('streaming drops thought payloads before and after the step type and cancel
     pull(controller) { controller.enqueue(reads++ ? rest : prefix); },
     cancel() { cancelled = true; },
   }));
-  await assert.rejects(readImageResponse(oversized, { maxBytes: 9000 }), { name: 'Error', kind: 'upstream', message: 'Nano Banana returned more than the board can hold. Try a smaller size.' });
+  const tooLarge = await readImageResponse(oversized, { maxBytes: 9000 }).catch(error => error);
+  assert.deepEqual([tooLarge.name, tooLarge.kind, tooLarge.message], ['Error', 'upstream', 'Nano Banana returned more than the board can hold. Try a smaller size.']);
+  assert.deepEqual(tooLarge.failure, { answer: 'images', held: 9000, limit: 9000, images: 0 });
   assert.ok(cancelled && reads < 8);
+});
+
+test('an answer heavier than reserved lands while the room has memory; unread long strings are left out and named', async () => {
+  const mb = 1024 * 1024, image = Buffer.alloc(3 * mb, 9); image.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  const answer = extra => new Response(JSON.stringify({ data: [{ b64_json: image.toString('base64'), ...extra }], usage: { total_tokens: 1 } }));
+  const asked = [], body = await readImageResponse(answer(), { maxBytes: 8 * mb, reserved: mb, take: total => { asked.push(total); return true; } });
+  assert.equal(gptImageResult(200, body).images[0].bytes.length, 3 * mb); assert.ok(asked.length >= 2 && asked.at(-1) <= 8 * mb);
+  const busy = await readImageResponse(answer(), { maxBytes: 8 * mb, reserved: mb, take: () => false }).catch(error => error);
+  assert.deepEqual([busy.kind, busy.message, busy.failure], ['busy', roomBusy, { answer: 'memory', held: mb, limit: 8 * mb, images: 0 }]);
+  const preview = { preview: 'B'.repeat(3 * mb), 'bad key!': 'C'.repeat(100000) };
+  const filled = await readImageResponse(answer(preview), { maxBytes: 8 * mb, name: 'GPT Image' }).catch(error => error);
+  assert.equal(filled.message, 'GPT Image returned more than the board can hold (over 3 MB). Try a smaller size.');
+  assert.deepEqual(filled.failure, { answer: 'envelope', key: 'preview', held: 3 * mb, envelope: 2 * mb, images: 1 });
+  const kept = await readImageResponse(answer(preview), { maxBytes: 8 * mb, name: 'GPT Image', stringLimit: 65536 });
+  assert.equal(gptImageResult(200, kept).images[0].bytes.length, 3 * mb);
+  assert.deepEqual(answerDropped(kept), [{ key: 'preview', bytes: 3 * mb }, { bytes: 100000 }]);
+  assert.deepEqual(answerDropped(body), []);
 });
 
 test('Layers tiers follow pixel count across orientations', () => {
@@ -2092,6 +2111,23 @@ runtimeTest('Nano Banana gets the chosen shape, size and thinking, reserves for 
   assert.equal((await boardRoom.mcp({ tool: 'start_run', args: { nodeId: 'p' }, user: { name: 'Lead', email: 'lead@studio.example' } })).error, undefined);
 });
 
+// Dec 18 2026: noisy 2K images passed the 5 MB their call reserved, and the paid answers were thrown away.
+runtimeTest('an image heavier than its call reserved lands while the room has memory and is refused as busy when it has none', async t => {
+  const { request, cookie, board, boardRoom, settle } = cloudSetup(t), lead = await cookie('lead@studio.example'), path = `/api/boards/${board.id}/nano`, mb = 1024 * 1024;
+  const before = readCloudGraph(boardRoom.document), next = structuredClone(before);
+  Object.assign(next.nodes.find(node => node.id === 'p').data, { imageSize: '2K', variants: 2 });
+  applyLocalGraph(boardRoom.document, next, before, 'edit');
+  fakeGemini(t, async () => Response.json(interaction([largePng(7 * mb, 2048, 2048)])));
+  const start = async () => { assert.equal((await request(path, { method: 'POST', cookie: lead, data: { nodeId: 'p', settings: 1 } })).status, 202); await settle(); return readCloudGraph(boardRoom.document).runs; };
+  const landed = (await start()).find(run => run.variants === 2);
+  assert.deepEqual([landed.status, landed.error, landed.outputIds.length], ['completed', undefined, 2]);
+  assert.equal(boardRoom.memory.used, 0);
+  boardRoom.memory.limit = 6 * mb;
+  const refused = (await start()).find(run => run.id !== landed.id && run.variants === 2);
+  assert.deepEqual([refused.status, refused.error, refused.failure.answer, refused.failure.limit], ['failed', roomBusy, 'memory', 20 * mb]);
+  assert.equal(boardRoom.memory.used, 0);
+});
+
 runtimeTest('site runs record the images they were given: prompts with masks and custom node references, descriptions, upscales and 3D', async t => {
   const { boardRoom, board, files, settle } = cloudSetup(t, { SITE_OWNER_EMAIL: 'lead@studio.example', FAL_KEY: 'fal-test-key' });
   await boardRoom.setName(board.id);
@@ -2248,7 +2284,7 @@ runtimeTest('a Layers response over the aggregate byte cap fails only its own ru
   next.edges.push({ id: 'il', source: 'i', target: 'layers', order: 1 });
   applyLocalGraph(boardRoom.document, next, before, 'layers');
   const providerCall = boardRoom.providerCall.bind(boardRoom);
-  t.mock.method(boardRoom, 'providerCall', (url, init, signal, gpt) => providerCall(url, init, signal, gpt, 10000));
+  t.mock.method(boardRoom, 'providerCall', (url, init, signal, gpt) => providerCall(url, init, signal, gpt, { maxBytes: 10000 }));
   fakeGemini(t, async (_, call) => call === 1
     ? chunkedReply(JSON.stringify(interaction([largePng(4200), largePng(4201), largePng(4202)])), 128)
     : Response.json(interaction([source, source, source])));

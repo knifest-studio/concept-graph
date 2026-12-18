@@ -377,6 +377,16 @@ runtimeTest('plain prompts use generations without Gemini, and both providers co
   assert.equal(calls.length, 1); assert.equal(app.directory.nanoUsage(user.email).usedToday, 2);
 });
 
+// Dec 18 2026: live answers with a heavy PNG failed as "more than the board can hold (over 2 MB)" well inside their limit.
+runtimeTest('an answer carrying something long besides the image still lands, and the run names what was left out', async t => {
+  const app = setup(t, {}, {}, false), extra = { ...answer(), preview: 'P'.repeat(3 * 1024 * 1024) };
+  fake(t, () => Response.json(extra));
+  assert.equal((await app.start()).status, 202); await app.settle();
+  const [run] = readCloudGraph(app.room.document).runs;
+  assert.deepEqual([run.status, run.error, run.outputIds.length], ['completed', undefined, 1]);
+  assert.deepEqual(run.answer, { dropped: [{ key: 'preview', bytes: 3 * 1024 * 1024 }] });
+});
+
 runtimeTest('variants that cannot all fit release every reservation and make no paid calls', async t => {
   const app = setup(t, { NANO_BANANA_DAILY_IMAGES: '2' }, { variants: 3 }), calls = fake(t);
   const response = await app.start(); assert.equal(response.status, 429); assert.match((await response.json()).error, /Only 2 of 3 variants fit/);
