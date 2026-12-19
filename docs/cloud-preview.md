@@ -396,6 +396,17 @@ Agents over MCP use the same history: `list_versions` and `restore_version`, and
 
 Storage: a copy is the board's document only (images live once in `assets/`), usually well under 1 MB gzipped, so even a busy board keeps a few hundred copies within R2's free 10 GB.
 
+### Boards that outgrow their room
+
+A board lives in one Durable Object with 128 MB of memory, and its Yjs document remembers every edit: a value that was replaced or removed stays as an empty record for as long as the document lives. On the team's largest board (4,900 cards on Dec 19 2026) two records in three were such leftovers. The room therefore rebuilds a document from its contents, without the history (`cloud/compact.mjs`): the same cards, links, pages and run history, written once. On that board this took under a second and brought the document from about 85 MiB to about 50 MiB (measured in Node).
+
+- **When.** As the room starts, if the stored document is over 1 MiB, at least a quarter of its records are leftovers and the last attempt was over a day ago. It also waits until no tab is attached and none joined or left for an hour, and for three days after this code first opened the board. A board estimated at 96 MiB or more waits for none of that.
+- **Open tabs.** A rebuilt document is a different document to Yjs, and a tab holding the old one would merge all of its history back. Every rebuild raises the board's epoch (`doc:epoch`); a tab says which epoch it holds when it connects, and one that is behind is told to open the board anew, which it does in place, without reloading the page. Edits such a tab made while it had no connection are not kept, which is why a rebuild waits for a quiet hour. A tab still running a release from before epochs is turned away until it is reloaded.
+- **Safety.** The document as it was is written to the version history first; the rebuilt one replaces it only after it has been compared with the contents byte for byte, otherwise the room carries on with the old one. An attempt that never finished (a room out of memory) is not repeated for a week. A document holding anything the board does not know is never rebuilt.
+- **What the owner hears** (see [Telegram alerts](#telegram-alerts-for-the-site-owner)): a warning once a day while a board is estimated at 64 MiB or more, saying whether a rebuild will help; a note with the size before and after once such a board has been rebuilt (smaller boards are rebuilt in silence); and a message when a rebuild fails or does not finish. The estimate (175 bytes per record plus four times the stored bytes) is fitted to Node, which is likely to overstate what a room really takes.
+
+Run history is kept as values and survives a rebuild; on the largest board it is about 20 MiB of what remains. Restoring a version loads that version next to the live document, so on a board near the limit it can take the room down once.
+
 ## Agents over MCP
 
 Agents such as Claude Code, Codex and Claude Desktop can work on cloud boards through the site's remote MCP server at `https://<your-worker-url>/mcp` (Streamable HTTP with plain JSON answers). **Connect an AI agent (MCP)…** in the **Codex** status menu of a board’s top bar copies a message that asks your agent to register it; by hand:
@@ -440,7 +451,7 @@ Local development (`npm run cloud:dev`, or `wrangler dev` with `DEV_LOGIN=1`) us
 
 ## Telegram alerts for the site owner
 
-The site can write to the owner's Telegram bot when something goes wrong, so the owner does not learn of it from teammates. It reports a failed generation that is not the person's own doing (a declined prompt or a bad reference is never reported), a refused key or unpaid account, a spent team budget and any request that ends in an unexpected error. The first problem of a kind is sent at once; its repeats arrive as one summary after 30 minutes ("the same error 4× more, for 2 people on 2 boards"). A model that answers without an image is reported only when three such answers pile up within 15 minutes. Messages carry what failed, the error text people saw and short board and run IDs, never board names, people's names or prompt text.
+The site can write to the owner's Telegram bot when something goes wrong, so the owner does not learn of it from teammates. It reports a failed generation that is not the person's own doing (a declined prompt or a bad reference is never reported), a refused key or unpaid account, a spent team budget and any request that ends in an unexpected error. It also warns while there is still time: once a month when four fifths of the team budget are used, and when a board takes half of its room's memory (see [Boards that outgrow their room](#boards-that-outgrow-their-room)). The first problem of a kind is sent at once; its repeats arrive as one summary after 30 minutes ("the same error 4× more, for 2 people on 2 boards"). A model that answers without an image is reported only when three such answers pile up within 15 minutes. Messages carry what failed, the error text people saw and short board and run IDs, never board names, people's names or prompt text.
 
 Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`), deploy the Worker, then run:
 

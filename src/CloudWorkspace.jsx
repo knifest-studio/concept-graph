@@ -206,7 +206,7 @@ const emptySharing = { ready: false, teammates: [], outgoing: null, incoming: []
 function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, onDeleted, user: account, siteRole, accessRequests, setAccessRequests, paired, pairing, pairCancel, helperStatus, openPair, unpair, pairDialog, finishPair, onBack, onLogout, services, Editor, ...editorProps }) {
   const helperRef = useRef(helperStatus); helperRef.current = helperStatus;
   const user = boardAuthor(account) || { name: 'Teammate' }, editable = role !== 'view';
-  const [session, setSession] = useState(null), [connection, setConnection] = useState('connecting'), [peers, setPeers] = useState([]), [error, setError] = useState(''), [sharingView, setSharingView] = useState(emptySharing);
+  const [session, setSession] = useState(null), [renewal, setRenewal] = useState(0), [connection, setConnection] = useState('connecting'), [peers, setPeers] = useState([]), [error, setError] = useState(''), [sharingView, setSharingView] = useState(emptySharing);
   const [shareOpen, setShareOpen] = useState(false), shareButton = useRef(null), [teamOpen, setTeamOpen] = useState(false), asking = sharing?.requests?.length || 0;
   const [historyOpen, setHistoryOpen] = useState(false), historyButton = useRef(null);
   const [chatOpen, setChatOpen] = useState(false), chatButton = useRef(null);
@@ -257,7 +257,10 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
   }, [nano]);
   useEffect(() => {
     const doc = new Y.Doc(), origin = {};
-    const provider = new YProvider(location.host, boardId, doc, { party: 'board-room', disableBc: true, protocol: location.protocol === 'https:' ? 'wss' : 'ws' });
+    // The room rebuilds a large board's document now and then, without its edit history (cloud/compact.mjs), and
+    // numbers each one. A tab says which it holds whenever it connects: nothing yet, then the number the room gave it.
+    let epoch = 'new';
+    const provider = new YProvider(location.host, boardId, doc, { party: 'board-room', disableBc: true, protocol: location.protocol === 'https:' ? 'wss' : 'ws', params: () => ({ epoch }) });
     // y-partyserver's provider sends every presence change it hears, anyone's, back to the room, so ten people multiply
     // cursor traffic about tenfold. The room relays each update itself: send only this client's own state, renewals included.
     provider.awareness.off('change', provider._awarenessUpdateHandler);
@@ -421,7 +424,8 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
       voice.refresh();
     };
     const status = ({ status }) => { if (status !== 'connected') { next.feedbackLive = false; next.chat.connected(false); voice.connected(false); } setConnection(status === 'connected' ? (provider.synced ? 'live' : 'connecting') : status === 'connecting' ? 'connecting' : 'offline'); share(); };
-    const sync = synced => { next.feedbackLive = synced; if (synced) { next.loaded = true; setConnection('live'); next.chat.connected(true); voice.connected(true); } share(); };
+    // A room still running the release before epochs names none: what this tab then holds is the board's first document.
+    const sync = synced => { next.feedbackLive = synced; if (synced && epoch === 'new') epoch = 0; if (synced) { next.loaded = true; setConnection('live'); next.chat.connected(true); voice.connected(true); } share(); };
     // The room keeps a person's newest tabs on a board. A tab that lost its place (close code 4429) stays off while nobody
     // looks at it and joins again when it is looked at, so a row of forgotten tabs never fights over the places.
     let parked = false;
@@ -458,6 +462,8 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
       if (typeof value?.type === 'string' && value.type.startsWith('voice-')) voice.receive(value);
       if (value?.type === 'voice-left' && Number.isSafeInteger(value.from) && value.from !== doc.clientID) removeAwarenessStates(provider.awareness, [value.from], 'voice-left');
       if (value?.type === 'access' && Number.isSafeInteger(value.person)) setPerson(value.person);
+      if (value?.type === 'access' && Number.isSafeInteger(value.epoch)) epoch = value.epoch;
+      if (value?.type === 'renewed') renew();
       if (value?.type === 'access') latest.current.onAccess(value.role);
       if (value?.type === 'access-request') {
         latest.current.refreshSharing();
@@ -471,8 +477,11 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
       // Someone put the whole board back as it was; everyone hears who did it and to when.
       if (value?.type === 'restored') next.inform?.(t('{name} restored the board to {time}.', { name: typeof value.by === 'string' && value.by ? value.by : t('Someone'), time: new Date(value.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) }), 'board_restored');
     };
+    // The document this tab holds was replaced while it was away: the board opens anew, with the room's document.
+    const renew = () => { if (next.closed || next.renewing) return; next.renewing = true; provider.shouldConnect = false; setRenewal(count => count + 1); };
     let checked = 0;
     const closed = event => {
+      if (event?.code === 4410) { renew(); return; }
       if (event?.code === 4429) { provider.shouldConnect = false; parked = true; if (!document.hidden) setTimeout(unpark, 5000); return; }
       if (event?.code === 4403 || (!provider.wsconnected && Date.now() - checked > 15000)) { checked = Date.now(); latest.current.onAccess(undefined); }
     };
@@ -481,6 +490,8 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
     provider.awareness.on('change', presence); provider.awareness.on('change', greet); provider.awareness.on('change', shareLater); provider.awareness.on('update', keepAlive); provider.on('status', status); provider.on('sync', sync);
     document.addEventListener('visibilitychange', hidden);
     window.addEventListener('pagehide', voice.leave);
+    // The editor binds to one session for its whole life, so a renewed document gets a new editor.
+    next.serial = renewal;
     setSession(next);
     return () => {
       next.flush?.(); next.closed = true;
@@ -492,7 +503,7 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
       provider.off('custom-message', accessMessage); provider.off('connection-close', closed);
       undo.destroy(); provider.destroy(); doc.destroy();
     };
-  }, [boardId, account.email, user.name, user.color]);
+  }, [boardId, account.email, user.name, user.color, renewal]);
   useEffect(() => {
     if (!session || !paired || !editable) return;
     session.jobs.startPolling();
@@ -525,7 +536,7 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
   session.account = <AccountMenu user={account} siteRole={siteRole} requests={accessRequests} services={services} onTeam={() => setTeamOpen(true)} onSignOut={() => session.leave?.(onLogout)}/>;
   session.panels = <>{chatOpen && <BoardChatPanel session={session} onClose={() => { setChatOpen(false); chatButton.current?.focus(); }}/>}<VoiceAudio session={session}/></>;
   return <>
-    <ReactFlowProvider><Editor key={boardId} boardId={boardId} cloudSession={session} {...editorProps}/></ReactFlowProvider>
+    <ReactFlowProvider><Editor key={`${boardId}:${session.serial}`} boardId={boardId} cloudSession={session} {...editorProps}/></ReactFlowProvider>
     {editable && <CodexRequests requests={sharingView.incoming} onAllow={sharingActions.onAllow} onDecline={sharingActions.onDecline}/>}
     {pairDialog(editable && !sharingView.ready && <TeammateCodex view={sharingView} onRequest={sharingActions.onRequest} onWithdraw={sharingActions.onWithdraw}/>)}
     {teamOpen && <TeamAccessDialog services={services} onRequests={setAccessRequests} onClose={() => { setTeamOpen(false); document.querySelector('.account-button')?.focus(); }}/>}

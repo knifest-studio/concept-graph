@@ -12,7 +12,9 @@ const telegramApi = 'https://api.telegram.org', maxText = 4096;
 const personal = new Set(['bad_request', 'refused']), soft = new Set(['no_image', 'no_text']), urgent = new Set(['key', 'billing', 'config', 'budget']);
 export const problemLevel = kind => personal.has(kind) ? null : soft.has(kind) ? 'soft' : urgent.has(kind) ? 'urgent' : 'site';
 
-const words = { generation: 'невдала генерація', site: 'помилка сайту', budget: 'генерації зупинено' };
+const words = { generation: 'невдала генерація', site: 'помилка сайту', budget: 'генерації зупинено', warning: 'попередження', notice: 'зроблено' };
+// Not everything the owner hears is a failure: a warning comes while there is still time, a notice after the site helped itself.
+const icons = { warning: '🟡', notice: '🟢' };
 const text = (value, length) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, length) : '';
 const minutes = ms => Math.max(1, Math.round(ms / 60000));
 const short = id => text(id, 8);
@@ -26,8 +28,8 @@ function facts(value) {
 
 // What the owner reads. A first message describes the problem; a later one says how much more of it there was.
 export function alertText(entry, now) {
-  const { sample, count, people, boards, sentAt, first } = entry, icon = entry.level === 'urgent' ? '⛔' : '🔴';
-  const head = sentAt != null ? `та сама помилка ще ${count}× за ${minutes(now - sentAt)} хв` : count > 1 ? `${words[sample.source]} ${count}× за ${minutes(now - first)} хв` : words[sample.source];
+  const { sample, count, people, boards, sentAt, first } = entry, icon = icons[sample.source] || (entry.level === 'urgent' ? '⛔' : '🔴');
+  const head = sentAt != null ? `${icons[sample.source] ? 'те саме' : 'та сама помилка'} ще ${count}× за ${minutes(now - sentAt)} хв` : count > 1 ? `${words[sample.source]} ${count}× за ${minutes(now - first)} хв` : words[sample.source];
   const scope = count > 1 && (people.size || boards.size) ? ` (людей: ${people.size}, дошок: ${boards.size})` : '';
   const id = sample.board ? `id: ${short(sample.board)}${sample.run ? `/${short(sample.run)}` : ''}` : '';
   return [`${icon} ${sample.name} · ${head}${scope}`, sample.error, facts(sample.facts), id].filter(Boolean).join('\n').slice(0, maxText);

@@ -54,6 +54,20 @@ test('an answer without an image alerts only when three pile up within a quarter
   assert.equal(sent[0].split('\n')[0], '🔴 gpt-image-2.5-flare · невдала генерація 3× за 13 хв (людей: 1, дошок: 1)');
 });
 
+test('a warning and a notice are told at once, each with its own mark, and are not counted as failures', async () => {
+  const { sent, alerts: gathered } = alerts();
+  await gathered.report({ source: 'warning', kind: 'board_size', name: 'Пам’ять дошки', error: 'A board takes about 80 MiB of the 128 MiB a room has.', facts: { nodes: 4935, records: 238690, storedMiB: 11 }, board: 'f28fc72f-2c0c-44ad-8bd9-b12ea0d59191' }, 0);
+  await gathered.report({ source: 'notice', kind: 'board_compacted', name: 'Пам’ять дошки', error: 'A board’s document was rebuilt without its edit history: about 85 → 51 MiB in memory.', facts: { records: '238690 → 82260', epoch: 1 }, board: 'f28fc72f-2c0c-44ad-8bd9-b12ea0d59191' }, 1);
+  assert.deepEqual(sent, [
+    '🟡 Пам’ять дошки · попередження\nA board takes about 80 MiB of the 128 MiB a room has.\nnodes: 4935 · records: 238690 · storedMiB: 11\nid: f28fc72f',
+    '🟢 Пам’ять дошки · зроблено\nA board’s document was rebuilt without its edit history: about 85 → 51 MiB in memory.\nrecords: 238690 → 82260 · epoch: 1\nid: f28fc72f']);
+  // Another board's warning within the quiet period waits for the summary, like any repeat.
+  await gathered.report({ source: 'warning', kind: 'board_size', name: 'Пам’ять дошки', error: 'A board takes about 66 MiB of the 128 MiB a room has.', board: 'a51976fc-0000-4000-8000-000000000000' }, 2);
+  assert.equal(sent.length, 2); assert.equal(gathered.next(2), alertQuiet);
+  await gathered.flush(alertQuiet);
+  assert.equal(sent[2].split('\n')[0], '🟡 Пам’ять дошки · те саме ще 1× за 30 хв');
+});
+
 test('a spent budget and a refused key are urgent; the budget is repeated at most every six hours', async () => {
   const { sent, alerts: gathered } = alerts(), budget = { source: 'budget', kind: 'budget', name: 'Бюджет команди', error: 'Team budget for this month is used up ($600).' };
   await gathered.report(budget, 0); await gathered.report(budget, alertQuiet + 1);

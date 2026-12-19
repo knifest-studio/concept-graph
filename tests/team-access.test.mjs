@@ -285,3 +285,30 @@ runtimeTest('limit checks reuse one month pass for 30 s, and every reservation o
   assert.equal(directory.nanoUsage('admin@studio.example', now + 16 * 60000).usedToday, 0); assert.equal(scans, scansBefore + 1);
   assert.equal(directory.nanoUsage('admin@studio.example', now + 16 * 60000).teamSpentUsd, 0.7);
 });
+
+runtimeTest('the owner hears once a month, while generations still run, that four fifths of the team budget are used', async t => {
+  const { directory } = setup(t), sent = [], pending = [];
+  directory.alerts.send = async text => { sent.push(text); return true; };
+  directory.ctx.waitUntil = promise => pending.push(promise); directory.ctx.storage.setAlarm = async () => {};
+  const now = Date.parse('2026-12-19T10:00:00.000Z'), limits = { dailyImages: 300, monthlyUsd: 10 }, told = async () => { await Promise.all(pending.splice(0)); return sent.splice(0); };
+  const spend = (usd, at = now, monthlyUsd = 10) => directory.reserveNano('admin@studio.example', { ...limits, monthlyUsd, estimateUsd: usd }, at);
+  assert.ok(spend(7.9).reservation); assert.deepEqual(await told(), []);
+  // The call that crosses four fifths still runs, and the owner is told then.
+  assert.ok(spend(0.1).reservation);
+  assert.deepEqual(await told(), ['🟡 Бюджет команди · попередження\nFour fifths of this month’s team budget are used ($8 of $10).']);
+  assert.ok(spend(1).reservation); assert.deepEqual(await told(), []);
+  // A run of variants reserved in one step is told the same way; a reopened Directory remembers that it told.
+  const reopened = new Directory(directory.ctx, {}); reopened.alerts.send = directory.alerts.send;
+  assert.equal(reopened.reserveNanoMany('admin@studio.example', { ...limits, estimates: [0.5, 0.5] }, now).reservations.length, 2); assert.deepEqual(await told(), []);
+  // A raised budget is a new one, and so is a new month.
+  assert.ok(spend(1, now, 20).reservation); assert.deepEqual(await told(), []);
+  assert.ok(spend(5.5, now + 45 * 60000, 20).reservation);
+  assert.deepEqual(await told(), ['🟡 Бюджет команди · попередження\nFour fifths of this month’s team budget are used ($17 of $20).']);
+  const january = Date.parse('2027-01-03T10:00:00.000Z');
+  assert.equal(directory.reserveNanoMany('admin@studio.example', { ...limits, estimates: [4, 4.5] }, january).reservations.length, 2);
+  assert.deepEqual(await told(), ['🟡 Бюджет команди · попередження\nFour fifths of this month’s team budget are used ($9 of $10).']);
+  // Without a bot there is nobody to tell and nothing is stored.
+  const { directory: silent, sql } = setup(t);
+  assert.ok(silent.reserveNano('admin@studio.example', { ...limits, estimateUsd: 9 }, now).reservation);
+  assert.deepEqual(sql.exec("SELECT value FROM site_settings WHERE key = 'budgetWarned'").toArray(), []);
+});

@@ -307,6 +307,17 @@ export class Directory extends DurableObject {
     if (this.alerts.send) this.ctx.waitUntil(this.reportProblem({ source: 'budget', kind: 'budget', name: 'Бюджет команди', error: `Team budget for this month is used up ($${monthlyUsd}).` }).catch(cause => console.error('Could not send an alert:', cause)));
     return 'Team budget for this month is used up.';
   }
+  // The owner hears once a month, while generations still run, that four fifths of the budget are gone. A raised budget
+  // is a new one: its own four fifths are told again.
+  budgetNearlyUsed(spentUsd, monthlyUsd, now = Date.now()) {
+    if (!this.alerts.send || !(monthlyUsd > 0) || spentUsd < monthlyUsd * 0.8) return;
+    const told = `${new Date(now).toISOString().slice(0, 7)}:${monthlyUsd}`, sql = this.ctx.storage.sql;
+    this.budgetTold ??= sql.exec("SELECT value FROM site_settings WHERE key = 'budgetWarned'").toArray()[0]?.value;
+    if (this.budgetTold === told) return;
+    this.budgetTold = told;
+    sql.exec("INSERT OR REPLACE INTO site_settings (key, value) VALUES ('budgetWarned', ?)", told);
+    this.ctx.waitUntil(this.reportProblem({ source: 'warning', kind: 'budget_near', name: 'Бюджет команди', error: `Four fifths of this month’s team budget are used ($${Math.round(spentUsd)} of $${monthlyUsd}).` }, now).catch(cause => console.error('Could not send an alert:', cause)));
+  }
   pauseKey(provider, reason, now = Date.now()) {
     if (!spendProviders.includes(provider) || typeof reason !== 'string' || !reason) return;
     this.pausedKeys(now);
@@ -335,6 +346,7 @@ export class Directory extends DurableObject {
     const id = crypto.randomUUID(), day = new Date(now).toISOString().slice(0, 10);
     this.ctx.storage.sql.exec('INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt, kind, via, provider) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)', id, email, day, day.slice(0, 7), images ? 1 : 0, estimateUsd, now, spendKind(kind), callSource(via), spendProvider(provider));
     this.usageTotals = null;
+    this.budgetNearlyUsed(teamSpentUsd + estimateUsd, monthlyUsd, now);
     return { reservation: id };
   }
 
@@ -362,6 +374,7 @@ export class Directory extends DurableObject {
     this.ctx.storage.sql.exec(`INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt, kind, via, provider)
       SELECT json_extract(value, '$.id'), ?, ?, ?, ?, json_extract(value, '$.usd'), 1, ?, ?, ?, ? FROM json_each(?)`, email, day, day.slice(0, 7), images, now, spendKind(kind), callSource(via), spendProvider(provider), JSON.stringify(rows));
     this.usageTotals = null;
+    this.budgetNearlyUsed(spent, monthlyUsd, now);
     return { reservations: rows.map(row => row.id) };
   }
 

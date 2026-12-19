@@ -42,6 +42,7 @@ import { isMeshyTool, meshyToolTask, meshyToolOutputSettings } from '../src/mesh
 import { falInput, falUpscale, nanoContent, nanoFrame, nanoUpscaleFrame, upscaleCost, upscaleEstimate, upscaleFactor, upscaleModels, upscaleRequest, upscaleSettings } from './upscale.mjs';
 import { backupKey, expiredVersions, keyOf, listAll, pack, removedMany, restoreDocument, shownVersion, unpack, versionEvery, versionKey, versionMetadata, versionPrefixes } from './versions.mjs';
 import { problemLevel } from './alerts.mjs';
+import { compactionDue, diedWait, holds, megabytes, memoryEstimate, rebuild, staleEpoch, structCount, takeApart, warnBytes, weigh, worthRebuilding } from './compact.mjs';
 import { base64Bytes, callMemoryBytes, expectedOutputBytes, extractCallBytes, vectorizeRenderBytes, vectorizeTransferBytes, roomMemoryBudget, imageControlDownloadBytes, imageResponseCap, imageResponseLimit, maxImageResponseBytes, maxLayerResponseBytes, streamImageCallBytes, videoMemoryBytes, MemoryBudget, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomBusy, upscaleOutputBytes } from './room-memory.mjs';
 
 const chunkSize = 512 * 1024, maxAgentDeletes = 200, mocapTimeout = 14 * 60 * 1000;
@@ -98,8 +99,107 @@ export class BoardRoom extends YServer {
   editedBy = { save: new Set(), version: new Set() };
 
   async onLoad() {
-    const update = this.storedUpdate();
-    if (update) applyUpdate(this.document, update);
+    let update = this.storedUpdate();
+    if (!update) return;
+    applyUpdate(this.document, update);
+    const now = Date.now(), kv = this.ctx.storage.kv, weight = this.rebuildDue(update.length, now);
+    if (!weight) return;
+    // The attempt is on disk before the work starts: one that takes the room down is not repeated at its next start.
+    // The board as it was stays among its versions, so a rebuild can be undone like any other change.
+    kv.put('compact:at', now); kv.put('compact:trying', now);
+    try {
+      await this.ctx.storage.sync?.();
+      await this.writeVersion(update, { reason: 'auto', stats: kv.get('doc:stats'), editors: [] }, now);
+      update = null;
+      this.compact(weight);
+    } catch (cause) { console.error('Could not rebuild the board document:', cause); }
+    kv.delete('compact:trying');
+  }
+
+  // The document's weight when it should be rebuilt now, while the room starts (cloud/compact.mjs); null to leave it.
+  rebuildDue(storedBytes, now = Date.now()) {
+    const kv = this.ctx.storage.kv;
+    if (!kv.get('compact:first')) kv.put('compact:first', now);
+    if (kv.get('compact:trying')) {
+      kv.delete('compact:trying'); kv.put('compact:hold', now + diedWait);
+      this.tellOwner({ source: 'site', kind: 'compact_died', name: 'Пам’ять дошки', error: 'The rebuild of a board’s document did not finish: the room may have run out of memory. The next attempt is in a week.' });
+    }
+    return compactionDue({ storedBytes, sockets: this.ctx.getWebSockets().length, last: kv.get('compact:at'), hold: kv.get('compact:hold'), first: kv.get('compact:first'), tabsAt: kv.get('tabs:at'), now },
+      () => weigh(this.document, storedBytes)).weight || null;
+  }
+
+  // Replaces the loaded document with one rebuilt from its contents and raises the board's epoch. The old document is
+  // let go before the new one is built, so both never share the room's memory; the stored one is untouched until the
+  // new one has been checked against the contents, and is loaded again if anything is off.
+  compact(before) {
+    const kv = this.ctx.storage.kv, Shared = this.document.constructor;
+    const renew = () => { this.document.awareness?.destroy(); this.document.destroy(); this.document = new Shared(); };
+    const failed = cause => {
+      console.error('Could not rebuild the board document:', cause);
+      this.tellOwner({ source: 'site', kind: 'compact_failed', name: 'Пам’ять дошки', error: `A board’s document could not be rebuilt: ${String(cause?.message || cause).slice(0, 200)}` });
+      return false;
+    };
+    let roots;
+    try { roots = takeApart(this.document); } catch (cause) { return failed(cause); }
+    renew();
+    let update;
+    const epoch = (kv.get('doc:epoch') || 0) + 1;
+    try {
+      rebuild(this.document, roots);
+      if (!holds(this.document, roots)) throw new Error('The rebuilt document differs from the board.');
+      update = encodeStateAsUpdate(this.document);
+      this.ctx.storage.transactionSync(() => { this.storeUpdate(update); kv.put('doc:epoch', epoch); });
+    } catch (cause) { renew(); applyUpdate(this.document, this.storedUpdate()); return failed(cause); }
+    // Tabs attached through a rebuild (a board close to the limit does not wait for them) hold the old document. One
+    // that cannot be told still has the old epoch in its state, which is checked on everything it sends.
+    for (const connection of this.getConnections()) { try { this.turnAway(connection, epoch); } catch (cause) { console.error('Could not turn a tab away:', cause); } }
+    const after = memoryEstimate(structCount(this.document), update.length);
+    // Only a board the owner was warned about is worth a message; the rest are rebuilt in silence.
+    if (before.bytes >= warnBytes) this.tellOwner({ source: 'notice', kind: 'board_compacted', name: 'Пам’ять дошки', error: `A board’s document was rebuilt without its edit history: about ${megabytes(before.bytes)} → ${megabytes(after)} MiB in memory.`,
+      facts: { records: `${before.structs} → ${structCount(this.document)}`, epoch } });
+    return true;
+  }
+
+  // A tab that holds the document of an earlier epoch would merge all of its history back (cloud/compact.mjs): nothing
+  // it sends is read, and it is told to open the board anew. A tab from before epochs does not know that message; the
+  // close code it does know keeps it from knocking again while nobody looks at it.
+  turnAway(connection, epoch) {
+    const known = !connection.state?.legacy;
+    connection.setState(state => ({ ...state, stale: true, role: 'view' }));
+    try { if (known) this.sendCustomMessage(connection, JSON.stringify({ type: 'renewed', epoch })); } catch {}
+    try { connection.close(known ? 4410 : 4429, 'Board document renewed'); } catch {}
+  }
+
+  // When a tab was last on the board, noted at most every five minutes. A room that was stopped abruptly finds no
+  // sockets at its next start; this is how it knows people were working a moment ago.
+  tabSeen(now = Date.now()) {
+    if (now - (this.tabsNoted || 0) < 5 * 60 * 1000) return;
+    const kv = this.ctx.storage.kv;
+    this.tabsNoted = now;
+    if (now - (kv.get('tabs:at') || 0) >= 5 * 60 * 1000) kv.put('tabs:at', now);
+  }
+
+  // What the site owner should hear about this board (cloud/alerts.mjs); the message carries only the board's ID.
+  tellOwner(problem) {
+    this.ctx.waitUntil(Promise.resolve().then(() => this.directory().reportProblem({ ...problem, board: this.name })).catch(cause => console.error('Could not report a problem:', cause)));
+  }
+
+  // The owner hears when a board takes half of what a room can hold, at most once a day, and whether a rebuild will help.
+  warnOfSize(storedBytes, nodes, now = Date.now()) {
+    const kv = this.ctx.storage.kv;
+    if (memoryEstimate(structCount(this.document), storedBytes) < warnBytes || now - (kv.get('size:warned') || 0) < 24 * 60 * 60 * 1000) return;
+    kv.put('size:warned', now);
+    const weight = weigh(this.document, storedBytes), helps = worthRebuilding(weight);
+    this.tellOwner({ source: 'warning', kind: 'board_size', name: 'Пам’ять дошки', error: `A board takes about ${megabytes(weight.bytes)} MiB of the 128 MiB a room has. ${helps ? 'It will be rebuilt without its edit history once nobody is on it.' : 'Little of that is edit history, so a rebuild will not help.'}`,
+      facts: { nodes, records: weight.structs, history: `${Math.round(100 * weight.dead / Math.max(1, weight.structs))}%`, storedMiB: megabytes(storedBytes) } });
+  }
+
+  // Writes the document's bytes in chunks; the caller holds the storage transaction.
+  storeUpdate(update) {
+    const kv = this.ctx.storage.kv, count = Math.ceil(update.length / chunkSize), stored = kv.get('doc:count') || 0;
+    for (let i = 0; i < count; i++) kv.put(`doc:${i}`, update.slice(i * chunkSize, (i + 1) * chunkSize));
+    for (let i = count; i < stored; i++) kv.delete(`doc:${i}`);
+    kv.put('doc:count', count);
   }
 
   // The document as last saved, or null for a new board.
@@ -150,6 +250,11 @@ export class BoardRoom extends YServer {
     const role = ctx.request.headers.get('x-concept-graph-role'), email = ctx.request.headers.get('x-concept-graph-email');
     let name = null;
     try { name = decodeURIComponent(ctx.request.headers.get('x-concept-graph-name') || '') || null; } catch {}
+    // A tab says which of the board's documents it holds (cloud/compact.mjs); one from before epochs says nothing.
+    const kv = this.ctx.storage.kv, epoch = kv.get('doc:epoch') || 0, given = new URL(ctx.request.url).searchParams.get('epoch');
+    if (given === null) connection.setState(state => ({ ...state, legacy: true }));
+    if (staleEpoch(given, epoch)) { this.turnAway(connection, epoch); return; }
+    this.tabSeen();
     // One person keeps at most maxTabs tabs on a board, so one account cannot fill the room with connections. The newest
     // tab wins: a tab that died without closing never locks its owner out, and the tab that lost its place stops (4429).
     const tabs = [...this.getConnections()].filter(item => item.id !== connection.id && item.state?.email === email).sort((a, b) => (a.state.at || 0) - (b.state.at || 0));
@@ -158,7 +263,7 @@ export class BoardRoom extends YServer {
     connection.setState(state => ({ ...state, role: ['owner', 'edit', 'view'].includes(role) ? role : 'view', email, name, color: ctx.request.headers.get('x-concept-graph-color'), at: Date.now() }));
     super.onConnect(connection, ctx);
     // `person` is this person's number on the board: chat authors and agents carry it instead of an email.
-    this.sendCustomMessage(connection, JSON.stringify({ type: 'access', role: connection.state.role, person: this.person(email) }));
+    this.sendCustomMessage(connection, JSON.stringify({ type: 'access', role: connection.state.role, person: this.person(email), epoch }));
     // A tab that opens while someone's agent works here sees it at once, not only after the agent's next call.
     for (const activity of this.recentAgents()) this.sendCustomMessage(connection, JSON.stringify(activity));
   }
@@ -192,6 +297,8 @@ export class BoardRoom extends YServer {
 
   // Viewers send presence and app messages too, so both are bounded before anything is parsed or relayed.
   onMessage(connection, message) {
+    if (connection.state?.stale) return;
+    this.tabSeen();
     if (typeof message === 'string') { if (message.length > maxAppMessage) return; }
     else {
       const bytes = message instanceof ArrayBuffer ? new Uint8Array(message) : new Uint8Array(message.buffer, message.byteOffset, message.byteLength);
@@ -295,15 +402,12 @@ export class BoardRoom extends YServer {
     const previous = kv.get('doc:stats'), removers = [...this.editedBy.save];
     const before = !this.restoring && previous && removedMany(previous.nodes, stats.nodes) ? this.storedUpdate() : null;
     this.editedBy.save.clear();
-    const count = Math.ceil(update.length / chunkSize);
     this.ctx.storage.transactionSync(() => {
-      const stored = kv.get('doc:count') || 0;
-      for (let i = 0; i < count; i++) kv.put(`doc:${i}`, update.slice(i * chunkSize, (i + 1) * chunkSize));
-      for (let i = count; i < stored; i++) kv.delete(`doc:${i}`);
-      kv.put('doc:count', count);
+      this.storeUpdate(update);
       kv.put('doc:stats', stats);
       kv.put('version:editors', [...this.editedBy.version]);
     });
+    this.warnOfSize(update.length, stats.nodes);
     if (before) {
       try { await this.writeVersion(before, { reason: 'before-delete', stats: previous, editors: [...this.editedBy.version], by: removers, removed: previous.nodes - stats.nodes }); }
       catch (cause) { console.error('Could not keep the board before a large deletion:', cause); }
@@ -412,8 +516,11 @@ export class BoardRoom extends YServer {
     // After hibernation the room may have no awareness state to remove; tell peers this voice socket is gone anyway.
     if (Number.isSafeInteger(connection.state?.voiceId)) this.broadcastCustomMessage(JSON.stringify({ type: 'voice-left', from: connection.state.voiceId }));
     super.onClose(connection, code, reason, wasClean);
+    if (!connection.state?.stale && !this.deleted) this.ctx.storage.kv.put('tabs:at', Date.now());
     for (const ask of [...this.agentAsks.values()]) if (ask.connection === connection.id) ask.done({ error: 'The board in your browser was closed before it answered.' });
     if (this.deleted) return;
+    // A tab that was turned away changed nothing, however often it knocks.
+    if (connection.state?.stale) return;
     // y-partyserver 2.2 debounces saves but does not flush them on close.
     if (![...this.getConnections()].some(item => item.id !== connection.id)) await this.onSave();
   }

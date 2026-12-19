@@ -1,0 +1,419 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as nodeModule from 'node:module';
+import * as Y from 'yjs';
+import * as encoding from 'lib0/encoding';
+import * as syncProtocol from 'y-protocols/sync';
+import { compactEvery, compactFrom, compactionDue, diedWait, holds, legacyWait, memoryEstimate, NotRebuildable, quietFor, rebuild, staleEpoch, structCount, takeApart, urgentBytes, warnBytes, weigh } from '../cloud/compact.mjs';
+import { unpack } from '../cloud/versions.mjs';
+
+// Only the Cloudflare base class is replaced; the room and Yjs run for real against an in-memory store and bucket.
+let BoardRoom;
+if (nodeModule.registerHooks) {
+  const hooks = nodeModule.registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier !== 'cloudflare:workers') return nextResolve(specifier, context);
+      return { url: 'data:text/javascript,' + encodeURIComponent('export const env = {}; export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }'), shortCircuit: true };
+    }
+  });
+  try { ({ BoardRoom } = await import('../cloud/worker.mjs')); }
+  finally { hooks.deregister(); }
+}
+const runtimeTest = nodeModule.registerHooks ? test : test.skip;
+const hour = 60 * 60 * 1000, day = 24 * hour, mb = 1024 * 1024;
+
+// A board as people leave it: every card moved many times, some removed. Each move leaves two dead records behind.
+function busyBoard(doc, { cards = 600, moves = 8, text = 'x'.repeat(1800) } = {}) {
+  const nodes = doc.getMap('nodes');
+  doc.transact(() => {
+    for (let index = 0; index < cards; index++) {
+      const node = new Y.Map(), data = new Y.Map();
+      nodes.set(`n${index}`, node);
+      node.set('type', 'text'); node.set('x', 0); node.set('y', 0); node.set('page', 'page-1'); node.set('data', data);
+      data.set('text', `${index} ${text}`);
+    }
+  });
+  for (let move = 1; move <= moves; move++) doc.transact(() => { for (const node of nodes.values()) { node.set('x', move); node.set('y', -move); } });
+  doc.transact(() => { for (let index = 0; index < cards; index += 10) nodes.delete(`n${index}`); });
+  doc.getMap('runs').set('r1', { id: 'r1', status: 'completed', outputIds: ['a', 'b'], settings: { requested: { imageSize: '2K' } } });
+  doc.getMap('edges').set('e1', { source: 'n1', target: 'n2' });
+  doc.getMap('meta').set('libraryCopied', true);
+}
+const contents = doc => { for (const name of ['nodes', 'edges', 'groups', 'pages', 'sections', 'templates', 'runs', 'meta']) doc.getMap(name); return doc.toJSON(); };
+
+test('a rebuilt document holds the same board, shared types and odd values included, and none of its history', () => {
+  const doc = new Y.Doc(), fresh = new Y.Doc();
+  busyBoard(doc, { cards: 40, moves: 5 });
+  const odd = new Y.Map(), list = new Y.Array(), words = new Y.Text();
+  doc.getMap('groups').set('g1', odd);
+  odd.set('nodeIds', list); list.push(['n1', 'n2']); list.push([new Y.Map([['deep', 1]])]);
+  odd.set('title', words); words.insert(0, 'bold plain'); words.format(0, 4, { bold: true });
+  odd.set('missing', undefined); odd.set('nan', NaN); odd.set('bytes', new Uint8Array([1, 2, 255])); odd.set('2', 'second'); odd.set('1', 'first');
+  odd.set('nested', { b: 1, a: [null, { c: undefined }], '': 'empty key' });
+  odd.set('gone', 'x'); odd.delete('gone');
+  const before = weigh(doc, Y.encodeStateAsUpdate(doc).length), expected = contents(doc);
+  assert.ok(before.dead > before.structs / 2);
+
+  const roots = takeApart(doc);
+  assert.equal(holds(doc, roots), true);
+  rebuild(fresh, roots);
+  assert.equal(holds(fresh, roots), true);
+  assert.deepEqual(contents(fresh), expected);
+  const group = fresh.getMap('groups').get('g1'), node = fresh.getMap('nodes').get('n1');
+  assert.ok(node instanceof Y.Map && node.get('data') instanceof Y.Map && group.get('nodeIds') instanceof Y.Array && group.get('nodeIds').get(2) instanceof Y.Map && group.get('title') instanceof Y.Text);
+  assert.deepEqual(group.get('title').toDelta(), [{ insert: 'bold', attributes: { bold: true } }, { insert: ' plain' }]);
+  assert.deepEqual([...group.keys()], [...odd.keys()]);
+  assert.ok(group.has('missing') && group.get('missing') === undefined && Number.isNaN(group.get('nan')) && !group.has('gone'));
+  assert.deepEqual([...group.get('bytes')], [1, 2, 255]);
+  // One author wrote it once: no dead records, and far fewer of them.
+  const after = weigh(fresh, Y.encodeStateAsUpdate(fresh).length);
+  assert.equal(after.dead, 0); assert.equal(fresh.store.clients.size, 1);
+  assert.ok(after.structs < before.structs / 2 && after.bytes < before.bytes);
+  assert.equal(structCount(fresh), after.structs); assert.equal(memoryEstimate(after.structs, 10), after.structs * 175 + 40);
+
+  // Any difference is noticed: a changed value, a missing or an extra entry, something at another root.
+  fresh.getMap('nodes').get('n1').get('data').set('text', 'other');
+  assert.equal(holds(fresh, roots), false);
+  const again = () => { const copy = new Y.Doc(); rebuild(copy, roots); return copy; };
+  const less = again(); less.getMap('edges').delete('e1'); assert.equal(holds(less, roots), false);
+  const more = again(); more.getMap('runs').set('r2', {}); assert.equal(holds(more, roots), false);
+  const elsewhere = again(); elsewhere.getArray('extra').push([1]); assert.equal(holds(elsewhere, roots), false);
+  const typed = again(); typed.getMap('groups').get('g1').set('nodeIds', ['n1', 'n2', { deep: 1 }]); assert.equal(holds(typed, roots), false);
+});
+
+test('a document with anything the board does not keep is never rebuilt', () => {
+  const unknown = new Y.Doc(); unknown.getMap('nodes').set('n', 1); unknown.getArray('comments').push(['hello']);
+  assert.throws(() => takeApart(unknown), NotRebuildable);
+  const list = new Y.Doc(); list.getArray('nodes').push([1]);
+  assert.throws(() => takeApart(Object.assign(new Y.Doc(), {}) && (() => { const loaded = new Y.Doc(); Y.applyUpdate(loaded, Y.encodeStateAsUpdate(list)); return loaded; })()), NotRebuildable);
+  const xml = new Y.Doc(); xml.getMap('nodes').set('n', new Y.XmlFragment());
+  assert.throws(() => takeApart(xml), NotRebuildable);
+  const embedded = new Y.Doc(), text = new Y.Text(); embedded.getMap('nodes').set('n', text); text.insertEmbed(0, new Y.Map());
+  assert.throws(() => takeApart(embedded), NotRebuildable);
+  // A root that was only ever named holds nothing and is no obstacle.
+  const named = new Y.Doc(); named.getMap('nodes').set('n', 1); named.getText('document');
+  assert.deepEqual(takeApart(named).map(([name, entries]) => [name, entries.length]), [['nodes', 1]]);
+});
+
+test('a rebuild waits for real history, a day since the last, an empty and quiet room and old tabs to be gone', () => {
+  const now = 100 * day, heavy = () => ({ structs: 1000, dead: 600, bytes: 20 * mb }), facts = { storedBytes: 2 * mb, sockets: 0, last: now - 2 * day, first: now - 5 * day, tabsAt: now - 2 * hour, now };
+  let weighed = 0;
+  const due = (extra, weight = heavy) => compactionDue({ ...facts, ...extra }, () => { weighed++; return weight(); });
+  assert.deepEqual(due({}), { weight: heavy() });
+  assert.deepEqual(due({ last: undefined, tabsAt: undefined, hold: now }), { weight: heavy() });
+  // A small board and one rebuilt lately are not even weighed.
+  weighed = 0;
+  assert.equal(due({ storedBytes: compactFrom - 1 }).wait, 'small');
+  assert.equal(due({ last: now - compactEvery + 1 }).wait, 'rebuilt recently');
+  assert.equal(due({ hold: now + 1 }).wait, 'rebuilt recently');
+  assert.equal(weighed, 0);
+  assert.equal(due({}, () => ({ structs: 1000, dead: 249, bytes: 200 * mb })).wait, 'little history');
+  assert.ok(due({}, () => ({ structs: 1000, dead: 250, bytes: 20 * mb })).weight);
+  assert.equal(due({ sockets: 1 }).wait, 'tabs are attached');
+  assert.equal(due({ tabsAt: now - quietFor + 1 }).wait, 'tabs were here a moment ago');
+  assert.equal(due({ first: now - legacyWait + 1 }).wait, 'old tabs may return');
+  assert.equal(due({ first: undefined }).wait, 'old tabs may return');
+  // A board close to the room's limit waits for none of them, only for a day since the last attempt.
+  const urgent = () => ({ structs: 1000, dead: 600, bytes: urgentBytes });
+  assert.deepEqual(due({ sockets: 3, tabsAt: now, first: now }, urgent), { weight: urgent(), urgent: true });
+  assert.equal(due({ last: now - hour }, urgent).wait, 'rebuilt recently');
+  assert.equal(due({}, () => ({ structs: 1000, dead: 200, bytes: urgentBytes })).wait, 'little history');
+  assert.ok(warnBytes < urgentBytes && urgentBytes < 128 * mb && diedWait > compactEvery);
+});
+
+test('a tab may sync only with the document it holds: none yet, or the one of this epoch', () => {
+  // [what the tab sends, the board's epoch, refused]
+  for (const [given, epoch, stale] of [[null, 0, false], [null, 1, true], ['new', 0, false], ['new', 7, false], ['0', 0, false], ['3', 3, false], ['2', 3, true], ['4', 3, true], ['0', 1, true],
+    ['', 0, true], ['1e0', 1, true], ['-1', 0, true], ['01', 1, false], ['1.0', 1, true], ['NaN', 0, true], ['12345678901', 0, true]]) assert.equal(staleEpoch(given, epoch), stale, `${given} at ${epoch}`);
+});
+
+function bucket() {
+  const objects = new Map();
+  return { objects,
+    async put(key, body, { customMetadata = {} } = {}) { objects.set(key, { key, body: new Uint8Array(body), customMetadata, uploaded: new Date() }); },
+    async get(key) { const object = objects.get(key); return object ? { ...object, arrayBuffer: async () => object.body.slice().buffer } : null; },
+    async list({ prefix }) { return { objects: [...objects.values()].filter(object => object.key.startsWith(prefix)), truncated: false }; },
+    async delete(keys) { for (const key of [keys].flat()) objects.delete(key); },
+  };
+}
+function connection() {
+  return { id: crypto.randomUUID(), readyState: 1, state: null, sent: [], closed: null,
+    setState(update) { this.state = typeof update === 'function' ? update(this.state) : update; return this.state; },
+    send(message) { this.sent.push(message); }, close(code, reason) { this.closed = [code, reason]; } };
+}
+const custom = socket => socket.sent.filter(message => typeof message === 'string').map(message => JSON.parse(message.slice(6)));
+const syncUpdate = doc => { const encoder = encoding.createEncoder(); encoding.writeVarUint(encoder, 0); syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(doc)); return encoding.toUint8Array(encoder); };
+
+// One board's storage and bucket, opened as often as a test likes: each `open` is the room starting again.
+function board(t) {
+  const values = new Map(), files = bucket(), told = [], state = { sockets: [], synced: 0 };
+  const storage = { kv: { get: key => values.get(key), put: (key, value) => values.set(key, structuredClone(value)), delete: key => values.delete(key) }, transactionSync: callback => { if (state.diskAway) throw new Error('disk is away'); return callback(); },
+    get: async key => values.get(key), put: async (key, value) => { values.set(key, value); }, getAlarm: async () => null, setAlarm: async () => {}, deleteAll: async () => values.clear(), sync: async () => { state.synced++; } };
+  const directory = { updateBoardStats() {}, libraryFor: async () => [], reportProblem: async problem => { told.push(problem); } };
+  const open = async before => {
+    const pending = [], room = new BoardRoom({ storage, id: { name: 'board-1' }, waitUntil: promise => pending.push(promise), blockConcurrencyWhile: callback => callback(), getWebSockets: () => state.sockets },
+      { FILES: files, Directory: { idFromName: name => name, get: () => directory } });
+    room.getConnections = () => state.sockets;
+    before?.(room);
+    await room.onStart();
+    await Promise.all(pending);
+    t.after(() => { room.deleted = true; room.document.destroy(); });
+    return room;
+  };
+  const connect = (room, epoch) => {
+    const socket = connection();
+    room.onConnect(socket, { request: new Request(`http://localhost/parties/board-room/board-1?_pk=${socket.id}${epoch === undefined ? '' : `&epoch=${epoch}`}`, { headers: { 'x-concept-graph-role': 'edit', 'x-concept-graph-email': `${socket.id}@mail.example` } }) });
+    return socket;
+  };
+  const storedBytes = () => { let size = 0; for (let index = 0; index < (values.get('doc:count') || 0); index++) size += values.get(`doc:${index}`).length; return size; };
+  // Three days and a quiet hour have passed since this code first opened the board.
+  const settle = () => { values.set('compact:first', Date.now() - legacyWait - hour); values.set('tabs:at', Date.now() - quietFor - 1000); };
+  return { values, files, told, state, open, connect, storedBytes, settle };
+}
+
+runtimeTest('a room that starts quiet and empty rebuilds a board heavy with history and keeps the old one as a version', async t => {
+  const { values, files, told, state, open, storedBytes, settle } = board(t), start = Date.now();
+  const first = await open();
+  busyBoard(first.document);
+  await first.onSave();
+  // Loading merges some neighbouring dead records, so the board is weighed as the room finds it at its next start.
+  const asStored = room => { const doc = new Y.Doc(); Y.applyUpdate(doc, room.storedUpdate()); t.after(() => doc.destroy()); return doc; };
+  const expected = contents(first.document), bloated = storedBytes(), before = weigh(asStored(first), bloated);
+  assert.ok(bloated >= compactFrom && before.dead > before.structs / 2);
+  assert.equal(values.get('doc:epoch'), undefined);
+  files.objects.clear();
+
+  // Not while old tabs may still return: this code has known the board for a moment only.
+  const early = await open();
+  assert.ok(values.get('compact:first') >= start);
+  assert.equal(values.get('doc:epoch'), undefined); assert.equal(weigh(early.document, bloated).dead, before.dead); assert.equal(files.objects.size, 0);
+  // Not while a tab is attached, awake or asleep.
+  settle();
+  state.sockets = [connection()];
+  await open();
+  assert.equal(values.get('doc:epoch'), undefined);
+  // Not within an hour of a tab joining or leaving: whoever lost their connection for a moment keeps what they did.
+  state.sockets = []; values.set('tabs:at', Date.now() - quietFor + 60000);
+  await open();
+  assert.equal(values.get('doc:epoch'), undefined); assert.equal(values.get('compact:at'), undefined); assert.equal(state.synced, 0);
+
+  settle();
+  const rebuilt = await open();
+  assert.equal(values.get('doc:epoch'), 1);
+  assert.deepEqual(contents(rebuilt.document), expected);
+  const after = weigh(rebuilt.document, storedBytes());
+  assert.equal(after.dead, 0); assert.ok(after.structs < before.structs / 2 && storedBytes() < bloated);
+  assert.ok(rebuilt.document.getMap('nodes').get('n1').get('data') instanceof Y.Map && rebuilt.document.awareness);
+  // The attempt was on disk before the work, and is no longer open.
+  assert.equal(state.synced, 1); assert.ok(values.get('compact:at') >= start); assert.equal(values.has('compact:trying'), false);
+  // What is stored is the rebuilt document, whole.
+  const stored = new Y.Doc(); Y.applyUpdate(stored, rebuilt.storedUpdate());
+  assert.deepEqual(contents(stored), expected); assert.equal(weigh(stored, 0).dead, 0);
+  // The board as it was is among its versions (the day's backup was taken at its first save).
+  const kept = [...files.objects.values()];
+  assert.deepEqual(kept.map(object => [object.key.split('/')[0], object.customMetadata.reason]), [['versions', 'auto']]);
+  const old = new Y.Doc(); Y.applyUpdate(old, await unpack(kept.find(object => object.key.startsWith('versions/')).body));
+  assert.deepEqual(contents(old), expected); assert.equal(weigh(old, 0).dead, before.dead);
+  // A board that was far from the limit is rebuilt in silence.
+  assert.deepEqual(told, []);
+
+  // Edits after a rebuild are saved and loaded as ever, and the next start leaves a fresh document alone.
+  rebuilt.document.getMap('nodes').get('n1').set('x', 500);
+  await rebuilt.onSave();
+  values.delete('compact:at');
+  const next = await open();
+  assert.equal(next.document.getMap('nodes').get('n1').get('x'), 500); assert.equal(values.get('doc:epoch'), 1); assert.equal(told.length, 0);
+});
+
+runtimeTest('a board that cannot be rebuilt opens as it is, and the owner hears why once a day at most', async t => {
+  const { values, files, told, open, settle } = board(t);
+  const first = await open();
+  busyBoard(first.document);
+  first.document.getArray('comments').push(['kept elsewhere']);
+  await first.onSave();
+  const expected = contents(first.document), dead = (() => { const doc = new Y.Doc(); Y.applyUpdate(doc, first.storedUpdate()); return weigh(doc, 0).dead; })();
+  settle();
+  const second = await open();
+  assert.equal(values.get('doc:epoch'), undefined);
+  second.document.getArray('comments');
+  assert.deepEqual(contents(second.document), expected); assert.deepEqual(second.document.getArray('comments').toArray(), ['kept elsewhere']); assert.equal(weigh(second.document, 0).dead, dead);
+  assert.deepEqual(told.map(({ source, kind, error }) => [source, kind, error]), [['site', 'compact_failed', 'A board’s document could not be rebuilt: Unknown root comments.']]);
+  assert.equal(values.has('compact:trying'), false);
+  // It is not tried again at every start.
+  const versions = files.objects.size;
+  await open();
+  assert.equal(told.length, 1); assert.equal(files.objects.size, versions);
+});
+
+runtimeTest('a rebuild that never finished is not repeated at the next start; the owner hears and it waits a week', async t => {
+  const { values, files, told, open, settle } = board(t);
+  const first = await open();
+  busyBoard(first.document);
+  await first.onSave();
+  settle();
+  // The room went down in the middle of an attempt: its record is all that is left of it.
+  const at = Date.now() - 2 * day;
+  values.set('compact:at', at); values.set('compact:trying', at);
+  const versions = files.objects.size, second = await open();
+  assert.equal(values.get('doc:epoch'), undefined); assert.equal(files.objects.size, versions); assert.ok(weigh(second.document, 0).dead > 0);
+  assert.deepEqual(told.map(({ source, kind, board }) => [source, kind, board]), [['site', 'compact_died', 'board-1']]);
+  assert.equal(values.has('compact:trying'), false);
+  assert.ok(Math.abs(values.get('compact:hold') - Date.now() - diedWait) < 5000);
+  await open();
+  assert.equal(values.get('doc:epoch'), undefined); assert.equal(told.length, 1);
+  // A week on it is tried again.
+  values.set('compact:hold', Date.now() - 1);
+  await open();
+  assert.equal(values.get('doc:epoch'), 1); assert.deepEqual(told.map(problem => problem.kind), ['compact_died']);
+  // A version that cannot be kept stops the attempt before anything is touched.
+  values.delete('compact:at'); values.set('doc:epoch', 0);
+  const again = await open();
+  busyBoard(again.document, { cards: 600, moves: 8, text: 'y'.repeat(1800) });
+  await again.onSave();
+  values.delete('compact:at'); settle();
+  files.put = async () => { throw new Error('bucket is away'); };
+  const kept = await open();
+  assert.equal(values.get('doc:epoch'), 0); assert.ok(weigh(kept.document, 0).dead > 0); assert.equal(values.has('compact:trying'), false);
+});
+
+runtimeTest('a board close to the room’s limit is rebuilt under open tabs, and each is told to open it anew', async t => {
+  const { values, told, state, open, connect, settle } = board(t);
+  const first = await open();
+  busyBoard(first.document);
+  await first.onSave();
+  settle();
+  // Two tabs are attached when the room starts: one from before epochs, one that follows them.
+  const old = connection(), current = connection();
+  old.state = { role: 'edit', email: 'old@mail.example', legacy: true }; current.state = { role: 'owner', email: 'current@mail.example' };
+  state.sockets = [old, current];
+  await open();
+  assert.equal(values.get('doc:epoch'), undefined); assert.equal(old.closed, null);
+  // The same board weighed as close to the limit: the room's own start rebuilds it under both.
+  let pressed;
+  const room = await open(starting => { const due = starting.rebuildDue.bind(starting); starting.rebuildDue = (...given) => { due(...given); return pressed = { ...weigh(starting.document, 0), bytes: urgentBytes }; }; });
+  assert.equal(values.get('doc:epoch'), 1); assert.equal(weigh(room.document, 0).dead, 0);
+  assert.deepEqual([old.state.stale, old.state.role, old.closed, custom(old)], [true, 'view', [4429, 'Board document renewed'], []]);
+  assert.deepEqual([current.state.stale, current.state.role, current.closed, custom(current)], [true, 'view', [4410, 'Board document renewed'], [{ type: 'renewed', epoch: 1 }]]);
+  // The owner was warned about a board this heavy, so hears that it is done: the board's ID and no name.
+  assert.deepEqual(told.map(({ source, kind, board }) => [source, kind, board]), [['notice', 'board_compacted', 'board-1']]);
+  assert.match(told[0].error, /^A board’s document was rebuilt without its edit history: about 96 → \d+ MiB in memory\.$/);
+  assert.deepEqual(told[0].facts, { records: `${pressed.structs} → ${structCount(room.document)}`, epoch: 1 });
+  // A tab that was turned away changed nothing: its leaving neither saves the board nor counts as a tab having been here.
+  let saves = 0; room.onSave = async () => { saves++; };
+  const before = values.get('tabs:at');
+  state.sockets = [];
+  await room.onClose(current, 4410, 'Board document renewed', true); await room.onClose(old, 4429, 'Board document renewed', true);
+  assert.equal(values.get('tabs:at'), before); assert.equal(saves, 0);
+  const back = connect(room, 'new');
+  assert.equal(back.closed, null);
+  await room.onClose(back, 1000, '', true);
+  assert.ok(values.get('tabs:at') > before); assert.equal(saves, 1);
+});
+
+runtimeTest('people at work keep a board from being rebuilt when its room is stopped under them', async t => {
+  const { values, state, open, connect, settle } = board(t);
+  const first = await open();
+  busyBoard(first.document);
+  await first.onSave();
+  settle();
+  // A tab joined long ago and has been attached since; what it sends shows that it is still here.
+  const tab = connect(first, 'new'), edit = new Y.Doc(); t.after(() => edit.destroy());
+  settle(); first.tabsNoted = 0;
+  edit.getMap('meta').set('touched', 1);
+  first.onMessage(tab, syncUpdate(edit));
+  const seen = values.get('tabs:at');
+  assert.ok(Date.now() - seen < 5000);
+  // Noted at most every five minutes, however much arrives.
+  values.set('tabs:at', 1); first.onMessage(tab, syncUpdate(edit));
+  assert.equal(values.get('tabs:at'), 1);
+  first.tabsNoted = 0; values.set('tabs:at', seen - 6 * 60 * 1000); first.onMessage(tab, syncUpdate(edit));
+  assert.ok(values.get('tabs:at') >= seen);
+  await first.onSave();
+  // The room is stopped without a word (a new release, a reset): no socket is left, nothing was closed.
+  state.sockets = [];
+  await open();
+  assert.equal(values.get('doc:epoch'), undefined); assert.equal(values.get('compact:at'), undefined);
+  // The same start after a quiet hour does rebuild.
+  values.set('tabs:at', Date.now() - quietFor - 1000);
+  await open();
+  assert.equal(values.get('doc:epoch'), 1);
+});
+
+runtimeTest('a rebuilt document that cannot be stored is dropped: the room carries on with the board as it was', async t => {
+  const { values, told, state, open, settle } = board(t);
+  const first = await open();
+  busyBoard(first.document);
+  await first.onSave();
+  const expected = contents(first.document);
+  settle();
+  state.diskAway = true;
+  const room = await open();
+  state.diskAway = false;
+  assert.equal(values.get('doc:epoch'), undefined); assert.equal(values.has('compact:trying'), false);
+  assert.deepEqual(contents(room.document), expected); assert.ok(weigh(room.document, 0).dead > 0);
+  assert.deepEqual(told.map(({ kind, error }) => [kind, error]), [['compact_failed', 'A board’s document could not be rebuilt: disk is away']]);
+  // What the room holds is the stored document itself, so edits go on merging with it.
+  room.document.getMap('nodes').get('n1').set('x', 77);
+  await room.onSave();
+  const again = await open();
+  assert.equal(again.document.getMap('nodes').get('n1').get('x'), 77);
+});
+
+runtimeTest('after a rebuild only tabs holding the new document may sync; the rest are told to open the board anew', async t => {
+  const { values, open, connect, settle } = board(t);
+  const first = await open();
+  // Before any rebuild every tab is let in, and the room notes that a tab was here.
+  const legacy = connect(first), fresh = connect(first, 'new'), current = connect(first, 0);
+  assert.deepEqual([legacy, fresh, current].map(socket => [socket.closed, socket.state.legacy, custom(socket).find(message => message.type === 'access')?.epoch]), [[null, true, 0], [null, undefined, 0], [null, undefined, 0]]);
+  assert.ok(Date.now() - values.get('tabs:at') < 5000);
+  assert.equal(connect(first, 1).closed?.[0], 4410);
+
+  busyBoard(first.document);
+  await first.onSave();
+  settle();
+  const room = await open();
+  assert.equal(values.get('doc:epoch'), 1);
+  const before = Y.encodeStateAsUpdate(room.document).length, seen = values.get('tabs:at');
+  // A tab that holds the old document: told why, closed, and nothing it sends is read.
+  const held = new Y.Doc(); t.after(() => held.destroy());
+  Y.applyUpdate(held, Y.encodeStateAsUpdate(first.document)); held.getMap('nodes').set('late', 'edit made while away');
+  for (const socket of [connect(room, 0), connect(room, 2), connect(room, 'old')]) {
+    assert.deepEqual(custom(socket), [{ type: 'renewed', epoch: 1 }]);
+    assert.deepEqual(socket.closed, [4410, 'Board document renewed']);
+    assert.deepEqual([socket.state.stale, socket.state.role, socket.state.email], [true, 'view', undefined]);
+    assert.equal(socket.sent.length, 1);
+    room.onMessage(socket, syncUpdate(held)); room.onMessage(socket, '__YPS:{"type":"chat-send","text":"hi"}');
+  }
+  // One from before epochs gets the close code it knows, which parks it while nobody looks at it.
+  const stuck = connect(room);
+  assert.deepEqual([stuck.closed, stuck.sent, stuck.state.stale], [[4429, 'Board document renewed'], [], true]);
+  room.onMessage(stuck, syncUpdate(held));
+  assert.equal(room.document.getMap('nodes').has('late'), false); assert.equal(Y.encodeStateAsUpdate(room.document).length, before);
+  assert.equal(values.get('tabs:at'), seen);
+  // A tab that has just opened, or one that synced in this epoch, works as ever.
+  const opened = connect(room, 'new'), back = connect(room, 1);
+  assert.deepEqual([opened, back].map(socket => [socket.closed, socket.state.stale, custom(socket).find(message => message.type === 'access')?.epoch]), [[null, undefined, 1], [null, undefined, 1]]);
+  const tab = new Y.Doc(); t.after(() => tab.destroy());
+  tab.getMap('nodes').set('new', 'from a current tab');
+  room.onMessage(back, syncUpdate(tab));
+  assert.equal(room.document.getMap('nodes').get('new'), 'from a current tab');
+});
+
+runtimeTest('the owner hears once a day of a board that takes half of a room’s memory', async t => {
+  const { told, open } = board(t);
+  const room = await open(), now = Date.now();
+  room.document.getMap('nodes').set('n', 1);
+  room.warnOfSize(warnBytes / 4 - 1000, 1, now); await null;
+  assert.equal(told.length, 0);
+  room.warnOfSize(20 * mb, 4935, now); room.warnOfSize(21 * mb, 4935, now + day - 1);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(told, [{ source: 'warning', kind: 'board_size', name: 'Пам’ять дошки', error: 'A board takes about 80 MiB of the 128 MiB a room has. Little of that is edit history, so a rebuild will not help.',
+    facts: { nodes: 4935, records: structCount(room.document), history: '0%', storedMiB: 20 }, board: 'board-1' }]);
+  // A day on it is said again; by then most of the board is leftovers of edits.
+  for (let move = 0; move < 6; move++) room.document.getMap('nodes').set('n', move);
+  room.warnOfSize(21 * mb, 4935, now + day);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(told.length, 2);
+  assert.equal(told[1].error, 'A board takes about 84 MiB of the 128 MiB a room has. It will be rebuilt without its edit history once nobody is on it.');
+  assert.ok(/^\d+%$/.test(told[1].facts.history) && parseInt(told[1].facts.history) >= 25);
+});

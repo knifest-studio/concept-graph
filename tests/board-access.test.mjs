@@ -307,9 +307,9 @@ runtimeTest('the room ignores a viewer’s document updates but keeps their pres
     return socket;
   };
   const viewer = connect('view', 'viewer@mail.example'), unknown = connect('admin', 'odd@mail.example'), missing = connect();
-  assert.deepEqual([viewer.state, unknown.state, missing.state].map(({ at, ...state }) => state), [{ role: 'view', email: 'viewer@mail.example', name: null, color: null }, { role: 'view', email: 'odd@mail.example', name: null, color: null }, { role: 'view', email: null, name: null, color: null }]);
+  assert.deepEqual([viewer.state, unknown.state, missing.state].map(({ at, ...state }) => state), [{ legacy: true, role: 'view', email: 'viewer@mail.example', name: null, color: null }, { legacy: true, role: 'view', email: 'odd@mail.example', name: null, color: null }, { legacy: true, role: 'view', email: null, name: null, color: null }]);
   // Each tab hears its role and the number its person is known by on this board.
-  assert.deepEqual([viewer, unknown, missing].map(socket => JSON.parse(socket.sent.at(-1).slice(6))), [{ type: 'access', role: 'view', person: 1 }, { type: 'access', role: 'view', person: 2 }, { type: 'access', role: 'view', person: null }]);
+  assert.deepEqual([viewer, unknown, missing].map(socket => JSON.parse(socket.sent.at(-1).slice(6))), [{ type: 'access', role: 'view', person: 1, epoch: 0 }, { type: 'access', role: 'view', person: 2, epoch: 0 }, { type: 'access', role: 'view', person: null, epoch: 0 }]);
   for (const socket of [viewer, unknown, missing]) { boardRoom.handleMessage(socket, update); boardRoom.handleMessage(socket, step2); }
   assert.equal(boardRoom.document.getMap('nodes').size, 0);
   // A viewer still receives the board and shares their cursor.
