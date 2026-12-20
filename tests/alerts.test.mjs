@@ -5,7 +5,7 @@ import { startChat, waitForStart } from '../scripts/telegram-alerts.mjs';
 
 const minute = 60000;
 const failure = (extra = {}) => ({ source: 'generation', kind: 'upstream', name: 'gpt-image-2.5-flare', error: 'GPT Image returned more than the board can hold (over 2 MB). Try a smaller size.',
-  facts: { answer: 'envelope', key: 'encrypted_edit_state', held: 2521779 }, board: 'f28fc72f-2c0c-44ad-8bd9-b12ea0d59191', run: '86cfefce-ad82-421d-b5fe-4cd66554c107', person: 'Lead', ...extra });
+  facts: { answer: 'envelope', key: 'encrypted_edit_state', held: 2521779 }, board: '12345678-0000-4000-8000-000000000000', run: '87654321-0000-4000-8000-000000000000', person: 'Lead', ...extra });
 function alerts(ok = () => true) { const sent = []; return { sent, alerts: new ProblemAlerts({ send: async text => { if (!ok(sent.length)) return false; sent.push(text); return true; } }) }; }
 
 test('a person’s own prompt or references are not the site’s problem; an empty answer counts only in a run', () => {
@@ -19,7 +19,7 @@ test('the first failure of a kind reaches the owner at once, with what failed an
   const { sent, alerts: gathered } = alerts();
   assert.equal(await gathered.report(failure(), 1000), true);
   assert.equal(sent[0], ['🔴 gpt-image-2.5-flare · невдала генерація', 'GPT Image returned more than the board can hold (over 2 MB). Try a smaller size.',
-    'answer: envelope · key: encrypted_edit_state · held: 2521779', 'id: f28fc72f/86cfefce'].join('\n'));
+    'answer: envelope · key: encrypted_edit_state · held: 2521779', 'id: 12345678/87654321'].join('\n'));
   assert.doesNotMatch(sent[0], /Lead/);
   assert.equal(await gathered.report(failure({ kind: 'refused', error: 'GPT Image declined this prompt.' }), 2000), false);
   assert.equal(await new ProblemAlerts().report(failure(), 1000), false);
@@ -43,7 +43,7 @@ test('repeats wait for one summary: how many more, for how many people and board
   assert.equal(sent[2].split('\n')[0], '🔴 gpt-image-2.5-flare · невдала генерація');
   // Another problem is not held back by this one.
   await gathered.report(failure({ name: 'gemini-nano-banana-3', error: 'Nano Banana is busy right now. Try again in a minute.', kind: 'busy', facts: undefined }), 3 * alertQuiet + 1);
-  assert.equal(sent[3], '🔴 gemini-nano-banana-3 · невдала генерація\nNano Banana is busy right now. Try again in a minute.\nid: f28fc72f/86cfefce');
+  assert.equal(sent[3], '🔴 gemini-nano-banana-3 · невдала генерація\nNano Banana is busy right now. Try again in a minute.\nid: 12345678/87654321');
 });
 
 test('an answer without an image alerts only when three pile up within a quarter of an hour', async () => {
@@ -56,11 +56,11 @@ test('an answer without an image alerts only when three pile up within a quarter
 
 test('a warning and a notice are told at once, each with its own mark, and are not counted as failures', async () => {
   const { sent, alerts: gathered } = alerts();
-  await gathered.report({ source: 'warning', kind: 'board_size', name: 'Пам’ять дошки', error: 'A board takes about 80 MiB of the 128 MiB a room has.', facts: { nodes: 4935, records: 238690, storedMiB: 11 }, board: 'f28fc72f-2c0c-44ad-8bd9-b12ea0d59191' }, 0);
-  await gathered.report({ source: 'notice', kind: 'board_compacted', name: 'Пам’ять дошки', error: 'A board’s document was rebuilt without its edit history: about 85 → 51 MiB in memory.', facts: { records: '238690 → 82260', epoch: 1 }, board: 'f28fc72f-2c0c-44ad-8bd9-b12ea0d59191' }, 1);
+  await gathered.report({ source: 'warning', kind: 'board_size', name: 'Пам’ять дошки', error: 'A board takes about 80 MiB of the 128 MiB a room has.', facts: { nodes: 4935, records: 238690, storedMiB: 11 }, board: '12345678-0000-4000-8000-000000000000' }, 0);
+  await gathered.report({ source: 'notice', kind: 'board_compacted', name: 'Пам’ять дошки', error: 'A board’s document was rebuilt without its edit history: about 85 → 51 MiB in memory.', facts: { records: '238690 → 82260', epoch: 1 }, board: '12345678-0000-4000-8000-000000000000' }, 1);
   assert.deepEqual(sent, [
-    '🟡 Пам’ять дошки · попередження\nA board takes about 80 MiB of the 128 MiB a room has.\nnodes: 4935 · records: 238690 · storedMiB: 11\nid: f28fc72f',
-    '🟢 Пам’ять дошки · зроблено\nA board’s document was rebuilt without its edit history: about 85 → 51 MiB in memory.\nrecords: 238690 → 82260 · epoch: 1\nid: f28fc72f']);
+    '🟡 Пам’ять дошки · попередження\nA board takes about 80 MiB of the 128 MiB a room has.\nnodes: 4935 · records: 238690 · storedMiB: 11\nid: 12345678',
+    '🟢 Пам’ять дошки · зроблено\nA board’s document was rebuilt without its edit history: about 85 → 51 MiB in memory.\nrecords: 238690 → 82260 · epoch: 1\nid: 12345678']);
   // Another board's warning within the quiet period waits for the summary, like any repeat.
   await gathered.report({ source: 'warning', kind: 'board_size', name: 'Пам’ять дошки', error: 'A board takes about 66 MiB of the 128 MiB a room has.', board: 'a51976fc-0000-4000-8000-000000000000' }, 2);
   assert.equal(sent.length, 2); assert.equal(gathered.next(2), alertQuiet);
