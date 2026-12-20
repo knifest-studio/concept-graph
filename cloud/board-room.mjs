@@ -1514,12 +1514,20 @@ export class BoardRoom extends YServer {
 
   // One provider call. GPT answers refused for where the call came from are sent again (gpt-image.mjs); a failed answer
   // leaves its status, codes and this room's data centre on the error, and the run's record keeps them as `failure`.
+  //
+  // A 524 is not the provider's answer: Cloudflare's network stops waiting for one after about two minutes ("the origin
+  // did not provide an HTTP response before the default 125 seconds",
+  // https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-524/, read
+  // 2026-12-20), whatever limit the room sets itself. On the busiest board all 16 such failures ended 125–127 s after
+  // they began and no single Nano Banana call ever answered later; about 1 in 100 calls with high thinking ran that long
+  // in December 2026, the rest in a minute or less. So such a call is sent once more, and nearly always passes.
   async providerCall(url, init, signal, gpt, limits) {
-    for (let attempt = 1; ; attempt++) {
+    for (let attempt = 1, gaveUp = false; ; attempt++) {
       const response = await fetch(url, { ...init, signal });
       const body = await readImageResponse(response, { ...limits, name: gpt ? 'GPT Image' : 'Nano Banana' });
       signal.throwIfAborted();
       if (response.ok) return { response, body };
+      if (response.status === 524 && !gaveUp) { gaveUp = true; continue; }
       const pause = gpt && retriesForbidden(response.status, body) ? this.retryDelays[attempt - 1] : undefined;
       if (pause !== undefined) { await abortableDelay(pause, signal); continue; }
       const failure = providerFailure(response, body, { attempts: attempt, ...(response.status === 403 ? await serverPlace() : {}) });

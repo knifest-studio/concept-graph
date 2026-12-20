@@ -582,6 +582,30 @@ runtimeTest('refusals and failures end the run with a clear message, refunding c
   assert.equal(readCloudGraph(boardRoom.document).nodes.length, seed.nodes.length);
 });
 
+runtimeTest('a call Cloudflare’s network gave up waiting on (524) is sent once more, and only once', async t => {
+  const { request, cookie, board, boardRoom, settle, directory } = cloudSetup(t);
+  const lead = await cookie('lead@studio.example');
+  const start = async () => { const { run } = await (await request(`/api/boards/${board.id}/nano`, { method: 'POST', cookie: lead, data: { nodeId: 'p' } })).json(); await settle(); return boardRoom.document.getMap('runs').get(run.id); };
+  const gaveUp = () => new Response('<html>524: A timeout occurred</html>', { status: 524, headers: { 'cf-ray': '8f00aa11bb22cc33-WAW' } });
+  let answers = [gaveUp, () => Response.json(interaction([png(200, 100)]))];
+  const calls = fakeGemini(t, () => answers.shift()());
+  let run = await start();
+  assert.deepEqual([run.status, run.count, run.failure, calls.length], ['completed', 1, undefined, 2]);
+  assert.equal(calls[1].init.body, calls[0].init.body);
+  assert.equal(directory.nanoUsage('lead@studio.example').usedToday, 1);
+  // A second 524 ends the run, with nothing counted as spent; a third call is never sent.
+  const spent = directory.nanoUsage('lead@studio.example').teamSpentUsd;
+  answers = [gaveUp, gaveUp, () => Response.json(interaction([png(200, 100)]))]; calls.length = 0;
+  run = await start();
+  assert.deepEqual([run.status, run.error, calls.length], ['failed', 'Nano Banana failed (524). Try again.', 2]);
+  assert.deepEqual(run.failure, { status: 524, json: false, ray: '8f00aa11bb22cc33-WAW', attempts: 2 });
+  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 1, teamSpentUsd: spent });
+  // Another failure after the one resend is told as it is.
+  answers = [gaveUp, () => new Response('offline', { status: 503 })]; calls.length = 0;
+  run = await start();
+  assert.deepEqual([run.status, run.error, calls.length, run.failure.attempts], ['failed', 'Nano Banana is busy right now. Try again in a minute.', 2, 2]);
+});
+
 runtimeTest('only the requester can cancel; cancelling aborts the call and its late answer adds nothing', async t => {
   const { request, cookie, board, boardRoom, settle, directory } = cloudSetup(t);
   let release;
