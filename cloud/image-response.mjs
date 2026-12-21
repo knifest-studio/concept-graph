@@ -7,6 +7,9 @@ const escapes = { 34: 34, 47: 47, 92: 92, 98: 8, 102: 12, 110: 10, 114: 13, 116:
 const malformed = () => new SyntaxError('Malformed image response JSON.');
 // Thought signatures are long opaque strings the board never reads; they stay out of the envelope.
 const skippedKeys = new Set(['signature', 'thought_signature', 'thoughtSignature']);
+// An interaction read back by its id may repeat the request it was made from, references and all. The board reads none
+// of it, so nothing under the answer's own `input` is kept or decoded.
+const unreadKeys = new Set(['input']);
 
 // `stringLimit` is for answers whose long strings the board never reads (GPT Image): one becomes "" instead of filling
 // the envelope, and `dropped` names it. Past `reserved` image bytes, `take(total)` says whether the room has the memory.
@@ -134,8 +137,9 @@ export async function scanImageResponse(stream, limit, imageLimit, tooLarge, { s
         const frame = stack.at(-1);
         if (byte === 34) {
           const key = frame?.kind === 123 && frame.expectKey;
-          const data = frame?.kind === 123 && !key && (frame.key === 'data' || frame.key === 'b64_json');
-          string = { frame, key, data, skip: frame?.kind === 123 && !key && skippedKeys.has(frame.key), stepType: frame && frame.step === frame && !key && frame.key === 'type', start: length, buffered: 0 };
+          const unread = !key && (frame?.unread || (stack.length === 1 && frame.kind === 123 && unreadKeys.has(frame.key)));
+          const data = !unread && frame?.kind === 123 && !key && (frame.key === 'data' || frame.key === 'b64_json');
+          string = { frame, key, data, skip: unread || (frame?.kind === 123 && !key && skippedKeys.has(frame.key)), stepType: frame && frame.step === frame && !key && frame.key === 'type', start: length, buffered: 0 };
           string.plain = !!frame && !key && !data && !string.skip && !string.stepType;
           if (!data) append(byte);
           continue;
@@ -143,7 +147,7 @@ export async function scanImageResponse(stream, limit, imageLimit, tooLarge, { s
         append(byte);
         if (byte === 123 || byte === 91) {
           if (stack.length >= 64) throw malformed();
-          const child = { kind: byte, expectKey: byte === 123, step: frame?.step };
+          const child = { kind: byte, expectKey: byte === 123, step: frame?.step, unread: frame?.unread || (stack.length === 1 && frame.kind === 123 && unreadKeys.has(frame.key)) };
           if (byte === 91 && stack.length === 1 && frame?.key === 'steps') child.steps = true;
           if (byte === 123 && frame?.steps) { child.step = child; child.images = []; }
           stack.push(child);

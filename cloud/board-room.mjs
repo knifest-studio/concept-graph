@@ -17,7 +17,7 @@ import { YServer } from 'y-partyserver';
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, getState } from 'yjs';
 import { boardStats } from './board-stats.mjs';
 import { assetPattern, imageFormat, imageTypes, MAX_IMAGE_BYTES, readBody } from './assets.mjs';
-import { answerDropped, base64, imageResponseTooLarge, stopsKey, describeCost, describeEstimate, describeModel, describeResult, NanoError, nanoCost, nanoEstimate, nanoModel, nanoEditPrompt, nanoBinaryMask, hardMaskPixels, hardMaskSize, nanoLayerSize, nanoLayersRequest, nanoNeeds2K, nanoUpscaleTiers, nanoUpscaleEstimate, nanoRequest, nanoResult, nanoSettings, nanoTimeout, readImageResponse, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from './nano-banana.mjs';
+import { answerDropped, base64, imageResponseTooLarge, stopsKey, describeCost, describeEstimate, describeModel, describeResult, NanoError, nanoBackground, nanoCanBackground, nanoBackgroundFirst, backgroundPollDelays, nanoCost, nanoEstimate, nanoModel, nanoEditPrompt, nanoBinaryMask, hardMaskPixels, hardMaskSize, nanoLayerSize, nanoLayersRequest, nanoNeeds2K, nanoUpscaleTiers, nanoUpscaleEstimate, nanoRequest, nanoResult, nanoSettings, nanoTimeout, readImageResponse, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from './nano-banana.mjs';
 import { gptDescribeCost, gptDescribeEstimate, gptDescribeModel, gptDescribeRequest, gptDescribeResult } from './gpt-describe.mjs';
 import { forbiddenRetryDelays, gptImageCost, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, gptAnswerStringLimit, providerFailure, retriesForbidden, serverPlace } from './gpt-image.mjs';
 import { extractModel, extractUsd, isVectorize, vectorizeTask, browserPreprocessorMessage, foldRunGroup, generationReasons, nano8kReason, generators, hasModelGeneration, imageSize, isDescribe, isExtract, isLayers, layersTask, isImageControl, isPose, poseTask, controlnetTask, isSiteGenerator, isSplit, isUpscale, isModel3d, promptVariants, resolveGeneration, runInputRecord, runSettings, upscalerOf, upscalers, withGenerator } from '../graph.mjs';
@@ -45,7 +45,7 @@ import { problemLevel } from './alerts.mjs';
 import { compactionDue, diedWait, holds, megabytes, memoryEstimate, rebuild, staleEpoch, structCount, takeApart, urgentBytes, warnBytes, weigh, worthRebuilding } from './compact.mjs';
 import { base64Bytes, callMemoryBytes, expectedOutputBytes, extractCallBytes, vectorizeRenderBytes, vectorizeTransferBytes, roomMemoryBudget, imageControlDownloadBytes, imageResponseCap, imageResponseLimit, maxImageResponseBytes, maxLayerResponseBytes, streamImageCallBytes, videoMemoryBytes, MemoryBudget, memoryBudgetFor, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomBusy, upscaleOutputBytes } from './room-memory.mjs';
 
-const chunkSize = 512 * 1024, maxAgentDeletes = 200, mocapTimeout = 14 * 60 * 1000;
+const chunkSize = 512 * 1024, maxAgentDeletes = 200, mocapTimeout = 14 * 60 * 1000, longestRun = 14 * 60 * 1000;
 // A provider's own account of a failed call (gpt-image.mjs providerFailure) travels on its NanoError to the run record.
 const withFailure = (read, failure) => { try { return read(); } catch (cause) { if (failure && cause instanceof NanoError) cause.failure = failure; throw cause; } };
 const failureOf = cause => cause?.failure ? { failure: cause.failure } : {};
@@ -93,6 +93,8 @@ export class BoardRoom extends YServer {
   memory = new MemoryBudget(); memoryFits = roomMemoryBudget;
   // Pauses before a GPT call refused for its region is sent again; tests shorten them.
   retryDelays = forbiddenRetryDelays;
+  // Waits between looks at a Nano Banana call that runs in the background; tests shorten them.
+  pollDelays = backgroundPollDelays;
   // AIMoCap client options (cloud/mocap.mjs): poll intervals in ms and a fetch stand-in; tests set them.
   mocapOptions = {};
   // Who changed the board since the last save and since the last version, by display name.
@@ -193,6 +195,15 @@ export class BoardRoom extends YServer {
   // What the site owner should hear about this board (cloud/alerts.mjs); the message carries only the board's ID.
   tellOwner(problem) {
     this.ctx.waitUntil(Promise.resolve().then(() => this.directory().reportProblem({ ...problem, board: this.name })).catch(cause => console.error('Could not report a problem:', cause)));
+  }
+
+  // The first generation on a board that Cloudflare stopped waiting for and the background then finished: the owner
+  // hears once that the way round works there. Later ones are in the runs' own records (`answer.background`).
+  tellOfRescue({ polls, waited }) {
+    const kv = this.ctx.storage.kv;
+    if (kv.get('slow:told')) return;
+    kv.put('slow:told', Date.now());
+    this.tellOwner({ source: 'notice', kind: 'slow_call_finished', name: 'Повільна генерація', error: 'A generation Cloudflare stopped waiting for after 125 s was run again in the background and finished.', facts: { waited: `${waited} s`, looks: polls } });
   }
 
   // The owner hears when a board takes half of what a room can hold, at most once a day, and whether a rebuild will help.
@@ -1532,19 +1543,94 @@ export class BoardRoom extends YServer {
   // https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-524/, read
   // 2026-12-20), whatever limit the room sets itself. On the busiest board all 16 such failures ended 125–127 s after
   // they began and no single Nano Banana call ever answered later; about 1 in 100 calls with high thinking ran that long
-  // in December 2026, the rest in a minute or less. So such a call is sent once more, and nearly always passes.
-  async providerCall(url, init, signal, gpt, limits) {
+  // in December 2026, the rest in a minute or less. So such a call is sent once more.
+  //
+  // Sent the same way again, it meets the same limit: on Dec 21 2026 a run of three variants at 2K with high thinking
+  // had all three calls cut off at 125 s twice over, and failed after 251 s. The limit is on one wait for an answer
+  // (Cloudflare's own advice there: "Implement status polling of large HTTP processes to avoid hitting this error"),
+  // so the second time a Nano Banana call is asked to run in the background (backgroundCall) and no wait is long. A
+  // call Google will not run that way is sent once more as it was. `watch.first` asks for the background from the
+  // start, `watch.slow` is told when a call starts over there, and `watch.facts` is how far it has got.
+  async providerCall(url, init, signal, gpt, limits, watch = {}) {
+    const read = response => readImageResponse(response, { ...limits, name: gpt ? 'GPT Image' : 'Nano Banana' });
+    // Only Google's calls: an OpenAI request can end with the same field and means something else by it.
+    const can = !gpt && nanoCanBackground(init);
+    let background = can && !!watch.first, facts = {};
     for (let attempt = 1, gaveUp = false; ; attempt++) {
-      const response = await fetch(url, { ...init, signal });
-      const body = await readImageResponse(response, { ...limits, name: gpt ? 'GPT Image' : 'Nano Banana' });
+      let response, body;
+      if (background) {
+        ({ response, body, facts } = await this.backgroundCall(url, init, signal, read, watch));
+        background = false;
+      }
+      if (!response) { response = await fetch(url, { ...init, signal }); body = await read(response); }
       signal.throwIfAborted();
-      if (response.ok) return { response, body };
-      if (response.status === 524 && !gaveUp) { gaveUp = true; continue; }
+      // What a background call went through travels with its answer, in case the answer holds no image after all.
+      if (response.ok) return { response, body, ...(facts.background ? { background: facts, failure: { status: response.status, ...facts } } : {}) };
+      // A call that did run in the background is never sent again: it may still be running, and would be billed twice.
+      if (response.status === 524 && !gaveUp && (!facts.background || facts.background === 'refused')) {
+        gaveUp = true;
+        background = can && !facts.background;
+        if (background) watch.slow?.();
+        continue;
+      }
       const pause = gpt && retriesForbidden(response.status, body) ? this.retryDelays[attempt - 1] : undefined;
       if (pause !== undefined) { await abortableDelay(pause, signal); continue; }
-      const failure = providerFailure(response, body, { attempts: attempt, ...(response.status === 403 ? await serverPlace() : {}) });
+      const failure = providerFailure(response, body, { attempts: attempt, ...facts, ...(response.status === 403 ? await serverPlace() : {}) });
       return { response, body, failure };
     }
+  }
+
+  // One Nano Banana call run in the background (https://aistudio.google.com/docs/background-execution): the request
+  // is answered at once with an id, and the result is read by that id every few seconds, so no single wait comes near
+  // Cloudflare's limit. Returns the answer of the last look, or no answer at all when Google would not take the call
+  // this way, and `facts` for the run's record either way. Whatever happens, the stored call is removed from Google
+  // afterwards, and stopped first if it is still running.
+  //
+  // The request is the one in `init` with its last field changed, which makes a second copy of it, references and
+  // all, for as long as it takes to send. So it is made only then, and one such request goes out at a time: a run
+  // whose variants were all cut off in the same second starts them over one after another, not side by side.
+  async backgroundCall(url, init, signal, read, watch = {}) {
+    const began = Date.now(), tell = facts => (watch.facts = facts), turn = this.backgroundTurn;
+    const sending = (async () => { await turn; signal.throwIfAborted(); return fetch(url, { ...nanoBackground(init), signal }); })();
+    this.backgroundTurn = sending.then(() => {}, () => {});
+    const created = await sending, first = await read(created);
+    const id = typeof first?.id === 'string' && first.id.length <= 512 ? first.id : '';
+    if (!created.ok || !id) return { facts: tell({ background: 'refused', created: created.status }) };
+    const headers = Object.fromEntries(Object.entries(init.headers).filter(([name]) => name.toLowerCase() !== 'content-type')), at = `${url}/${encodeURIComponent(id)}`;
+    let response = created, body = first, polls = 0, misses = 0, running = true, unreachable;
+    const word = (value, shape) => typeof value === 'string' && shape.test(value) ? value : undefined;
+    const facts = (state, code) => tell({ background: state, polls, waited: Math.round((Date.now() - began) / 1000), ...(code ? { code } : {}) });
+    try {
+      for (;;) {
+        // A look that fails is not the call failing: it is asked again, three times at most, unless the call is gone.
+        if (unreachable) { if (++misses > 3) throw unreachable; }
+        else if (response.ok && body && body.status !== 'in_progress') {
+          running = false;
+          return { response, body, facts: facts(word(body.status, /^[a-z_]{1,40}$/) || 'unknown', word(body.errors?.[0]?.code, /^[\w.:/-]{1,100}$/)) };
+        } else if (!response.ok || !body) { if (response.status === 404 || ++misses > 3) return { response, body, facts: facts('lost') }; }
+        else misses = 0;
+        await abortableDelay(this.pollDelays[Math.min(polls, this.pollDelays.length - 1)], signal);
+        polls++;
+        unreachable = undefined;
+        try { response = await fetch(at, { headers, signal }); body = await read(response); }
+        catch (cause) { if (signal.aborted || cause instanceof NanoError) throw cause; unreachable = cause; }
+      }
+    } catch (cause) {
+      // Cut off or cancelled while it waited: how far it had got goes with the run's record.
+      facts('in_progress');
+      throw cause;
+    } finally {
+      this.ctx.waitUntil(this.forgetCall(at, headers, running));
+    }
+  }
+
+  async forgetCall(at, headers, running) {
+    try {
+      const send = async (url, method) => { const response = await fetch(url, { method, headers, signal: AbortSignal.timeout(15000) }); await response.body?.cancel(); return response; };
+      if (running) await send(`${at}/cancel`, 'POST');
+      const removed = await send(at, 'DELETE');
+      if (!removed.ok && removed.status !== 404) console.error('Google kept a finished Nano Banana call:', removed.status);
+    } catch (cause) { console.error('Could not remove a finished Nano Banana call from Google:', cause?.name || cause); }
   }
 
   // The description lands as a text prompt beside the describe node, as with Codex; it holds no images to count.
@@ -1599,16 +1685,24 @@ export class BoardRoom extends YServer {
   async callNano(job, { url, init }, fallback, result, hold) {
     const gpt = job.run.provider === generators.gptImage, cost = gpt ? gptImageCost : nanoCost, parse = gpt ? gptImageResult : nanoResult;
     // Each call also has its own limit, so one slow answer cannot hold a lane until the whole run times out.
-    const controller = new AbortController(), stop = () => controller.abort(), parent = job.controller.signal;
-    const timer = setTimeout(() => { result.late = true; controller.abort(); }, nanoTimeout);
+    const controller = new AbortController(), stop = () => controller.abort(), parent = job.controller.signal, began = Date.now();
+    const late = () => { result.late = true; controller.abort(); };
+    let timer = setTimeout(late, nanoTimeout), allowed = nanoTimeout;
+    // A call that starts over in the background has its wait start over too, and its run waits with it.
+    const watch = { first: !gpt && nanoBackgroundFirst(this.env, this.name, job.run.settings?.applied),
+      slow: () => { clearTimeout(timer); timer = setTimeout(late, nanoTimeout); allowed = Date.now() - began + nanoTimeout; job.moreTime?.(nanoTimeout); } };
     parent.addEventListener('abort', stop);
     try {
       // The provider may bill even without an answer, so the estimate stands until the answer says otherwise.
       result.usd = job.estimateUsd;
-      let { response, body, failure } = await this.providerCall(url, init, controller.signal, gpt, { ...this.answerLimits(job, hold), ...(gpt ? { stringLimit: gptAnswerStringLimit } : {}) });
+      let { response, body, failure, background } = await this.providerCall(url, init, controller.signal, gpt, { ...this.answerLimits(job, hold), ...(gpt ? { stringLimit: gptAnswerStringLimit } : {}) }, watch);
       // An answer carrying something long the board does not read still lands; the run's record names what was left out.
       if (answerDropped(body).length) job.answerNote = { dropped: answerDropped(body) };
-      result.usd = response.ok ? cost(body?.usage, { ...fallback, images: gpt ? 1 : 0 }) : 0;
+      // So does how an answer that came the long way round was fetched.
+      if (background) job.answerNote = { ...job.answerNote, ...background };
+      if (background?.background === 'completed' && !watch.first) this.tellOfRescue(background);
+      // A background call that ended without an answer is read with a 200; it counts like any other failed call.
+      result.usd = response.ok && (!background || body?.status === 'completed' || body?.usage) ? cost(body?.usage, { ...fallback, images: gpt ? 1 : 0 }) : 0;
       const output = job.run.settings?.applied.nanoOutput;
       const { images, usage, svg } = withFailure(() => parse(response.status, body, { output, limit: output === 'svg' ? 1 : Infinity }), failure);
       // Only the decoded bytes are needed after parsing.
@@ -1629,8 +1723,11 @@ export class BoardRoom extends YServer {
         job.next++; result.placed++;
       }
     } catch (cause) {
-      if (result.late && !parent.aborted) throw new NanoError('timeout', `${gpt ? 'GPT Image' : 'Nano Banana'} took longer than ${nanoTimeout / 60000} minutes. Try again.`);
-      throw cause;
+      // A call cut off while it waited in the background says how far it had got.
+      if (!(result.late && !parent.aborted) && !(job.timedOut && watch.facts)) throw cause;
+      const error = new NanoError('timeout', `${gpt ? 'GPT Image' : 'Nano Banana'} took longer than ${Math.round(allowed / 60000)} minutes. Try again.`);
+      if (watch.facts) error.failure = { ...watch.facts };
+      throw error;
     } finally { clearTimeout(timer); parent.removeEventListener('abort', stop); }
   }
 
@@ -1726,17 +1823,29 @@ export class BoardRoom extends YServer {
     if (job.request.mocap) return this.runMocap(job);
     const { run, request, controller } = job, fallback = job.measure || { promptLength: request.prompt?.length || 0, references: request.images.length + (request.mask ? 1 : 0) };
     const name = request.retopo ? 'Retopology' : request.tool ? 'Meshy tools' : request.model3d ? '3D generation' : request.upscale ? 'The upscale' : request.extract ? 'Extract' : request.vectorize ? 'Vectorize' : request.layers ? 'Layers' : request.imageControl ? 'ControlNet' : run.provider === generators.gptImage ? request.describe ? 'GPT' : 'GPT Image' : request.describe ? 'Gemini' : 'Nano Banana';
-    const variants = variantRun(request), limit = request.model3d ? 14 * 60 * 1000 : request.layers || request.scale === 8 ? Math.min(14, 5 * job.reservations.length + (request.scale === 8 ? 5 : 0)) * 60000 : request.vectorize ? vectorizeTimeout(request.vectorizer, job.reservations.length) : variants || request.imageControl ? variantRunTimeout(job.reservations.length, job.lanes) : nanoTimeout;
-    const late = `${name} took longer than ${Math.round(limit / 60000)} minutes. Try again.`;
+    const variants = variantRun(request);
+    let limit = request.model3d ? 14 * 60 * 1000 : request.layers || request.scale === 8 ? Math.min(14, 5 * job.reservations.length + (request.scale === 8 ? 5 : 0)) * 60000 : request.vectorize ? vectorizeTimeout(request.vectorizer, job.reservations.length) : variants || request.imageControl ? variantRunTimeout(job.reservations.length, job.lanes) : nanoTimeout;
+    const tooLong = () => `${name} took longer than ${Math.round(limit / 60000)} minutes. Try again.`;
     const results = job.reservations.map(() => ({ placed: 0, usd: 0 }));
-    let outcome = { status: 'completed' }, timer, primary, running = false, problem;
+    let outcome = { status: 'completed' }, timer, primary, running = false, problem, began;
+    const expire = () => { job.timedOut = true; controller.abort(); };
     const begin = () => {
       if (running) return;
       running = true;
       clearTimeout(timer);
       const runs = this.document.getMap('runs'), current = runs.get(run.id);
       if (current && active(current)) this.document.transact(() => runs.set(run.id, { ...current, status: 'running', startedAt: timestamp() }), origin);
-      timer = setTimeout(() => { job.timedOut = true; controller.abort(); }, limit);
+      began = Date.now();
+      timer = setTimeout(expire, limit);
+    };
+    // A call that starts over in the background (providerCall) gets its wait again; the run lasts at least as long,
+    // within the longest any run may take.
+    job.moreTime = ms => {
+      if (!running || job.timedOut) return;
+      const now = Date.now(), until = Math.min(began + longestRun, Math.max(began + limit, now + ms));
+      limit = until - began;
+      clearTimeout(timer);
+      timer = setTimeout(expire, until - now);
     };
     try {
       const gpt = run.provider === generators.gptImage, purpose = referencePurpose(request, gpt);
@@ -1825,14 +1934,14 @@ export class BoardRoom extends YServer {
       if (request.imageControl && results.length === 1 && Number.isSafeInteger(results[0].seed)) outcome.controlResultSeed = results[0].seed;
       // Some variants (or images) arrived: the run succeeds, and History says what the others ran into.
       if (failures.length) {
-        const reason = job.timedOut ? late : failures[0] instanceof NanoError ? failures[0].message : `${name} failed.`;
+        const reason = job.timedOut ? tooLong() : failures[0] instanceof NanoError ? failures[0].message : `${name} failed.`;
         const partial = request.imageControl ? 'input images had errors' : `${request.model3d ? 'models' : request.upscale || request.extract || request.vectorize || request.layers ? 'images' : 'variants'} failed`;
         problem = problemKind(failures[0], job);
         outcome = { status: 'completed', error: request.vectorize && calls.length === 1 ? reason : `${failures.length} of ${calls.length} ${partial}: ${reason}`, ...failureOf(failures[0]) };
       }
     } catch (cause) {
       problem = problemKind(cause, job);
-      outcome = { status: 'failed', error: job.queueTimedOut ? roomBusy : job.timedOut ? late : cause instanceof NanoError ? cause.message
+      outcome = { status: 'failed', error: job.queueTimedOut ? roomBusy : job.timedOut ? tooLong() : cause instanceof NanoError ? cause.message
         : cause?.name === 'TypeError' ? `Could not reach ${request.upscale ? 'the upscaler' : request.extract ? 'the extractor' : name}. Try again.` : `${name} failed. Try again.`, ...failureOf(cause) };
       if (!(cause instanceof NanoError) && !job.cancelled && !controller.signal.aborted) console.error(`${name} failed:`, cause);
       this.pauseKeyAfter(job, [cause]);

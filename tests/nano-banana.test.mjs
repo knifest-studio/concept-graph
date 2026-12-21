@@ -4,7 +4,7 @@ import * as nodeModule from 'node:module';
 import * as Y from 'yjs';
 import { signSession, userColor } from '../cloud/auth.mjs';
 import { readFile } from 'node:fs/promises';
-import { answerDropped, defaultDailyImages, defaultMonthlyUsd, NanoError, nanoAllowed, nanoCost, nanoEstimate, nanoLayerSize, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, personalStatus, readImageResponse, staleSettings, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from '../cloud/nano-banana.mjs';
+import { answerDropped, defaultDailyImages, defaultMonthlyUsd, NanoError, nanoBackground, nanoAllowed, nanoCost, nanoEstimate, nanoLayerSize, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, personalStatus, readImageResponse, staleSettings, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from '../cloud/nano-banana.mjs';
 import { gptImageResult } from '../cloud/gpt-image.mjs';
 import { answerMemoryFactor, callMemoryBytes, expectedOutputBytes, MemoryBudget, queueWaitTimeout, roomBusy, roomMemoryBudget, vectorizeRenderBytes, vectorizeTransferBytes } from '../cloud/room-memory.mjs';
 import { setLanguage, t as translate } from '../src/i18n.mjs';
@@ -434,7 +434,7 @@ function gate() { let open; const promise = new Promise(resolve => { open = reso
 
 function fakeGemini(t, answer) {
   const calls = [];
-  t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push({ url: String(url), init, body: JSON.parse(init.body) }); return answer(init, calls.length); });
+  t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push({ url: String(url), init, method: init?.method || 'GET', body: init?.body ? JSON.parse(init.body) : undefined }); return answer(init, calls.length); });
   return calls;
 }
 
@@ -582,28 +582,177 @@ runtimeTest('refusals and failures end the run with a clear message, refunding c
   assert.equal(readCloudGraph(boardRoom.document).nodes.length, seed.nodes.length);
 });
 
-runtimeTest('a call Cloudflare’s network gave up waiting on (524) is sent once more, and only once', async t => {
+// Dec 21 2026: sent the same way again, all three calls of a run met the same 125 s limit and the run failed after 251 s.
+const gaveUp = () => new Response('<html>524: A timeout occurred</html>', { status: 524, headers: { 'cf-ray': '8f00aa11bb22cc33-WAW' } });
+const waiting = { id: 'v1_abc', object: 'interaction', status: 'in_progress', model: 'gemini-nano-banana-3' };
+const interactions = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+// Google as the room meets it: `plain` answers a call sent the usual way, `created` one asked to run in the background,
+// `looks` each read of it by id in turn; stopping and removing it always work.
+function slowGemini(t, { plain, created = () => Response.json(waiting), looks = [] }) {
+  const calls = fakeGemini(t, init => {
+    const call = calls.at(-1);
+    if (call.method === 'POST' && call.url === interactions) return (call.body.background ? created : plain)(call);
+    if (call.method === 'GET') return looks.shift()(init);
+    return call.method === 'DELETE' ? new Response('') : Response.json({ ...waiting, status: 'cancelled' });
+  });
+  return calls;
+}
+const sent = calls => calls.map(call => `${call.method} ${call.url.replace(interactions, '') || '/'}${call.body?.background ? ' background' : ''}`);
+
+runtimeTest('a call Cloudflare’s network gave up waiting on (524) runs again in the background and is read by its id', async t => {
+  const { request, cookie, board, boardRoom, settle, directory } = cloudSetup(t);
+  boardRoom.pollDelays = [0];
+  const lead = await cookie('lead@studio.example');
+  const start = async () => { const { run } = await (await request(`/api/boards/${board.id}/nano`, { method: 'POST', cookie: lead, data: { nodeId: 'p' } })).json(); await settle(); await settle(); return boardRoom.document.getMap('runs').get(run.id); };
+  const finished = () => Response.json(interaction([png(200, 100)], { id: 'v1_abc', input: [{ type: 'image', data: b64(png(640, 480)) }] }));
+  const looks = [() => Response.json(waiting), finished], calls = slowGemini(t, { plain: gaveUp, looks });
+  const told = [];
+  t.mock.method(directory, 'reportProblem', async problem => { told.push(problem); });
+  let run = await start();
+  assert.deepEqual([run.status, run.count, run.failure, run.error], ['completed', 1, undefined, undefined]);
+  assert.deepEqual(sent(calls), ['POST /', 'POST / background', 'GET /v1_abc', 'GET /v1_abc', 'DELETE /v1_abc']);
+  // The same request with only how it is run changed; the key goes with every look, and Google keeps nothing afterwards.
+  assert.deepEqual(calls[1].body, { ...calls[0].body, store: true, background: true });
+  assert.equal(calls[0].body.store, false);
+  for (const call of calls.slice(2)) assert.deepEqual(call.init.headers, { 'x-goog-api-key': 'test-gemini-key', 'Api-Revision': '2026-05-20' });
+  // The run's record says the answer came the long way round; the person is charged for one image.
+  assert.deepEqual({ ...run.answer, waited: 0 }, { background: 'completed', polls: 2, waited: 0 });
+  assert.equal(directory.nanoUsage('lead@studio.example').usedToday, 1);
+  // The owner hears of the first one on a board, and only of that one.
+  assert.deepEqual(told.map(({ source, kind, board: id, facts }) => [source, kind, id, facts.looks]), [['notice', 'slow_call_finished', board.id, 2]]);
+  looks.push(finished);
+  run = await start();
+  assert.deepEqual([run.status, run.answer.polls, told.length], ['completed', 1, 1]);
+});
+
+runtimeTest('a call Google will not run in the background is sent once more as it was, and only once', async t => {
   const { request, cookie, board, boardRoom, settle, directory } = cloudSetup(t);
   const lead = await cookie('lead@studio.example');
-  const start = async () => { const { run } = await (await request(`/api/boards/${board.id}/nano`, { method: 'POST', cookie: lead, data: { nodeId: 'p' } })).json(); await settle(); return boardRoom.document.getMap('runs').get(run.id); };
-  const gaveUp = () => new Response('<html>524: A timeout occurred</html>', { status: 524, headers: { 'cf-ray': '8f00aa11bb22cc33-WAW' } });
+  const start = async () => { const { run } = await (await request(`/api/boards/${board.id}/nano`, { method: 'POST', cookie: lead, data: { nodeId: 'p' } })).json(); await settle(); await settle(); return boardRoom.document.getMap('runs').get(run.id); };
+  const refused = () => Response.json({ error: { code: 'invalid_request', message: 'background is not supported for this model' } }, { status: 400 });
   let answers = [gaveUp, () => Response.json(interaction([png(200, 100)]))];
-  const calls = fakeGemini(t, () => answers.shift()());
+  const calls = slowGemini(t, { plain: () => answers.shift()(), created: refused });
   let run = await start();
-  assert.deepEqual([run.status, run.count, run.failure, calls.length], ['completed', 1, undefined, 2]);
-  assert.equal(calls[1].init.body, calls[0].init.body);
-  assert.equal(directory.nanoUsage('lead@studio.example').usedToday, 1);
-  // A second 524 ends the run, with nothing counted as spent; a third call is never sent.
+  assert.deepEqual([run.status, run.count, run.failure], ['completed', 1, undefined]);
+  assert.deepEqual(sent(calls), ['POST /', 'POST / background', 'POST /']);
+  assert.equal(calls[2].init.body, calls[0].init.body);
+  assert.deepEqual(run.answer, { background: 'refused', created: 400 });
+  // A second 524 ends the run, with nothing counted as spent; nothing more is sent.
   const spent = directory.nanoUsage('lead@studio.example').teamSpentUsd;
   answers = [gaveUp, gaveUp, () => Response.json(interaction([png(200, 100)]))]; calls.length = 0;
   run = await start();
-  assert.deepEqual([run.status, run.error, calls.length], ['failed', 'Nano Banana failed (524). Try again.', 2]);
-  assert.deepEqual(run.failure, { status: 524, json: false, ray: '8f00aa11bb22cc33-WAW', attempts: 2 });
+  assert.deepEqual([run.status, run.error, calls.length], ['failed', 'Nano Banana failed (524). Try again.', 3]);
+  assert.deepEqual(run.failure, { status: 524, json: false, ray: '8f00aa11bb22cc33-WAW', attempts: 2, background: 'refused', created: 400 });
   assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 1, teamSpentUsd: spent });
   // Another failure after the one resend is told as it is.
   answers = [gaveUp, () => new Response('offline', { status: 503 })]; calls.length = 0;
   run = await start();
-  assert.deepEqual([run.status, run.error, calls.length, run.failure.attempts], ['failed', 'Nano Banana is busy right now. Try again in a minute.', 2, 2]);
+  assert.deepEqual([run.status, run.error, calls.length, run.failure.attempts], ['failed', 'Nano Banana is busy right now. Try again in a minute.', 3, 2]);
+});
+
+runtimeTest('a background call that fails or is lost ends the run with what happened, is not sent again, and is removed from Google', async t => {
+  const { request, cookie, board, boardRoom, settle, directory } = cloudSetup(t);
+  boardRoom.pollDelays = [0];
+  const lead = await cookie('lead@studio.example');
+  const start = async () => { const { run } = await (await request(`/api/boards/${board.id}/nano`, { method: 'POST', cookie: lead, data: { nodeId: 'p' } })).json(); await settle(); await settle(); return boardRoom.document.getMap('runs').get(run.id); };
+  // Google's own verdict on the call arrives with a 200; it reads like the same verdict on a call sent the usual way.
+  const looks = [() => Response.json({ ...waiting, status: 'failed', errors: [{ code: 'image_safety', message: 'The image was blocked.' }] })];
+  const calls = slowGemini(t, { plain: gaveUp, looks });
+  let run = await start();
+  assert.deepEqual([run.status, run.count], ['failed', 0]);
+  assert.match(run.error, /declined this prompt/);
+  assert.deepEqual({ ...run.failure, waited: 0 }, { status: 200, background: 'failed', polls: 1, waited: 0, code: 'image_safety' });
+  assert.deepEqual(sent(calls), ['POST /', 'POST / background', 'GET /v1_abc', 'DELETE /v1_abc']);
+  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, teamSpentUsd: 0 });
+  // A look that fails is asked again; after four in a row the call counts as lost, and is stopped before it is removed.
+  calls.length = 0;
+  looks.push(...Array.from({ length: 4 }, () => () => new Response('offline', { status: 503 })), () => Response.json(interaction([png(200, 100)])));
+  run = await start();
+  assert.deepEqual([run.status, run.error], ['failed', 'Nano Banana is busy right now. Try again in a minute.']);
+  assert.deepEqual({ ...run.failure, waited: 0 }, { status: 503, json: false, attempts: 2, background: 'lost', polls: 4, waited: 0 });
+  assert.deepEqual(sent(calls), ['POST /', 'POST / background', ...Array(4).fill('GET /v1_abc'), 'POST /v1_abc/cancel', 'DELETE /v1_abc']);
+  // One failed look in between changes nothing, whether Google answered it badly or could not be reached at all.
+  const unreachable = () => { throw new TypeError('fetch failed'); };
+  calls.length = 0; looks.length = 0;
+  looks.push(() => new Response('offline', { status: 503 }), () => Response.json(waiting), unreachable, () => Response.json(interaction([png(200, 100)])));
+  run = await start();
+  assert.deepEqual([run.status, run.count, run.answer.polls], ['completed', 1, 4]);
+  calls.length = 0;
+  looks.push(...Array(4).fill(unreachable));
+  run = await start();
+  assert.deepEqual([run.status, run.error, run.failure], ['failed', 'Could not reach Nano Banana. Try again.', undefined]);
+  assert.deepEqual(sent(calls).slice(-2), ['POST /v1_abc/cancel', 'DELETE /v1_abc']);
+});
+
+runtimeTest('only a call to Google starts over in the background; any other is sent once more as it was', async t => {
+  const { boardRoom } = cloudSetup(t);
+  // OpenAI's describe request ends with the same `store: false`.
+  const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'gpt', input: 'Describe it', store: false }) };
+  const answers = [gaveUp, () => Response.json({ id: 'resp_1', status: 'completed' })], calls = fakeGemini(t, () => answers.shift()());
+  const { response, background } = await boardRoom.providerCall('https://api.openai.com/v1/responses', init, new AbortController().signal, true, {}, { first: true });
+  assert.deepEqual([response.status, background, calls.map(call => call.init.body)], [200, undefined, [init.body, init.body]]);
+  assert.equal(nanoBackground({ ...init, body: '{"model":"x"}' }), undefined);
+});
+
+runtimeTest('variants cut off in the same second start over in the background one after another', async t => {
+  const { request, cookie, board, boardRoom, settle } = cloudSetup(t);
+  boardRoom.pollDelays = [0];
+  const before = readCloudGraph(boardRoom.document), next = structuredClone(before);
+  next.nodes.find(node => node.id === 'p').data.variants = 3;
+  applyLocalGraph(boardRoom.document, next, before, 'edit');
+  // Each such request is a second copy of the run's references for as long as it takes to send.
+  let sending = 0, most = 0;
+  const created = async () => { most = Math.max(most, ++sending); await new Promise(resolve => setTimeout(resolve, 5)); sending--; return Response.json(waiting); };
+  const calls = slowGemini(t, { plain: gaveUp, created, looks: Array.from({ length: 3 }, () => () => Response.json(interaction([png(200, 100)]))) });
+  const { run } = await (await request(`/api/boards/${board.id}/nano`, { method: 'POST', cookie: await cookie('lead@studio.example'), data: { nodeId: 'p', settings: 1 } })).json();
+  await settle(); await settle();
+  const done = boardRoom.document.getMap('runs').get(run.id);
+  assert.deepEqual([done.status, done.count, most, sent(calls).filter(call => call === 'POST / background').length], ['completed', 3, 1, 3]);
+  assert.equal(boardRoom.memory.used, 0);
+});
+
+runtimeTest('NANO_BANANA_BACKGROUND names the calls that run in the background from the start', async t => {
+  for (const [value, thinking, first] of [['', 'high', false], ['high', 'high', true], ['high', undefined, false], ['all', undefined, true], ['other-board, BOARD', undefined, true]]) {
+    await t.test(`${value || 'unset'} with ${thinking || 'default'} thinking`, async t => {
+      const setup = cloudSetup(t, value ? { NANO_BANANA_BACKGROUND: value.replace('BOARD', '') } : {}), { request, cookie, board, boardRoom, settle } = setup;
+      if (value.includes('BOARD')) setup.env.NANO_BANANA_BACKGROUND = `other-board, ${board.id}`;
+      boardRoom.pollDelays = [0];
+      const calls = slowGemini(t, { plain: () => Response.json(interaction([png(200, 100)])), looks: [() => Response.json(interaction([png(200, 100)]))] });
+      if (thinking) { const before = readCloudGraph(boardRoom.document), next = structuredClone(before); next.nodes.find(node => node.id === 'p').data.nanoThinking = thinking; applyLocalGraph(boardRoom.document, next, before, 'edit'); }
+      const { run } = await (await request(`/api/boards/${board.id}/nano`, { method: 'POST', cookie: await cookie('lead@studio.example'), data: { nodeId: 'p', ...(thinking ? { settings: 1 } : {}) } })).json();
+      await settle(); await settle();
+      assert.deepEqual([boardRoom.document.getMap('runs').get(run.id).status, boardRoom.document.getMap('runs').get(run.id).settings?.applied.nanoThinking], ['completed', thinking]);
+      assert.deepEqual(sent(calls), first ? ['POST / background', 'GET /v1_abc', 'DELETE /v1_abc'] : ['POST /']);
+    });
+  }
+});
+
+runtimeTest('a call that starts over in the background waits its five minutes again, and its run with it', async t => {
+  const { boardRoom, board, settle } = cloudSetup(t);
+  await boardRoom.setName(board.id);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  boardRoom.pollDelays = [1000];
+  const first = gate(), flush = () => new Promise(resolve => setImmediate(resolve));
+  const calls = slowGemini(t, { plain: async () => { await first.promise; return gaveUp(); }, looks: [hanging] });
+  const { run: { id } } = await boardRoom.startNano({ nodeId: 'p', requester: { ...user, email: 'lead@studio.example' } });
+  const status = () => boardRoom.document.getMap('runs').get(id).status;
+  await flush();
+  // Cloudflare gives up 125 s in; the same call starts in the background and is looked at a second later.
+  t.mock.timers.tick(125000); first.open(); await flush(); await flush();
+  t.mock.timers.tick(1000); await flush();
+  assert.deepEqual(sent(calls), ['POST /', 'POST / background', 'GET /v1_abc']);
+  // Five minutes after the run began it would have ended; it now lasts until five minutes after the call started over.
+  t.mock.timers.tick(nanoTimeout - 126000 + 1000); await flush();
+  assert.equal(status(), 'running');
+  t.mock.timers.tick(124000 - 1); await flush();
+  assert.equal(status(), 'running');
+  t.mock.timers.tick(1); await settle(); await flush(); await settle();
+  const run = boardRoom.document.getMap('runs').get(id);
+  assert.deepEqual([run.status, run.error], ['failed', 'Nano Banana took longer than 7 minutes. Try again.']);
+  assert.deepEqual(run.failure, { background: 'in_progress', polls: 1, waited: 300 });
+  // The call is stopped at Google and removed.
+  assert.deepEqual(sent(calls).slice(3), ['POST /v1_abc/cancel', 'DELETE /v1_abc']);
+  assert.equal(boardRoom.memory.used, 0);
 });
 
 runtimeTest('only the requester can cancel; cancelling aborts the call and its late answer adds nothing', async t => {

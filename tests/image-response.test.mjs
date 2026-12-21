@@ -56,3 +56,20 @@ test('past what the call reserved, an image grows only while the room gives the 
   const over = await scanImageResponse(streamOf(json, 100000), 4 * mb, 4 * mb, tooLarge, { reserved: 2 * mb, take: () => true }).catch(error => error.info);
   assert.deepEqual([over.where, over.held, over.limit], ['images', 4 * mb, 4 * mb]);
 });
+
+// A call run in the background is read back by its id, and the docs do not say whether that answer repeats the request.
+test('the request an answer repeats under `input` is neither kept nor decoded, whatever its size', async () => {
+  const reference = Buffer.from('r'.repeat(3 * 1024 * 1024)).toString('base64'), image = Buffer.from('x'.repeat(10000)).toString('base64');
+  const json = JSON.stringify({ id: 'v1_abc', status: 'completed',
+    input: [{ type: 'text', text: 'a "prompt" \\ with escapes '.repeat(200000) }, { type: 'image', mime_type: 'image/png', data: reference }, [reference], { nested: { data: reference, b64_json: reference } }],
+    steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data: image }, { type: 'text', text: 'input: done' }] }],
+    usage: { total_output_tokens: 5 } });
+  // The whole answer may hold 64 KB of images: the references alone are 12 MB, the prompt twice the envelope.
+  const { body, images } = await scanImageResponse(streamOf(json), 65536, 65536, info => new Error(`too large ${JSON.stringify(info)}`), { take: () => assert.fail('asked for memory') });
+  assert.deepEqual(body.input, [{ type: '', text: '' }, { type: '', mime_type: '', data: '' }, [''], { nested: { data: '', b64_json: '' } }]);
+  assert.deepEqual([images.length, images[0].length, body.steps[0].content[0].data, body.steps[0].content[1].text], [1, 10000, '#0', 'input: done']);
+  assert.deepEqual([body.id, body.status, body.usage], ['v1_abc', 'completed', { total_output_tokens: 5 }]);
+  // Only the answer's own `input` is the request: the same name deeper down is read as before.
+  const deep = await scanImageResponse(streamOf(JSON.stringify({ outputs: [{ input: 'kept', data: image }], input: 'a string too' })), 65536, 65536, info => new Error(JSON.stringify(info)));
+  assert.deepEqual([deep.body.outputs[0].input, deep.body.outputs[0].data, deep.body.input, deep.images[0].length], ['kept', '#0', '', 10000]);
+});

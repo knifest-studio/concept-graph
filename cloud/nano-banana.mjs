@@ -80,6 +80,12 @@ export function nanoSettings(env) {
     endpoint: (env.NANO_BANANA_ENDPOINT && localEndpoint(env.NANO_BANANA_ENDPOINT)) || googleEndpoint,
   };
 }
+// Which calls run in the background from the start rather than only after a 524 (`NANO_BANANA_BACKGROUND`): `all`,
+// `high` (calls with high thinking, where every 524 so far has been) or board ids, separated by commas or spaces.
+export function nanoBackgroundFirst(env, board, settings) {
+  const modes = String(env.NANO_BANANA_BACKGROUND || '').split(/[\s,]+/).filter(Boolean);
+  return modes.includes('all') || (!!board && modes.includes(board)) || (modes.includes('high') && settings?.nanoThinking === 'high');
+}
 
 // The inputs a Codex run would get (runInputs decides which), written for an image model instead of an agent.
 // The request names images by number, board name, node ID or file name; the earliest one named comes first in the text.
@@ -234,6 +240,18 @@ export function nanoRequest(prompt, references, { key, endpoint }, model = nanoM
       ...(Object.keys(config).length ? { generation_config: config } : {}), store: false }),
   } };
 }
+
+// The same request, asked to run in the background (https://aistudio.google.com/docs/background-execution): Google
+// answers at once with an id and keeps the result until it is asked for, which it does only for a stored interaction
+// ("Passing `background=True` with `store=False` returns a `400` error"). Only the body's last field changes, so a
+// body of up to 20 MB is not parsed and written a second time. Undefined for a request this cannot be done to.
+const stateless = '"store":false}';
+// Asked of every call, so it only looks: the second copy is made when a call does go that way.
+export const nanoCanBackground = init => typeof init?.body === 'string' && init.body.endsWith(stateless);
+export const nanoBackground = init => nanoCanBackground(init)
+  ? { ...init, body: `${init.body.slice(0, -stateless.length)}"store":true,"background":true}` } : undefined;
+// How long to wait before each look at a background call; the last wait repeats. Google's examples wait 5 s.
+export const backgroundPollDelays = Object.freeze([2000, 3000, 5000]);
 
 export const nanoNeeds2K = size => !size || (Math.max(size.width, size.height) < 4096
   && Math.ceil(size.width / 32) * Math.ceil(size.height / 32) <= 2048);
