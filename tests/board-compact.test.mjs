@@ -296,7 +296,7 @@ runtimeTest('a board close to the room’s limit is rebuilt under open tabs, and
   assert.deepEqual([current.state.stale, current.state.role, current.closed, custom(current)], [true, 'view', [4410, 'Board document renewed'], [{ type: 'renewed', epoch: 1 }]]);
   // The owner was warned about a board this heavy, so hears that it is done: the board's ID and no name.
   assert.deepEqual(told.map(({ source, kind, board }) => [source, kind, board]), [['notice', 'board_compacted', 'board-1']]);
-  assert.match(told[0].error, /^A board’s document was rebuilt without its edit history: about 96 → \d+ MiB in memory\.$/);
+  assert.match(told[0].error, /^A board’s document was rebuilt without its edit history: about 80 → \d+ MiB in memory\.$/);
   assert.deepEqual(told[0].facts, { records: `${pressed.structs} → ${structCount(room.document)}`, epoch: 1 });
   // A tab that was turned away changed nothing: its leaving neither saves the board nor counts as a tab having been here.
   let saves = 0; room.onSave = async () => { saves++; };
@@ -399,6 +399,26 @@ runtimeTest('after a rebuild only tabs holding the new document may sync; the re
   assert.equal(room.document.getMap('nodes').get('new'), 'from a current tab');
 });
 
+runtimeTest('a heavy board leaves generations less of the room, and a rebuilt one gives it back', async t => {
+  const { open } = board(t);
+  const room = await open();
+  room.document.getMap('nodes').set('n', 1);
+  assert.equal(room.memory.limit, 64 * mb);
+  // A waiting call is let in as soon as the room has more to give.
+  const held = await room.memory.acquire(20 * mb); let admitted = false;
+  room.fitMemory(21 * mb);
+  assert.ok(room.memory.limit > 27 * mb && room.memory.limit < 28 * mb);
+  const waiting = room.memory.acquire(20 * mb).then(lease => { admitted = true; return lease; });
+  await null; assert.equal(admitted, false);
+  room.fitMemory(mb);
+  const second = await waiting;
+  assert.deepEqual([room.memory.limit, room.memory.used], [64 * mb, 40 * mb]);
+  held.release(); second.release();
+  // A limit set for the room by hand (tests do) stays while the document's weight class does not change.
+  room.memory.limit = 6 * mb; room.fitMemory(2 * mb);
+  assert.equal(room.memory.limit, 6 * mb);
+});
+
 runtimeTest('the owner hears once a day of a board that takes half of a room’s memory', async t => {
   const { told, open } = board(t);
   const room = await open(), now = Date.now();
@@ -414,6 +434,6 @@ runtimeTest('the owner hears once a day of a board that takes half of a room’s
   room.warnOfSize(21 * mb, 4935, now + day);
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(told.length, 2);
-  assert.equal(told[1].error, 'A board takes about 84 MiB of the 128 MiB a room has. It will be rebuilt without its edit history once nobody is on it.');
+  assert.equal(told[1].error, 'A board takes about 84 MiB of the 128 MiB a room has. It will be rebuilt without its edit history when its room next starts.');
   assert.ok(/^\d+%$/.test(told[1].facts.history) && parseInt(told[1].facts.history) >= 25);
 });

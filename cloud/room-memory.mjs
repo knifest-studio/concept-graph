@@ -2,6 +2,13 @@ import { MAX_IMAGE_BYTES } from './assets.mjs';
 
 const mb = 1024 * 1024;
 export const roomMemoryBudget = 64 * mb;
+// A room has 128 MiB for everything, and the board's own document comes first. What generations may share is what is
+// left after it, less room for the code, the sockets and the churn of edits, and never more than the usual budget.
+// On Dec 21 2026 a board whose document took about 86 MiB lost its room twice in three minutes, each time seconds after
+// a call with 26 MiB of references began, and everybody's running and waiting generations with it; the same call
+// passed on a third try. About 42 MiB were left there, where the fixed budget would have let 64 MiB of calls in.
+export const roomBytes = 128 * mb, roomReserve = 16 * mb, leastMemoryBudget = 8 * mb;
+export const memoryBudgetFor = documentBytes => Math.max(leastMemoryBudget, Math.min(roomMemoryBudget, roomBytes - roomReserve - documentBytes));
 export const maxImageResponseBytes = 64 * mb;
 // Leave space for a compressed layer's chunks and assembled crop, as well as the room itself.
 export const maxLayerResponseBytes = 48 * mb;

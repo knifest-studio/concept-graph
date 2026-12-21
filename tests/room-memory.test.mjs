@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answerMemoryFactor, base64Bytes, callMemoryBytes, expectedOutputBytes, imageResponseCap, imageResponseLimit, streamImageCallBytes, maxImageResponseBytes, MemoryBudget, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomMemoryBudget, upscaleOutputBytes } from '../cloud/room-memory.mjs';
+import { answerMemoryFactor, base64Bytes, callMemoryBytes, expectedOutputBytes, imageResponseCap, imageResponseLimit, streamImageCallBytes, maxImageResponseBytes, MemoryBudget, memoryBudgetFor, leastMemoryBudget, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomMemoryBudget, upscaleOutputBytes } from '../cloud/room-memory.mjs';
+import { urgentBytes, warnBytes } from '../cloud/compact.mjs';
 
 test('memory leases are FIFO, including an oversized head that must run alone', async () => {
   const budget = new MemoryBudget(10), first = await budget.acquire(6), seen = [];
@@ -82,4 +83,15 @@ test('an answer may weigh an unpacked PNG of its size, and a lease grows for it 
   const third = await waiting; assert.equal(budget.used, 10);
   third.release(); second.release(); first.release();
   assert.equal(first.grow(5), false); assert.equal(budget.used, 0);
+});
+
+test('generations share what the board’s own document leaves of the room', () => {
+  const mb = 1024 * 1024;
+  // An ordinary board keeps the usual budget; the heaviest one of Dec 21 2026 (about 86 MiB) keeps 26, and gets 61 back once rebuilt to 51.
+  assert.deepEqual([0, 5, 48, 51, 86].map(size => memoryBudgetFor(size * mb) / mb), [64, 64, 64, 61, 26]);
+  assert.equal(memoryBudgetFor(warnBytes), 48 * mb);
+  // A board past the urgent size leaves less than half of the usual budget: that is why its rebuild waits for nobody.
+  assert.equal(memoryBudgetFor(urgentBytes), roomMemoryBudget / 2);
+  // Even a document that fills the room leaves one small call's worth, so a run is told why it failed instead of waiting for ever.
+  assert.deepEqual([110, 128, 500].map(size => memoryBudgetFor(size * mb)), [leastMemoryBudget, leastMemoryBudget, leastMemoryBudget]);
 });

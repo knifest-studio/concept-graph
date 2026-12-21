@@ -42,8 +42,8 @@ import { isMeshyTool, meshyToolTask, meshyToolOutputSettings } from '../src/mesh
 import { falInput, falUpscale, nanoContent, nanoFrame, nanoUpscaleFrame, upscaleCost, upscaleEstimate, upscaleFactor, upscaleModels, upscaleRequest, upscaleSettings } from './upscale.mjs';
 import { backupKey, expiredVersions, keyOf, listAll, pack, removedMany, restoreDocument, shownVersion, unpack, versionEvery, versionKey, versionMetadata, versionPrefixes } from './versions.mjs';
 import { problemLevel } from './alerts.mjs';
-import { compactionDue, diedWait, holds, megabytes, memoryEstimate, rebuild, staleEpoch, structCount, takeApart, warnBytes, weigh, worthRebuilding } from './compact.mjs';
-import { base64Bytes, callMemoryBytes, expectedOutputBytes, extractCallBytes, vectorizeRenderBytes, vectorizeTransferBytes, roomMemoryBudget, imageControlDownloadBytes, imageResponseCap, imageResponseLimit, maxImageResponseBytes, maxLayerResponseBytes, streamImageCallBytes, videoMemoryBytes, MemoryBudget, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomBusy, upscaleOutputBytes } from './room-memory.mjs';
+import { compactionDue, diedWait, holds, megabytes, memoryEstimate, rebuild, staleEpoch, structCount, takeApart, urgentBytes, warnBytes, weigh, worthRebuilding } from './compact.mjs';
+import { base64Bytes, callMemoryBytes, expectedOutputBytes, extractCallBytes, vectorizeRenderBytes, vectorizeTransferBytes, roomMemoryBudget, imageControlDownloadBytes, imageResponseCap, imageResponseLimit, maxImageResponseBytes, maxLayerResponseBytes, streamImageCallBytes, videoMemoryBytes, MemoryBudget, memoryBudgetFor, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomBusy, upscaleOutputBytes } from './room-memory.mjs';
 
 const chunkSize = 512 * 1024, maxAgentDeletes = 200, mocapTimeout = 14 * 60 * 1000;
 // A provider's own account of a failed call (gpt-image.mjs providerFailure) travels on its NanoError to the run record.
@@ -90,7 +90,7 @@ export class BoardRoom extends YServer {
   static options = { hibernate: true };
   static callbackOptions = { debounceWait: 1000, debounceMaxWait: 5000 };
   nanoJobs = new Map(); nanoStarting = new Set(); agentAsks = new Map(); calls = new Map(); callTimes = new Map();
-  memory = new MemoryBudget();
+  memory = new MemoryBudget(); memoryFits = roomMemoryBudget;
   // Pauses before a GPT call refused for its region is sent again; tests shorten them.
   retryDelays = forbiddenRetryDelays;
   // AIMoCap client options (cloud/mocap.mjs): poll intervals in ms and a fetch stand-in; tests set them.
@@ -102,6 +102,7 @@ export class BoardRoom extends YServer {
     let update = this.storedUpdate();
     if (!update) return;
     applyUpdate(this.document, update);
+    this.fitMemory(update.length);
     const now = Date.now(), kv = this.ctx.storage.kv, weight = this.rebuildDue(update.length, now);
     if (!weight) return;
     // The attempt is on disk before the work starts: one that takes the room down is not repeated at its next start.
@@ -154,10 +155,20 @@ export class BoardRoom extends YServer {
     // that cannot be told still has the old epoch in its state, which is checked on everything it sends.
     for (const connection of this.getConnections()) { try { this.turnAway(connection, epoch); } catch (cause) { console.error('Could not turn a tab away:', cause); } }
     const after = memoryEstimate(structCount(this.document), update.length);
+    this.fitMemory(update.length);
     // Only a board the owner was warned about is worth a message; the rest are rebuilt in silence.
     if (before.bytes >= warnBytes) this.tellOwner({ source: 'notice', kind: 'board_compacted', name: 'Пам’ять дошки', error: `A board’s document was rebuilt without its edit history: about ${megabytes(before.bytes)} → ${megabytes(after)} MiB in memory.`,
       facts: { records: `${before.structs} → ${structCount(this.document)}`, epoch } });
     return true;
+  }
+
+  // Generations share what the board's own document leaves of the room (room-memory.mjs): less as it grows, the usual
+  // budget again once it is rebuilt. Calls already let in keep what they hold; the next ones wait for the new limit.
+  fitMemory(storedBytes) {
+    const fits = memoryBudgetFor(memoryEstimate(structCount(this.document), storedBytes));
+    if (fits === this.memoryFits) return;
+    this.memoryFits = this.memory.limit = fits;
+    this.memory.drain();
   }
 
   // A tab that holds the document of an earlier epoch would merge all of its history back (cloud/compact.mjs): nothing
@@ -190,7 +201,7 @@ export class BoardRoom extends YServer {
     if (memoryEstimate(structCount(this.document), storedBytes) < warnBytes || now - (kv.get('size:warned') || 0) < 24 * 60 * 60 * 1000) return;
     kv.put('size:warned', now);
     const weight = weigh(this.document, storedBytes), helps = worthRebuilding(weight);
-    this.tellOwner({ source: 'warning', kind: 'board_size', name: 'Пам’ять дошки', error: `A board takes about ${megabytes(weight.bytes)} MiB of the 128 MiB a room has. ${helps ? 'It will be rebuilt without its edit history once nobody is on it.' : 'Little of that is edit history, so a rebuild will not help.'}`,
+    this.tellOwner({ source: 'warning', kind: 'board_size', name: 'Пам’ять дошки', error: `A board takes about ${megabytes(weight.bytes)} MiB of the 128 MiB a room has. ${helps ? `It will be rebuilt without its edit history ${weight.bytes >= urgentBytes ? 'when its room next starts' : 'once nobody is on it'}.` : 'Little of that is edit history, so a rebuild will not help.'}`,
       facts: { nodes, records: weight.structs, history: `${Math.round(100 * weight.dead / Math.max(1, weight.structs))}%`, storedMiB: megabytes(storedBytes) } });
   }
 
@@ -407,6 +418,7 @@ export class BoardRoom extends YServer {
       kv.put('doc:stats', stats);
       kv.put('version:editors', [...this.editedBy.version]);
     });
+    this.fitMemory(update.length);
     this.warnOfSize(update.length, stats.nodes);
     if (before) {
       try { await this.writeVersion(before, { reason: 'before-delete', stats: previous, editors: [...this.editedBy.version], by: removers, removed: previous.nodes - stats.nodes }); }

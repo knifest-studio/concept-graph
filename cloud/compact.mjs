@@ -17,8 +17,10 @@ export const structBytes = 175, contentFactor = 4;
 // quarter of its records left over from edits: a rebuild would free too little to be worth turning tabs away.
 export const compactFrom = mb;
 export const worthRebuilding = ({ structs, dead }) => dead * 4 >= structs;
-// The owner hears of a board at half the room's memory; at three quarters a rebuild waits for nothing and nobody.
-export const warnBytes = 64 * mb, urgentBytes = 96 * mb;
+// The owner hears of a board at half the room's memory. Past 80 MiB the document leaves generations less than half of
+// their usual memory (room-memory.mjs memoryBudgetFor), and a rebuild waits for nothing and nobody: on Dec 21 2026 a
+// board at about 86 MiB lost its room, and everybody's running generations, to one call with many references.
+export const warnBytes = 64 * mb, urgentBytes = 80 * mb;
 // At most one rebuild a day, and a week's pause after one that did not finish. Until a board is close to the limit, a
 // rebuild also waits for three days after this code first opened it, while tabs from before epochs may still be about,
 // and for an hour with no tab on the board, so that nobody loses what they did in a moment without a connection.
