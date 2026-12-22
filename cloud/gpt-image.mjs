@@ -53,14 +53,47 @@ export function gptImageRequest(prompt, references, { key, endpoint: base = endp
 }
 
 // OpenAI refuses requests by where they come from: 403, code unsupported_country_region_territory, "Country, region, or
-// territory not supported" (https://discuss.google.dev/t/openai-api-403-error-from-gcp-asia-northeast3-region-ip-geolocation-issue/190826,
-// read 2026-11-26). Cloud egress meets it now and then; Nov 19–25 2026 one board had 23 GPT runs refused in about 0.1 s
-// that passed when run again minutes later. Such a 403, or one without an OpenAI error (an edge block page), is not
-// billed, so the call is sent again after these pauses. Other 403s (organization verification, say) fail at once.
+// territory not supported". On a shared board that has little to do with who started the run (relay.mjs), so the refusals
+// come and go. Such a 403, or one without an OpenAI error (an edge block page), is not billed, so the call is sent again:
+// by the site itself where `relayFor` allows it, and after these pauses. Other 403s (organization verification, say)
+// fail at once.
 export const forbiddenRetryDelays = Object.freeze([10000, 20000, 30000]);
 export const retriesForbidden = (status, body) => status === 403 && !/verif/i.test(String(body?.error?.message || ''))
   && (!body?.error?.code || body.error.code === 'unsupported_country_region_territory');
-// What a failed answer says about itself, for the run's record: no prompt, message or key, only fixed fields.
+// Whether OpenAI serves people where a request came from: true, false, or undefined when its address cannot tell. A call
+// the site sends itself does not say where the person is, so the site keeps to the rule it signed: "Customer and End
+// Users may not access or offer access to the Services outside of the Supported Countries and Territories" (Services
+// Agreement, 16.12, https://openai.com/policies/services-agreement/). The list is
+// https://developers.openai.com/api/docs/supported-countries. It has Ukraine "with certain exceptions" and does not name
+// them; Ukraine's government said they are the occupied territories
+// (https://forbes.ua/news/openai-rozblokuvala-chatgpt-dlya-ukraini-fedorov-18022023-11820). Crimea and Sevastopol are
+// occupied whole. Donetsk, Luhansk, Kherson and Zaporizhzhia regions are in large part, and a region code does not tell
+// that part from the rest. Small occupied parts of other regions are not told apart. All read 2026-12-22.
+const supported = new Set(('AD AE AF AG AL AM AO AR AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BR BS BT BW BZ CA CD CF CG CH CI CL CM CO CR CV CY CZ DE DJ DK DM DO DZ EC EE EG ER ES ET '
+  + 'FI FJ FM FO FR GA GB GD GE GF GH GL GM GN GP GQ GR GT GW GY HN HR HT HU ID IE IL IN IQ IS IT JM JO JP KE KG KH KI KM KN KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN '
+  + 'MQ MR MT MU MV MW MX MY MZ NA NC NE NG NI NL NO NP NR NZ OM PA PE PF PG PH PK PL PM PS PT PW PY QA RE RO RS RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SZ TD TF TG TH TJ TL TM TN TO TR '
+  + 'TT TV TW TZ UA UG US UY UZ VA VC VN VU WF WS YE YT ZA ZM ZW').split(' '));
+// By ISO 3166-2:UA, in the order named above.
+const occupied = new Set(['43', '40']), partlyOccupied = new Set(['14', '09', '65', '23']);
+export function openaiServes(cf) {
+  const country = cf?.country, region = cf?.regionCode;
+  // XX is an address without a country, T1 is Tor.
+  if (!country || country === 'XX' || country === 'T1') return undefined;
+  if (country === 'UA' && (!region || partlyOccupied.has(region))) return undefined;
+  return supported.has(country) && !(country === 'UA' && occupied.has(region));
+}
+// Which GPT calls of a person the site sends itself (relay.mjs): 'refused' for those OpenAI refused for their place, 'first'
+// for all of them, null for none. `OPENAI_RELAY`, `all` or board ids separated by commas or spaces, asks for 'first', and
+// is the owner's word that everyone who uses GPT there works where OpenAI serves people. That settles an address that
+// cannot tell; one that is surely elsewhere stays as it is.
+export function relayFor(env, board, served) {
+  const names = String(env.OPENAI_RELAY || '').split(/[\s,]+/).filter(Boolean);
+  if (served === false) return null;
+  if (names.includes('all') || (!!board && names.includes(board))) return 'first';
+  return served ? 'refused' : null;
+}
+// What a failed answer says about itself, for the owner's alert and the run's record: no prompt, message or key, only
+// fixed fields. The record leaves some out (boardFailure in board-room.mjs).
 const fact = value => typeof value === 'string' && /^[\w.:-]{1,100}$/.test(value) ? value : undefined;
 export function providerFailure(response, body, extra = {}) {
   const error = body?.error && typeof body.error === 'object' ? body.error : {};
@@ -81,7 +114,7 @@ export function gptImageError(status, code = '', message = '') {
   if (/moderation_blocked|content_policy|safety/i.test(code) || (status === 400 && /content policy|safety|moderation/i.test(message))) return new NanoError('refused', 'GPT Image declined this prompt or its references (OpenAI’s safety filters). Change them and try again.');
   if (status === 401) return new NanoError('key', 'OpenAI rejected the site’s API key. Ask the site owner to check it.');
   if (status === 403 && /verif/i.test(message)) return new NanoError('config', 'The site’s OpenAI organization must be verified to use GPT Image. Ask the site owner.');
-  if (status === 403 && code === 'unsupported_country_region_territory') return new NanoError('region', 'OpenAI turned the request away because of the region it was sent from. Try again in a minute.');
+  if (status === 403 && code === 'unsupported_country_region_territory') return new NanoError('region', 'OpenAI turned the request away because of the region it was sent from. Use another model, or try again later.');
   if (status === 403) return new NanoError('config', 'OpenAI denied access to GPT Image. Ask the site owner to check the API key and organization.');
   if (status === 429 || [503, 504].includes(status) || code === 'rate_limit_exceeded') return new NanoError('busy', 'GPT Image is busy right now. Try again in a minute.');
   if (status === 404 || code === 'model_not_found') return new NanoError('config', 'GPT Image is not available to the site’s OpenAI key.');

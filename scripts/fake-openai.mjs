@@ -1,10 +1,11 @@
 // Local Images and Responses API stand-in; no requests leave this machine.
 // node scripts/fake-openai.mjs (port 8789; PORT overrides).
-// Prompt markers: [text], [refuse], [busy], [credit], [key], [verify], [error], [slow], [empty] (Responses only).
+// Prompt markers: [text], [refuse], [busy], [credit], [key], [verify], [error], [slow], [empty] (Responses only), and
+// [region]: each such prompt is refused for its region once and taken from then on.
 import { createServer } from 'node:http';
 import { picture, send } from './fake-image.mjs';
 
-const port = Number(process.env.PORT) || 8789;
+const port = Number(process.env.PORT) || 8789, misplaced = new Set();
 createServer(async (request, response) => {
   const error = (status, code, message) => send(response, status, { error: { message, type: 'invalid_request_error', code } });
   if (request.method !== 'POST' || !['/v1/images/generations', '/v1/images/edits', '/v1/responses'].includes(request.url)) return error(404, 'not_found', 'Only POST /v1/images/generations, /v1/images/edits and /v1/responses are faked.');
@@ -26,7 +27,7 @@ createServer(async (request, response) => {
     || !['low', 'medium', 'high'].includes(body.quality) || (body.background !== undefined && body.background !== 'transparent') || body.output_format !== 'png' || body.moderation !== 'auto'
     || (body.mask !== undefined && !/^data:image\/png;base64,/.test(body.mask?.image_url))
     || (request.url.endsWith('/edits') && (!references || references > 16 || !body.images.every(image => /^data:image\/[\w.+-]+;base64,/.test(image?.image_url)))))) return error(400, 'invalid_request', 'Unexpected Images API request.');
-  const mode = ['text', 'refuse', 'busy', 'credit', 'key', 'verify', 'error', 'slow', 'empty'].find(word => prompt.includes(`[${word}]`)) || 'image';
+  const mode = ['text', 'refuse', 'busy', 'credit', 'key', 'verify', 'error', 'slow', 'empty', 'region'].find(word => prompt.includes(`[${word}]`)) || 'image';
   console.log(`${new Date().toISOString()} ${mode} · ${body.model} · ${prompt.length} chars · ${references} reference(s)${body.mask ? ' + mask' : ''} · ${n} image(s) · ${size}`);
   if (mode === 'refuse' && describe) return send(response, 200, { status: 'completed', output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'Declined.' }] }] });
   if (mode === 'refuse') return error(400, 'moderation_blocked', 'Content policy blocked this request.');
@@ -35,6 +36,7 @@ createServer(async (request, response) => {
   if (mode === 'key') return error(401, 'invalid_api_key', 'Invalid API key.');
   if (mode === 'verify') return error(403, 'permission_denied', 'Your organization must be verified.');
   if (mode === 'error') return error(500, 'api_error', 'Internal error.');
+  if (mode === 'region' && !misplaced.has(prompt)) { misplaced.add(prompt); return error(403, 'unsupported_country_region_territory', 'Country, region, or territory not supported'); }
   if (mode === 'slow') await new Promise(resolve => setTimeout(resolve, 30000));
   // FAKE_DELAY_MS makes every answer take that long, so progress and parallel runs can be watched.
   if (Number(process.env.FAKE_DELAY_MS) > 0) await new Promise(resolve => setTimeout(resolve, Number(process.env.FAKE_DELAY_MS)));

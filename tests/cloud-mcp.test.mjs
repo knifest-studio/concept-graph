@@ -160,8 +160,9 @@ function setup(t, settings = {}) {
     return created;
   };
   const ctx = { waitUntil: promise => waits.push(promise), passThroughOnException() {}, props: {} };
-  const request = (path, init = {}) => worker.fetch(new Request(`${site}${path}`, { redirect: 'manual', ...init }), env, ctx);
-  return { env, directory, files, rooms, room, request, settle: () => Promise.all(waits) };
+  // `from.cf` is where Cloudflare says requests come from.
+  const from = {}, request = (path, init = {}) => worker.fetch(Object.defineProperty(new Request(`${site}${path}`, { redirect: 'manual', ...init }), 'cf', { value: from.cf }), env, ctx);
+  return { env, directory, files, rooms, room, request, from, settle: () => Promise.all(waits) };
 }
 
 const cookies = response => response.headers.getSetCookie().map(cookie => cookie.split(';')[0]);
@@ -683,6 +684,17 @@ runtimeTest('UI and MCP enforce separate 3D access and whoami reports it indepen
   assert.equal(directory.nanoUsage('lead@studio.example').teamSpentUsd, .60);
   directory.changeTeamAccess('owner@studio.example', { model3d: { email: 'lead@studio.example', allowed: false } });
   assert.equal((await lead.tool('whoami')).model3d.allowed, false); assert.equal((await start()).status, 403);
+});
+
+runtimeTest('a generation an agent starts says whether OpenAI serves the place it was asked from, and never names the place', async t => {
+  const { request, rooms, from } = setup(t), lead = await connect(request, 'lead@studio.example'), asked = [];
+  const { board } = await lead.tool('create_board', { name: 'Places' }), { nodeId } = await lead.tool('add_text_node', { boardId: board.id, text: 'A courier robot', generator: 'gpt-image' });
+  t.mock.method(rooms.get(board.id), 'startNano', async ({ requester }) => { asked.push(requester); return { error: 'Not today.', status: 503 }; });
+  for (const cf of [{ country: 'UA', regionCode: '46' }, { country: 'UA', regionCode: '14' }, { country: 'UA', regionCode: '43' }, { country: 'RU' }, undefined]) { from.cf = cf; assert.equal((await lead.tool('start_run', { boardId: board.id, nodeId })).error, 'Not today.'); }
+  assert.deepEqual(asked.map(({ served }) => served), [true, undefined, false, false, undefined]);
+  for (const requester of asked) assert.deepEqual(Object.keys(requester).sort(), ['color', 'email', 'name', 'served']);
+  // Nothing of it stays on the board.
+  assert.doesNotMatch(JSON.stringify(readCloudGraph(rooms.get(board.id).document)), /served|regionCode/);
 });
 
 runtimeTest('MCP adds, updates and runs Retopology with both providers on the shared 3D allowance', async t => {

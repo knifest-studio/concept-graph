@@ -5,15 +5,17 @@
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["global_fetch_strictly_public"],
   "triggers": { "crons": ["23 3 * * *"] },
-  "vars": { "NANO_BANANA_DAILY_IMAGES": "300", "NANO_BANANA_MONTHLY_USD": "800" },
+  "vars": { "NANO_BANANA_DAILY_IMAGES": "300", "NANO_BANANA_MONTHLY_USD": "800", "OPENAI_RELAY": "all" },
   "durable_objects": {
     "bindings": [
       { "name": "BoardRoom", "class_name": "BoardRoom" },
-      { "name": "Directory", "class_name": "Directory" }
+      { "name": "Directory", "class_name": "Directory" },
+      { "name": "Relay", "class_name": "Relay" }
     ]
   },
   "migrations": [
-    { "tag": "v1", "new_sqlite_classes": ["BoardRoom", "Directory"] }
+    { "tag": "v1", "new_sqlite_classes": ["BoardRoom", "Directory"] },
+    { "tag": "v2", "new_sqlite_classes": ["Relay"] }
   ],
   "images": { "binding": "IMAGES" },
   "r2_buckets": [

@@ -19,7 +19,8 @@ import { boardStats } from './board-stats.mjs';
 import { assetPattern, imageFormat, imageTypes, MAX_IMAGE_BYTES, readBody } from './assets.mjs';
 import { answerDropped, base64, imageResponseTooLarge, stopsKey, describeCost, describeEstimate, describeModel, describeResult, NanoError, nanoBackground, nanoCanBackground, nanoBackgroundFirst, backgroundPollDelays, nanoCost, nanoEstimate, nanoModel, nanoEditPrompt, nanoBinaryMask, hardMaskPixels, hardMaskSize, nanoLayerSize, nanoLayersRequest, nanoNeeds2K, nanoUpscaleTiers, nanoUpscaleEstimate, nanoRequest, nanoResult, nanoSettings, nanoTimeout, readImageResponse, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from './nano-banana.mjs';
 import { gptDescribeCost, gptDescribeEstimate, gptDescribeModel, gptDescribeRequest, gptDescribeResult } from './gpt-describe.mjs';
-import { forbiddenRetryDelays, gptImageCost, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, gptAnswerStringLimit, providerFailure, retriesForbidden, serverPlace } from './gpt-image.mjs';
+import { forbiddenRetryDelays, gptImageCost, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, gptAnswerStringLimit, providerFailure, relayFor, retriesForbidden, serverPlace } from './gpt-image.mjs';
+import { relayCall } from './relay.mjs';
 import { extractModel, extractUsd, isVectorize, vectorizeTask, browserPreprocessorMessage, foldRunGroup, generationReasons, nano8kReason, generators, hasModelGeneration, imageSize, isDescribe, isExtract, isLayers, layersTask, isImageControl, isPose, poseTask, controlnetTask, isSiteGenerator, isSplit, isUpscale, isModel3d, promptVariants, resolveGeneration, runInputRecord, runSettings, upscalerOf, upscalers, withGenerator } from '../graph.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
 import { boardAuthor } from '../src/annotations.mjs';
@@ -49,6 +50,14 @@ const chunkSize = 512 * 1024, maxAgentDeletes = 200, mocapTimeout = 14 * 60 * 10
 // A provider's own account of a failed call (gpt-image.mjs providerFailure) travels on its NanoError to the run record.
 const withFailure = (read, failure) => { try { return read(); } catch (cause) { if (failure && cause instanceof NanoError) cause.failure = failure; throw cause; } };
 const failureOf = cause => cause?.failure ? { failure: cause.failure } : {};
+// What of it the board keeps, for everyone who can open the board to read. Whether a relay was used, how often a GPT call
+// went out, and the data centre that took it (`ray`) tell whether OpenAI serves the place of the person who started the
+// run (gpt-image.mjs relayFor), so only the owner's alert says that. A run refused for its region still says so: whoever
+// started it has to know.
+const boardFailure = ({ relay, relayLoc, ...failure }, gpt) => {
+  if (gpt) { delete failure.attempts; delete failure.ray; }
+  return failure;
+};
 // Why a run failed, as the owner's alerts sort it (cloud/alerts.mjs): the person's own doing or the site's.
 const problemKind = (cause, job) => job?.queueTimedOut ? 'busy' : job?.timedOut ? 'timeout' : cause instanceof NanoError ? cause.kind : 'error';
 const abortableDelay = (ms, signal) => new Promise((resolve, reject) => {
@@ -197,13 +206,23 @@ export class BoardRoom extends YServer {
     this.ctx.waitUntil(Promise.resolve().then(() => this.directory().reportProblem({ ...problem, board: this.name })).catch(cause => console.error('Could not report a problem:', cause)));
   }
 
-  // The first generation on a board that Cloudflare stopped waiting for and the background then finished: the owner
-  // hears once that the way round works there. Later ones are in the runs' own records (`answer.background`).
-  tellOfRescue({ polls, waited }) {
+  // The first generation on a board that went a way round and finished: the owner hears once that this way works there.
+  tellOnce(key, notice) {
     const kv = this.ctx.storage.kv;
-    if (kv.get('slow:told')) return;
-    kv.put('slow:told', Date.now());
-    this.tellOwner({ source: 'notice', kind: 'slow_call_finished', name: 'Повільна генерація', error: 'A generation Cloudflare stopped waiting for after 125 s was run again in the background and finished.', facts: { waited: `${waited} s`, looks: polls } });
+    if (kv.get(key)) return;
+    kv.put(key, Date.now());
+    this.tellOwner({ source: 'notice', ...notice });
+  }
+
+  // Cloudflare stopped waiting for the call, and the background finished it. Later ones say so in the runs' own records
+  // (`answer.background`).
+  tellOfRescue({ polls, waited }) {
+    this.tellOnce('slow:told', { kind: 'slow_call_finished', name: 'Повільна генерація', error: 'A generation Cloudflare stopped waiting for after 125 s was run again in the background and finished.', facts: { waited: `${waited} s`, looks: polls } });
+  }
+
+  // OpenAI refused the call for the place it came from, and took it from the site itself.
+  tellOfRelay({ colo, loc }) {
+    this.tellOnce('relay:told', { kind: 'relayed_call_finished', name: 'Відмова за регіоном', error: 'A generation OpenAI refused for the region it was sent from was sent again by the site itself and finished.', facts: { colo, loc } });
   }
 
   // The owner hears when a board takes half of what a room can hold, at most once a day, and whether a rebuild will help.
@@ -584,7 +603,8 @@ export class BoardRoom extends YServer {
   writeRun(id, fields, problem) {
     const runs = this.document.getMap('runs'), run = runs.get(id);
     if (!run || terminalRun(run.status)) return;
-    this.document.transact(() => runs.set(id, { ...run, finishedAt: timestamp(), ...fields }), origin);
+    const { failure: facts, ...rest } = fields, failure = facts && boardFailure(facts, run.provider === generators.gptImage);
+    this.document.transact(() => runs.set(id, { ...run, finishedAt: timestamp(), ...rest, ...(failure && Object.keys(failure).length ? { failure } : {}) }), origin);
     if (fields.error && isSiteGenerator(run.provider)) this.reportProblem(run, fields, problem);
   }
 
@@ -711,7 +731,7 @@ export class BoardRoom extends YServer {
         return { error: 'This prompt was deleted.', status: 404 };
       }
       this.document.transact(() => this.document.getMap('runs').set(run.id, run), origin);
-      const job = { run, email: requester.email, payer, reservations, estimates, estimateUsd: estimates[0], request, measure, lanes, siteOrigin, controller: new AbortController(), next: 0 };
+      const job = { run, email: requester.email, relay: gpt ? relayFor(this.env, this.name, requester.served) : null, payer, reservations, estimates, estimateUsd: estimates[0], request, measure, lanes, siteOrigin, controller: new AbortController(), next: 0 };
       this.nanoJobs.set(run.id, job);
       if (batched) this.trackVariants(run.id, model3d ? { reservations, sent: [] } : { reservations, started: 0 });
       this.ctx.waitUntil(this.runNano(job));
@@ -1535,8 +1555,10 @@ export class BoardRoom extends YServer {
     return { maxBytes: job.responseLimit, reserved, take: bytes => hold.lease.grow(hold.base + bytes - reserved), ...image };
   }
 
-  // One provider call. GPT answers refused for where the call came from are sent again (gpt-image.mjs); a failed answer
-  // leaves its status, codes and this room's data centre on the error, and the run's record keeps them as `failure`.
+  // One provider call. A GPT call refused for where it came from is sent again (gpt-image.mjs). If `watch.relay` allows
+  // it, the site then sends the call itself through a relay (relay.mjs): at once, and by turns with the room after each
+  // pause; 'first' there starts with the relay. A failed answer leaves its status, codes and this room's data centre on
+  // the error as `failure`, for the owner's alert and the run's record.
   //
   // A 524 is not the provider's answer: Cloudflare's network stops waiting for one after about two minutes ("the origin
   // did not provide an HTTP response before the default 125 seconds",
@@ -1556,16 +1578,34 @@ export class BoardRoom extends YServer {
     // Only Google's calls: an OpenAI request can end with the same field and means something else by it.
     const can = !gpt && nanoCanBackground(init);
     let background = can && !!watch.first, facts = {};
-    for (let attempt = 1, gaveUp = false; ; attempt++) {
+    // The relays this call may still use, where the last one's call was placed, and whether the next call goes that way.
+    let relays = watch.relay ? this.env.Relay : undefined, relayed, byRelay = !!relays && watch.relay === 'first';
+    for (let attempt = 1, pauses = 0, gaveUp = false; ; attempt++) {
       let response, body;
       if (background) {
         ({ response, body, facts } = await this.backgroundCall(url, init, signal, read, watch));
         background = false;
       }
+      if (byRelay) {
+        try {
+          const sent = await relayCall(relays, url, init, signal);
+          if (sent.response) { ({ response, place: relayed } = sent); body = await read(response); }
+        } catch (cause) {
+          // A relay that breaks may have sent the call already, so it is not sent again.
+          cause.failure = watch.facts = { ...cause.failure, attempts: attempt, relay: true };
+          throw cause;
+        }
+        // One that could not start sent nothing, and the rest goes on as it would without a relay.
+        if (!response) {
+          relays = null; byRelay = false;
+          signal.throwIfAborted();
+          if (attempt > 1) await abortableDelay(this.retryDelays[pauses++] ?? 0, signal);
+        }
+      }
       if (!response) { response = await fetch(url, { ...init, signal }); body = await read(response); }
       signal.throwIfAborted();
       // What a background call went through travels with its answer, in case the answer holds no image after all.
-      if (response.ok) return { response, body, ...(facts.background ? { background: facts, failure: { status: response.status, ...facts } } : {}) };
+      if (response.ok) return { response, body, ...(facts.background ? { background: facts, failure: { status: response.status, ...facts } } : {}), ...(byRelay ? { relay: relayed } : {}) };
       // A call that did run in the background is never sent again: it may still be running, and would be billed twice.
       if (response.status === 524 && !gaveUp && (!facts.background || facts.background === 'refused')) {
         gaveUp = true;
@@ -1573,9 +1613,15 @@ export class BoardRoom extends YServer {
         if (background) watch.slow?.();
         continue;
       }
-      const pause = gpt && retriesForbidden(response.status, body) ? this.retryDelays[attempt - 1] : undefined;
-      if (pause !== undefined) { await abortableDelay(pause, signal); continue; }
-      const failure = providerFailure(response, body, { attempts: attempt, ...facts, ...(response.status === 403 ? await serverPlace() : {}) });
+      const misplaced = gpt && retriesForbidden(response.status, body);
+      if (misplaced) {
+        const pause = relays && !relayed ? 0 : this.retryDelays[pauses++];
+        byRelay = !!relays && !byRelay;
+        if (pause !== undefined) { await abortableDelay(pause, signal); continue; }
+      }
+      // Of its own place the room names only the data centre: the country is that of whoever last touched the board.
+      const relay = relayed ? true : relays === null ? 'not started' : misplaced ? false : undefined;
+      const failure = providerFailure(response, body, { attempts: attempt, ...facts, relay, relayLoc: relayed?.loc, ...(response.status === 403 ? { colo: (await serverPlace()).colo } : {}) });
       return { response, body, failure };
     }
   }
@@ -1636,10 +1682,11 @@ export class BoardRoom extends YServer {
   // The description lands as a text prompt beside the describe node, as with Codex; it holds no images to count.
   async callDescribe(job, { url, init }, fallback, result) {
     result.usd = job.estimateUsd;
-    const { response, body, failure } = await this.providerCall(url, init, job.controller.signal, job.run.provider === generators.gptImage, { maxBytes: job.responseCap });
     const gpt = job.run.provider === generators.gptImage;
+    const { response, body, failure, relay } = await this.providerCall(url, init, job.controller.signal, gpt, { maxBytes: job.responseCap }, { relay: job.relay });
     result.usd = response.ok ? (gpt ? gptDescribeCost : describeCost)(body?.usage, fallback) : 0;
     const { text } = withFailure(() => (gpt ? gptDescribeResult : describeResult)(response.status, body), failure);
+    if (relay && job.relay === 'refused') this.tellOfRelay(relay);
     if (job.cancelled || terminalRun(this.document.getMap('runs').get(job.run.id)?.status)) return;
     this.document.transact(() => {
       const before = readCloudGraph(this.document);
@@ -1689,22 +1736,24 @@ export class BoardRoom extends YServer {
     const late = () => { result.late = true; controller.abort(); };
     let timer = setTimeout(late, nanoTimeout), allowed = nanoTimeout;
     // A call that starts over in the background has its wait start over too, and its run waits with it.
-    const watch = { first: !gpt && nanoBackgroundFirst(this.env, this.name, job.run.settings?.applied),
+    const watch = { first: !gpt && nanoBackgroundFirst(this.env, this.name, job.run.settings?.applied), relay: job.relay,
       slow: () => { clearTimeout(timer); timer = setTimeout(late, nanoTimeout); allowed = Date.now() - began + nanoTimeout; job.moreTime?.(nanoTimeout); } };
     parent.addEventListener('abort', stop);
     try {
       // The provider may bill even without an answer, so the estimate stands until the answer says otherwise.
       result.usd = job.estimateUsd;
-      let { response, body, failure, background } = await this.providerCall(url, init, controller.signal, gpt, { ...this.answerLimits(job, hold), ...(gpt ? { stringLimit: gptAnswerStringLimit } : {}) }, watch);
+      let { response, body, failure, background, relay } = await this.providerCall(url, init, controller.signal, gpt, { ...this.answerLimits(job, hold), ...(gpt ? { stringLimit: gptAnswerStringLimit } : {}) }, watch);
       // An answer carrying something long the board does not read still lands; the run's record names what was left out.
       if (answerDropped(body).length) job.answerNote = { dropped: answerDropped(body) };
       // So does how an answer that came the long way round was fetched.
       if (background) job.answerNote = { ...job.answerNote, ...background };
-      if (background?.background === 'completed' && !watch.first) this.tellOfRescue(background);
       // A background call that ended without an answer is read with a 200; it counts like any other failed call.
       result.usd = response.ok && (!background || body?.status === 'completed' || body?.usage) ? cost(body?.usage, { ...fallback, images: gpt ? 1 : 0 }) : 0;
       const output = job.run.settings?.applied.nanoOutput;
       const { images, usage, svg } = withFailure(() => parse(response.status, body, { output, limit: output === 'svg' ? 1 : Infinity }), failure);
+      // An answer without an image is no rescue, so the owner hears of one only now.
+      if (background?.background === 'completed' && !watch.first) this.tellOfRescue(background);
+      if (relay && job.relay === 'refused') this.tellOfRelay(relay);
       // Only the decoded bytes are needed after parsing.
       body = null;
       result.usd = cost(usage, { ...fallback, images: images.length });

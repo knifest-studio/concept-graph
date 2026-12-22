@@ -2128,6 +2128,7 @@ export default {
   "The site’s OpenAI organization must be verified to use GPT Image. Ask the site owner.": "Щоб використовувати GPT Image, організацію OpenAI сайту треба верифікувати. Зверніться до власника сайту.",
   "OpenAI denied access to GPT Image. Ask the site owner to check the API key and organization.": "OpenAI не надав доступу до GPT Image. Попросіть власника сайту перевірити API-ключ та організацію.",
   "OpenAI turned the request away because of the region it was sent from. Try again in a minute.": "OpenAI відхилив запит через регіон, з якого його надіслано. Спробуйте ще раз за хвилину.",
+  "OpenAI turned the request away because of the region it was sent from. Use another model, or try again later.": "OpenAI відхилив запит через регіон, з якого його надіслано. Візьміть іншу модель або спробуйте пізніше.",
   "GPT Image is busy right now. Try again in a minute.": "GPT Image зараз зайнятий. Спробуйте за хвилину.",
   "GPT Image is not available to the site’s OpenAI key.": "GPT Image недоступний для ключа OpenAI сайту.",
   "GPT Image could not use this request. Check the prompt and reference images.": "GPT Image не зміг обробити цей запит. Перевірте промпт і референсні зображення.",

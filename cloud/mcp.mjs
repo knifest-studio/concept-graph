@@ -9,7 +9,7 @@ import { model3dStatus, storeModelGlb } from './model3d.mjs';
 import { meshyAnimations } from './meshy-tools.mjs';
 import { guide } from './guides.mjs';
 import { mocapStatus } from './mocap.mjs';
-import { gptImageStatus } from './gpt-image.mjs';
+import { gptImageStatus, openaiServes } from './gpt-image.mjs';
 import { canEdit } from './access.mjs';
 import { checkArgs, fail, listedTools, toolByName } from './mcp-tools.mjs';
 import { noteAgentUse } from './agents.mjs';
@@ -255,7 +255,8 @@ export const mcpApi = {
   async fetch(request, env, ctx) {
     if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
     let user;
-    try { user = sessionIdentity(ctx.props || {}); }
+    // For an agent this is where the agent runs: all that this request shows of its person's place.
+    try { user = { ...sessionIdentity(ctx.props || {}), served: openaiServes(request.cf) }; }
     catch { return Response.json({ error: 'Reconnect the agent to Concept Graph.' }, { status: 401 }); }
     let messages;
     try { messages = JSON.parse(new TextDecoder().decode(await readBody(request, maxRequest))); }

@@ -10,7 +10,7 @@ import { assetPattern, imageFormat, imageTypes, assetTypes, readBody, MAX_IMAGE_
 import { svgDownloadHeaders } from '../src/image-edits.mjs';
 import { privacyHtml } from './privacy.mjs';
 import { NanoError, nanoSettings, nanoStatus, personalStatus } from './nano-banana.mjs';
-import { gptImageStatus } from './gpt-image.mjs';
+import { gptImageStatus, openaiServes } from './gpt-image.mjs';
 import { model3dStatus, storeModelGlb } from './model3d.mjs';
 import { meshyAnimations, meshyConvert } from './meshy-tools.mjs';
 import { mocapStatus } from './mocap.mjs';
@@ -31,6 +31,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 
 export { BoardRoom } from './board-room.mjs';
 export { Directory } from './directory.mjs';
+export { Relay } from './relay.mjs';
 
 // The site's watcher (cloud/watch) writes to the owner through this. It has no fetch, so nothing on the internet
 // reaches it: only a Worker of the same account that binds to it, and the bot token stays with the site.
@@ -155,7 +156,7 @@ async function nanoRoute(request, env, user, url, boardId, runId) {
   if (input.generator !== undefined && !isSiteGenerator(input.generator)) return error('Choose a site generator.', 400);
   // `settings: 1` comes from pages that show generation settings, `2` from those that show each generator's own; the room
   // refuses older pages a run that uses what they cannot show, in the browser's language, since they cannot translate it.
-  const result = await (await getServerByName(env.BoardRoom, boardId)).startNano({ nodeId: input.nodeId, generator: input.generator, view: input.view, client: counter(input.client), clock: counter(input.clock), requester: user, settings: [1, 2].includes(input.settings) ? input.settings : 0, siteOrigin: url.origin, languages: request.headers.get('Accept-Language')?.slice(0, 200) });
+  const result = await (await getServerByName(env.BoardRoom, boardId)).startNano({ nodeId: input.nodeId, generator: input.generator, view: input.view, client: counter(input.client), clock: counter(input.clock), requester: { ...user, served: openaiServes(request.cf) }, settings: [1, 2].includes(input.settings) ? input.settings : 0, siteOrigin: url.origin, languages: request.headers.get('Accept-Language')?.slice(0, 200) });
   return result.error ? json({ error: result.error, ...(result.resizeAssets ? { resizeAssets: result.resizeAssets } : {}) }, result.status) : json({ run: result.run }, 202);
 }
 

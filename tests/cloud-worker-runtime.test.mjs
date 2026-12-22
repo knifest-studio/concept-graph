@@ -59,6 +59,18 @@ test('cloud config binds the user database and routes privacy through the Worker
   assert.ok(config.assets.run_worker_first.includes('/privacy'));
 });
 
+// A class without its binding or its migration deploys and then fails on first use, or does not deploy at all.
+test('every Durable Object class of the Worker has a binding of its own name and one migration that makes it', async () => {
+  const config = JSON.parse(await readFile(new URL('../cloud/wrangler.jsonc', import.meta.url), 'utf8')), source = await readFile(new URL('../cloud/worker.mjs', import.meta.url), 'utf8');
+  const classes = [...source.matchAll(/^export \{ ([\w, ]+) \} from '\.\/[\w-]+\.mjs';$/gm)].flatMap(match => match[1].split(/, */)).sort();
+  assert.ok(classes.includes('BoardRoom') && classes.includes('Relay'));
+  assert.deepEqual(config.durable_objects.bindings.map(({ name, class_name }) => [name, class_name]).sort(), classes.map(name => [name, name]));
+  assert.deepEqual(config.migrations.flatMap(migration => migration.new_sqlite_classes).sort(), classes);
+  assert.equal(new Set(config.migrations.map(({ tag }) => tag)).size, config.migrations.length);
+  // The live site has taken these steps and takes none of them twice: a new class needs a new step.
+  assert.deepEqual(config.migrations.slice(0, 2), [{ tag: 'v1', new_sqlite_classes: ['BoardRoom', 'Directory'] }, { tag: 'v2', new_sqlite_classes: ['Relay'] }]);
+});
+
 runtimeTest('privacy is public without cookies, Google configuration, D1 or static assets', async t => {
   const { request, env } = setup(t);
   for (const key of ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'SESSION_SECRET', 'DB', 'ASSETS']) delete env[key];
@@ -67,7 +79,7 @@ runtimeTest('privacy is public without cookies, Google configuration, D1 or stat
   assert.equal(response.headers.get('Content-Type'), 'text/html; charset=utf-8');
   assert.equal(response.headers.has('Set-Cookie'), false);
   const html = await response.text();
-  for (const text of ['<html lang="en">', 'Privacy Policy', 'Google account ID', 'Cloudflare', 'OpenAI', 'Codex/ChatGPT', 'private to the person who created it', 'email addresses and roles of the people invited', 'sign-in count', "Google's Gemini API for Nano Banana", "OpenAI's Images API for GPT Image under the site owner's accounts", 'shared daily and monthly limits', 'mailto:knifest17@gmail.com']) assert.ok(html.includes(text), text);
+  for (const text of ['<html lang="en">', 'Privacy Policy', 'Google account ID', 'Cloudflare', 'OpenAI', 'Codex/ChatGPT', 'private to the person who created it', 'email addresses and roles of the people invited', 'sign-in count', "Google's Gemini API for Nano Banana", "OpenAI's Images API for GPT Image under the site owner's accounts", 'country and region Cloudflare reports for your connection', 'shared daily and monthly limits', 'mailto:knifest17@gmail.com']) assert.ok(html.includes(text), text);
   assert.doesNotMatch(html, /<script|<link|<iframe|<img/i);
   const head = await request('/privacy', { method: 'HEAD' });
   assert.equal(head.status, 200); assert.equal(await head.text(), '');

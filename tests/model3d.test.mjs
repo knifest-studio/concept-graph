@@ -277,7 +277,7 @@ test('new viewer code parses without installing packages and package versions st
 test('fake fal queue serves every documented shape and supports pending/cancel without opening a port', async t => {
   const { fakeFalHandler } = await import('../scripts/fake-fal.mjs'), { Readable } = await import('node:stream');
   const log = t.mock.method(console, 'log', () => {});
-  const handler = fakeFalHandler({ delay: 5 }), origin = 'http://127.0.0.1:8790';
+  const handler = fakeFalHandler({ delay: 60 }), origin = 'http://127.0.0.1:8790';
   const call = async (url, method = 'GET', input) => {
     const request = Readable.from(input ? [Buffer.from(JSON.stringify(input))] : []); Object.assign(request, { url, method, headers: { host: '127.0.0.1:8790', authorization: 'Key fake' } });
     let body, status, headers;
@@ -290,7 +290,7 @@ test('fake fal queue serves every documented shape and supports pending/cancel w
     const queued = (await call('/' + model, 'POST', input)).json();
     assert.ok(log.mock.calls.at(-1).arguments[0].endsWith(JSON.stringify(input)));
     assert.equal((await call(queued.status_url.slice(origin.length))).json().status, 'IN_PROGRESS');
-    await new Promise(resolve => setTimeout(resolve, 8));
+    await new Promise(resolve => setTimeout(resolve, 65));
     assert.equal((await call(queued.status_url.slice(origin.length))).json().status, 'COMPLETED');
     const result = (await call(queued.response_url.slice(origin.length))).json();
     assert.ok(result[model.includes('upscale') ? 'image' : (tripo || model === model3dModels.rodin) ? 'model_mesh' : 'model_glb'].url);

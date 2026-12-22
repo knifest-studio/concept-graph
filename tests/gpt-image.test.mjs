@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as nodeModule from 'node:module';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import * as Y from 'yjs';
 import { readFile } from 'node:fs/promises';
 import React from 'react';
@@ -8,7 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { transformWithEsbuild } from 'vite';
 import { signSession } from '../cloud/auth.mjs';
 import { alertQuiet } from '../cloud/alerts.mjs';
-import { forbiddenRetryDelays, gptImageCost, gptImageError, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, providerFailure, retriesForbidden, serverPlace } from '../cloud/gpt-image.mjs';
+import { forbiddenRetryDelays, gptImageCost, gptImageError, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, openaiServes, providerFailure, relayFor, retriesForbidden, serverPlace } from '../cloud/gpt-image.mjs';
 import { clampVariants, generators, gptDescribeModel, gptImagePixels, imageSize, maxVariants, modelNames, validateGraph, variantPresets } from '../graph.mjs';
 import { gptDescribeCost, gptDescribeEstimate } from '../cloud/gpt-describe.mjs';
 import { NanoError, nanoPrompt } from '../cloud/nano-banana.mjs';
@@ -19,13 +20,13 @@ import { runPlaceholders } from '../src/run-placeholders.mjs';
 import { setLanguage, t as translate } from '../src/i18n.mjs';
 
 // Only Cloudflare base classes are replaced; the Worker, rooms, Yjs and directory SQL run for real.
-let worker, BoardRoom, Directory, Alerts, DatabaseSync;
+let worker, BoardRoom, Directory, Relay, Alerts, DatabaseSync;
 if (nodeModule.registerHooks) {
   ({ DatabaseSync } = await import('node:sqlite'));
   const hooks = nodeModule.registerHooks({ resolve(specifier, context, next) {
     return specifier === 'cloudflare:workers' ? { url: 'data:text/javascript,' + encodeURIComponent('export const env = {}; export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }'), shortCircuit: true } : next(specifier, context);
   } });
-  try { ({ default: worker, BoardRoom, Directory, Alerts } = await import('../cloud/worker.mjs')); }
+  try { ({ default: worker, BoardRoom, Directory, Relay, Alerts } = await import('../cloud/worker.mjs')); }
   finally { hooks.deregister(); }
 }
 const runtimeTest = nodeModule.registerHooks ? test : test.skip;
@@ -300,6 +301,8 @@ test('the local OpenAI stand-in validates real requests and produces PNGs withou
   const wide = await respond('robot', [], { size: '1568x672', quality: 'high', background: 'transparent' });
   assert.equal(wide.status, 200); assert.deepEqual(imageSize(gptImageResult(200, wide.body).images[0].bytes), { width: 1568, height: 672 });
   assert.equal((await respond('robot', [], { size: '1000x1000' })).status, 400);
+  // Refused for its region, then taken when it is sent again.
+  const refused = await respond('[region] robot'); assert.deepEqual([refused.status, retriesForbidden(refused.status, refused.body)], [403, true]); assert.equal((await respond('[region] robot')).status, 200);
 });
 
 function setup(t, extra = {}, data, refs) {
@@ -318,10 +321,11 @@ function setup(t, extra = {}, data, refs) {
   room.onSave = async () => {}; room.retryDelays = [0, 0, 0];
   t.after(() => room.document.destroy());
   applyLocalGraph(room.document, boardGraph(data, refs), empty, 'seed'); files.set(`assets/${reference}`, png(640, 480));
-  const request = async (path, { method = 'GET', email = user.email, data, headers = {} } = {}) => worker.fetch(new Request(`http://localhost:8787${path}`, { method,
-    headers: { ...(email ? { Cookie: `cg_session=${await signSession({ name: 'Lead', email }, env.SESSION_SECRET)}` } : {}), ...headers }, ...(data ? { body: JSON.stringify(data) } : {}) }), env);
+  // `cf` is where Cloudflare says the person is.
+  const request = async (path, { method = 'GET', email = user.email, data, headers = {}, cf } = {}) => worker.fetch(Object.defineProperty(new Request(`http://localhost:8787${path}`, { method,
+    headers: { ...(email ? { Cookie: `cg_session=${await signSession({ name: 'Lead', email }, env.SESSION_SECRET)}` } : {}), ...headers }, ...(data ? { body: JSON.stringify(data) } : {}) }), 'cf', { value: cf }), env);
   const update = changes => { const before = readCloudGraph(room.document); applyLocalGraph(room.document, { ...before, nodes: before.nodes.map(node => node.id === 'p' ? { ...node, data: { ...node.data, ...changes } } : node) }, before, 'test'); };
-  return { env, directory, room, files, board, request, update, start: () => request(`/api/boards/${board.id}/nano`, { method: 'POST', data: { nodeId: 'p' } }), settle: () => Promise.all(waits) };
+  return { env, directory, room, files, board, request, update, start: cf => request(`/api/boards/${board.id}/nano`, { method: 'POST', data: { nodeId: 'p' }, cf }), settle: () => Promise.all(waits) };
 }
 function fake(t, respond = () => Response.json(answer())) {
   const calls = [];
@@ -431,12 +435,14 @@ runtimeTest('the room sends a region-refused GPT call again, and records the las
   const done = passes.room.document.getMap('runs').get(id);
   assert.deepEqual([done.status, done.count, calls.length, done.failure], ['completed', 1, 3, undefined]);
   calls.length = 0;
-  const refused = setup(t);
+  const refused = setup(t), told = hear(t, refused);
   t.mock.method(globalThis, 'fetch', async url => String(url).includes('/cdn-cgi/trace') ? new Response('colo=WAW\nloc=PL\n') : (calls.push(url), Response.json(region, { status: 403 })));
   const { run: { id: failedId } } = await (await refused.start()).json(); await refused.settle();
   const failed = refused.room.document.getMap('runs').get(failedId);
   assert.equal(calls.length, 4); assert.equal(failed.status, 'failed'); assert.match(failed.error, /region it was sent from/);
-  assert.deepEqual(failed.failure, { status: 403, code: region.error.code, type: 'request_forbidden', json: true, attempts: 4, colo: 'WAW', loc: 'PL' });
+  // `loc` would be the country of whoever last touched the board, so nobody gets it.
+  assert.deepEqual(failed.failure, { status: 403, code: region.error.code, type: 'request_forbidden', json: true, colo: 'WAW' });
+  assert.deepEqual(told.map(({ kind, facts }) => [kind, facts]), [['region', { ...failed.failure, attempts: 4, relay: false }]]);
   assert.deepEqual(refused.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0 });
   // A verification 403 is not a passing refusal: one call, the usual message.
   calls.length = 0;
@@ -444,6 +450,218 @@ runtimeTest('the room sends a region-refused GPT call again, and records the las
   t.mock.method(globalThis, 'fetch', async url => String(url).includes('/cdn-cgi/trace') ? new Response('colo=WAW\n') : (calls.push(url), Response.json({ error: { message: 'Your organization must be verified to use the model.' } }, { status: 403 })));
   const { run: { id: verifyId } } = await (await verify.start()).json(); await verify.settle();
   assert.equal(calls.length, 1); assert.match(verify.room.document.getMap('runs').get(verifyId).error, /must be verified/);
+});
+
+// A person's place as Cloudflare gives it: Lviv is served, Crimea is not, and an address in Donetsk region cannot tell.
+const lviv = { country: 'UA', regionCode: '46' }, donetsk = { country: 'UA', regionCode: '14' }, crimea = { country: 'UA', regionCode: '43' };
+// A relay's call reaches OpenAI through another data centre than the room's, and its answer names it.
+const refusal = (status, error) => ({ way } = {}) => Response.json({ error }, { status, headers: { 'cf-ray': `8f00aa11bb22cc33-${way === 'relay' ? 'FRA' : 'WAW'}` } });
+const misplaced = refusal(403, { code: 'unsupported_country_region_territory', message: 'Country, region, or territory not supported', type: 'request_forbidden' });
+const cutOff = signal => new Promise((_, reject) => { const stop = () => reject(signal.reason); if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop); });
+const until = async check => { while (!check()) await new Promise(resolve => setTimeout(resolve, 1)); };
+// The relay class itself, on a stand-in for its storage. The alarm is an event of its own (`sender` tells) and comes at its time, once the event that set it has let go
+// and `held` allows. As in the runtime, a caller that gives up stops waiting at once. `starts` stands in for the first word to a new object, which may fail or never answer.
+const sender = new AsyncLocalStorage();
+function relaySpace({ held, starts = relay => relay.ready() } = {}) {
+  const made = [];
+  return { made, newUniqueId() {
+    const kept = { alarm: null, stops: 0 };
+    kept.relay = new Relay({ storage: { deleteAll: async () => { kept.alarm = null; }, setAlarm: async at => {
+      kept.alarm = at; clearTimeout(kept.timer);
+      kept.timer = setTimeout(async () => { await held; kept.ran = sender.run('relay', () => kept.relay.alarm()); }, at - Date.now());
+      // One that nobody comes back to must not keep the tests waiting for its alarm.
+      if (at > Date.now()) kept.timer.unref();
+    } } }, {});
+    made.push(kept); return kept;
+  }, get: (kept, options) => ({
+    ready: async () => starts(kept.relay),
+    fetch: (url, init) => { kept.repeats = options?.retry?.maxRetries; return Promise.race([kept.relay.fetch(new Request(url, init)), cutOff(init.signal)]); },
+    stop: async () => { kept.stops++; kept.relay.stop(); },
+  }) };
+}
+// The provider calls that went out, in order: `way` says whether the room or a relay sent one. As on the live site, a call
+// of the room is placed where one of its people is, and a relay's is not.
+function openai(t, respond) {
+  const calls = []; calls.said = [];
+  t.mock.method(console, 'log', (...words) => { calls.said.push(words.join(' ')); });
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    const way = sender.getStore() || 'room';
+    if (String(url).includes('/cdn-cgi/trace')) return new Response(way === 'room' ? 'colo=WAW\nloc=UA\n' : 'colo=FRA\nloc=US\n');
+    init.signal?.throwIfAborted();
+    const call = { url: String(url), init, way };
+    calls.push(call); call.body = typeof init.body === 'string' ? init.body : await new Response(init.body).text();
+    return Promise.race([respond(call, calls.length), cutOff(init.signal)]);
+  });
+  return calls;
+}
+const ways = calls => calls.map(call => call.way).join(' ');
+// What the site owner is told.
+function hear(t, app) { const told = []; t.mock.method(app.directory, 'reportProblem', async problem => { told.push(problem); }); return told; }
+async function runGpt(app, cf) { const { run: { id } } = await (await app.start(cf)).json(); await app.settle(); await app.settle(); return app.room.document.getMap('runs').get(id); }
+
+test('the site sends a GPT call itself only for a person in a place OpenAI serves', () => {
+  for (const cf of [lviv, { country: 'UA', regionCode: '51' }, { country: 'PL' }, { country: 'IT', regionCode: '43' }, { country: 'GE' }, { country: 'US', regionCode: 'OR' }]) assert.equal(openaiServes(cf), true, JSON.stringify(cf));
+  // Occupied in large part, or an address that names no region or country: it cannot tell.
+  for (const cf of [donetsk, ...['09', '23', '65'].map(regionCode => ({ country: 'UA', regionCode })), { country: 'UA' }, { country: 'XX' }, { country: 'T1' }, {}, undefined]) assert.equal(openaiServes(cf), undefined, JSON.stringify(cf));
+  for (const cf of [crimea, { country: 'UA', regionCode: '40' }, ...['RU', 'BY', 'CN', 'HK', 'IR', 'KP', 'SY', 'CU', 'VE'].map(country => ({ country }))]) assert.equal(openaiServes(cf), false, JSON.stringify(cf));
+  assert.deepEqual([true, undefined, false].map(served => relayFor({}, 'b1', served)), ['refused', null, null]);
+  // The owner's word covers an address that cannot tell, never one that is surely elsewhere.
+  for (const OPENAI_RELAY of ['all', 'b0, b1', 'b0,b1', 'b1 b0']) assert.deepEqual([true, undefined, false].map(served => relayFor({ OPENAI_RELAY }, 'b1', served)), ['first', 'first', null], OPENAI_RELAY);
+  assert.deepEqual([relayFor({ OPENAI_RELAY: 'b0' }, 'b1', true), relayFor({ OPENAI_RELAY: 'b0' }, 'b1', undefined), relayFor({ OPENAI_RELAY: 'b0' }, undefined, undefined)], ['refused', null, null]);
+});
+
+runtimeTest('a GPT call refused for its region goes out again at once from the site itself, and the owner hears of the first', async t => {
+  const Relay = relaySpace(), app = setup(t, { Relay }), told = hear(t, app), calls = openai(t, call => call.way === 'room' ? misplaced() : Response.json(answer()));
+  app.room.retryDelays = []; // no pause is needed on this way
+  const run = await runGpt(app, lviv);
+  assert.deepEqual([run.status, run.count, ways(calls)], ['completed', 1, 'room relay']);
+  // The same call, with nothing in it that says who asked or from where.
+  const [first, second] = calls;
+  assert.deepEqual([second.url, second.body, second.init.method, second.init.redirect], [first.url, first.body, 'POST', 'manual']);
+  assert.deepEqual(second.init.headers, { 'Content-Type': 'application/json', Authorization: 'Bearer company-key' });
+  // Nor does the board learn of it. The Worker's log has the place of the call, and nobody's.
+  assert.deepEqual([run.answer, run.failure, calls.said], [undefined, undefined, ['Relay call: 200 FRA US']]);
+  assert.doesNotMatch(JSON.stringify(run), /relay|served|regionCode|"46"/i);
+  assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 1, teamSpentUsd: gptImageCost(usage) });
+  assert.deepEqual(told.map(({ source, kind, board, facts }) => [source, kind, board, facts]), [['notice', 'relayed_call_finished', app.board.id, { colo: 'FRA', loc: 'US' }]]);
+  // One object for each call, which neither the runtime nor an alarm that comes twice may repeat, and none keeps anything.
+  assert.equal((await runGpt(app, lviv)).status, 'completed');
+  assert.deepEqual([Relay.made.map(({ alarm, repeats }) => [alarm, repeats]), told.length], [[[null, 0], [null, 0]], 1]);
+  for (const { relay } of Relay.made) await relay.alarm();
+  assert.equal(ways(calls), 'room relay room relay');
+});
+
+runtimeTest('a GPT description refused for its region takes the same way', async t => {
+  const described = { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'A courier robot.' }] }], usage: { input_tokens: 81, output_tokens: 1035, output_tokens_details: { reasoning_tokens: 832 } } };
+  const app = setup(t, { Relay: relaySpace() }, { task: 'describe' }), told = hear(t, app), calls = openai(t, call => call.way === 'room' ? misplaced() : Response.json(described));
+  const run = await runGpt(app, lviv);
+  assert.deepEqual([run.status, run.failure, run.answer, ways(calls), calls[1].url], ['completed', undefined, undefined, 'room relay', 'https://api.openai.com/v1/responses']);
+  assert.deepEqual(told.map(({ kind }) => kind), ['relayed_call_finished']);
+  assert.ok(readCloudGraph(app.room.document).nodes.some(node => node.type === 'text' && node.data.text === 'A courier robot.'));
+});
+
+runtimeTest('refused every time, a run leaves the same record whatever the place of the person who started it; the owner hears which ways were tried', async t => {
+  const alone = ['room room room room', 0, { attempts: 4, relay: false }], turns = ['room relay room relay room', 2, { attempts: 5, relay: true, relayLoc: 'US' }], records = [];
+  for (const [cf, extra, [sent, relays, facts]] of [
+    [lviv, {}, turns], [lviv, { Relay: undefined }, alone], [donetsk, {}, alone], [{ country: 'UA' }, {}, alone], [undefined, {}, alone],
+    // Not even the owner's word gives a relay to someone who is surely elsewhere. For an address that cannot tell it does, and then the relay is first.
+    [crimea, { OPENAI_RELAY: 'all' }, alone], [{ country: 'RU' }, { OPENAI_RELAY: 'all' }, alone], [donetsk, { OPENAI_RELAY: 'all' }, ['relay room relay room', 2, { attempts: 4, relay: true, relayLoc: 'US' }]],
+  ]) {
+    const Relay = relaySpace(), app = setup(t, { Relay, ...extra }), told = hear(t, app), calls = openai(t, misplaced), run = await runGpt(app, cf), name = JSON.stringify([cf, extra]);
+    assert.deepEqual([ways(calls), Relay.made.length], [sent, relays], name);
+    assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0 });
+    assert.deepEqual(told.map(problem => problem.facts), [{ ...run.failure, ray: '8f00aa11bb22cc33-WAW', ...facts }], name);
+    const { id, groupId, startedAt, finishedAt, createdAt, ...record } = run; records.push(record);
+  }
+  assert.deepEqual(records[0].failure, { status: 403, code: 'unsupported_country_region_territory', type: 'request_forbidden', json: true, colo: 'WAW' });
+  for (const record of records) assert.deepEqual(record, records[0]);
+  assert.match(records[0].error, /region it was sent from/);
+  setLanguage('uk');
+  try { assert.match(translate(records[0].error), /регіон/); } finally { setLanguage('en'); }
+});
+
+runtimeTest('an answer that ends a run at once leaves the same record whether the room or a relay got it', async t => {
+  for (const [status, error] of [[500, { type: 'server_error' }], [429, { code: 'rate_limit_exceeded' }], [400, { code: 'moderation_blocked' }], [403, { message: 'Your organization must be verified to use the model.' }]]) for (const task of [undefined, 'describe']) {
+    const records = [], facts = [];
+    for (const cf of [lviv, crimea]) {
+      const app = setup(t, { Relay: relaySpace(), OPENAI_RELAY: 'all' }, task ? { task } : {}), told = hear(t, app), calls = openai(t, refusal(status, error)), run = await runGpt(app, cf);
+      assert.deepEqual([run.status, run.failure.status, ways(calls)], ['failed', status, cf === lviv ? 'relay' : 'room']);
+      const { id, groupId, startedAt, finishedAt, createdAt, ...record } = run; records.push(record);
+      facts.push(...told.map(problem => [problem.facts.relay, problem.facts.attempts, problem.facts.ray.slice(-3)]));
+    }
+    assert.deepEqual(records[0], records[1], String([status, task]));
+    // The owner's alert tells them apart; a declined prompt is not told.
+    assert.deepEqual(facts, status === 400 ? [] : [[true, 1, 'FRA'], [undefined, 1, 'WAW']], String([status, task]));
+  }
+});
+
+runtimeTest('a relay’s answer that holds nothing is no rescue: the run fails, and the owner hears of the next one that finishes', async t => {
+  const text = value => ({ status: 'completed', output: [{ type: 'message', content: [value] }], usage: { input_tokens: 81, output_tokens: 1035 } });
+  for (const [task, empty, full] of [[undefined, { data: [], usage }, answer()], ['describe', text({ type: 'refusal', refusal: 'No.' }), text({ type: 'output_text', text: 'A courier robot.' })]]) {
+    const app = setup(t, { Relay: relaySpace() }, task ? { task } : {}), told = hear(t, app), bodies = [empty, full], rescues = () => told.filter(({ kind }) => kind === 'relayed_call_finished').length;
+    openai(t, call => call.way === 'room' ? misplaced() : Response.json(bodies.shift()));
+    assert.deepEqual([(await runGpt(app, lviv)).status, rescues()], ['failed', 0], String(task));
+    assert.deepEqual([(await runGpt(app, lviv)).status, rescues()], ['completed', 1], String(task));
+  }
+});
+
+runtimeTest('OPENAI_RELAY sends the GPT calls of its boards from the site itself from the start, and no other calls', async t => {
+  const Relay = relaySpace(), app = setup(t, { Relay }), told = hear(t, app), calls = openai(t, () => Response.json(answer()));
+  assert.equal((await runGpt(app, lviv)).status, 'completed'); assert.equal(ways(calls), 'room');
+  app.env.OPENAI_RELAY = `another-board, ${app.board.id}`; calls.length = 0;
+  for (const cf of [lviv, { country: 'UA' }]) assert.deepEqual([(await runGpt(app, cf)).status, ways(calls.splice(0))], ['completed', 'relay']);
+  // Nobody was refused, so there is nothing to tell the owner.
+  assert.deepEqual([told.length, calls.said.length], [0, 2]);
+  app.update({ generator: generators.nanoBanana }); Relay.made.length = 0;
+  await runGpt(app, lviv);
+  assert.ok(calls.length > 0); assert.ok(calls.every(call => call.way === 'room' && !call.url.includes('openai'))); assert.equal(Relay.made.length, 0);
+});
+
+runtimeTest('a cancelled run stops the relay’s call, and one cancelled before the alarm is never sent', async t => {
+  const never = new Promise(() => {}), reached = gate(), alarm = gate(), calls = openai(t, () => { reached.open(); return never; });
+  const status = (app, id) => app.room.document.getMap('runs').get(id).status;
+  const open = setup(t, { Relay: relaySpace(), OPENAI_RELAY: 'all' }), first = (await (await open.start(lviv)).json()).run.id; await reached.promise;
+  assert.equal(calls[0].init.signal.aborted, false);
+  assert.deepEqual(open.room.cancelNano({ runId: first, email: user.email }), { ok: true }); await open.settle();
+  assert.deepEqual([status(open, first), ways(calls), calls[0].init.signal.aborted], ['cancelled', 'relay', true]);
+  // The alarm comes late and finds the call already given up.
+  const Relay = relaySpace({ held: alarm.promise }), late = setup(t, { Relay, OPENAI_RELAY: 'all' }), second = (await (await late.start(lviv)).json()).run.id; calls.length = 0;
+  await until(() => Relay.made[0]?.alarm && Relay.made[0].alarm <= Date.now());
+  late.room.cancelNano({ runId: second, email: user.email }); await late.settle(); alarm.open();
+  await until(() => Relay.made[0].ran); await Relay.made[0].ran;
+  assert.deepEqual([status(late, second), calls.length, Relay.made[0].alarm], ['cancelled', 0, null]);
+});
+
+runtimeTest('a relay that breaks off is stopped and not asked again, since its call may be billed', async t => {
+  const Relay = relaySpace(), app = setup(t, { Relay }), told = hear(t, app), calls = openai(t, call => { if (call.way === 'room') return misplaced(); throw new Error('Network connection lost.'); });
+  const run = await runGpt(app, lviv);
+  assert.deepEqual([run.status, ways(calls), Relay.made.length, Relay.made[0].stops], ['failed', 'room relay', 1, 1]);
+  assert.deepEqual([run.failure, told.map(({ facts }) => facts)], [undefined, [{ attempts: 2, relay: true }]]);
+  assert.ok(app.directory.nanoUsage(user.email).teamSpentUsd > 0);
+});
+
+runtimeTest('a relay’s call that takes too long is stopped, and the owner hears that a relay was used', async t => {
+  const slow = [], schedule = globalThis.setTimeout;
+  // Five minutes are the limit of the run and of each of its calls; only those are cut short here.
+  t.mock.method(globalThis, 'setTimeout', (callback, ms, ...rest) => { if (ms !== 5 * 60 * 1000) return schedule(callback, ms, ...rest); slow.push(callback); return 0; });
+  for (const over of [([run]) => [run], ([, ...calls]) => calls]) {
+    const reached = gate(), Relay = relaySpace(), app = setup(t, { Relay, OPENAI_RELAY: 'all' }, { variants: 2 }), told = hear(t, app), calls = openai(t, () => { if (calls.length === 2) reached.open(); return new Promise(() => {}); });
+    slow.length = 0;
+    const { run: { id } } = await (await app.start(lviv)).json(); await reached.promise;
+    assert.equal(slow.length, 3); for (const callback of over(slow)) callback();
+    await app.settle(); await app.settle();
+    const run = app.room.document.getMap('runs').get(id);
+    assert.deepEqual([run.status, run.error, run.failure], ['failed', 'GPT Image took longer than 5 minutes. Try again.', undefined]);
+    assert.deepEqual(told.map(({ kind, facts }) => [kind, facts]), [['timeout', { attempts: 1, relay: true }]]);
+    assert.deepEqual([ways(calls), calls.map(({ init }) => init.signal.aborted), Relay.made.map(({ stops }) => stops > 0)], ['relay relay', [true, true], [true, true]]);
+  }
+});
+
+runtimeTest('a relay that cannot start has sent nothing: the run goes on without one and costs what was made', async t => {
+  const broken = () => { throw new Error('Your account is generating too much load on Durable Objects.'); }, silent = () => new Promise(() => {});
+  // A relay that does not answer is given ten seconds.
+  const waits = [], timeout = AbortSignal.timeout; t.mock.method(AbortSignal, 'timeout', ms => { waits.push(ms); return timeout.call(AbortSignal, ms === 10000 ? 5 : ms); });
+  for (const starts of [broken, silent]) {
+    let refusals = 0;
+    const Relay = relaySpace({ starts }), app = setup(t, { Relay }), told = hear(t, app), calls = openai(t, () => ++refusals < 3 ? misplaced() : Response.json(answer()));
+    assert.deepEqual([(await runGpt(app, lviv)).status, ways(calls), Relay.made.length, told.length], ['completed', 'room room room', 1, 0], String(starts));
+    // From the start, for many variants at once: each goes on as without a relay.
+    const first = relaySpace({ starts }), many = setup(t, { Relay: first, OPENAI_RELAY: 'all' }, { variants: 8 }), sent = openai(t, () => Response.json(answer())), run = await runGpt(many, lviv);
+    assert.deepEqual([run.status, run.count, run.error, sent.length, first.made.length, sent.every(call => call.way === 'room')], ['completed', 8, undefined, 8, 8, true], String(starts));
+    assert.deepEqual(many.directory.nanoUsage(user.email).usedToday, 8);
+    // Refused all along, it ends as such a run does without a relay, and the owner hears that none could start.
+    const never = relaySpace({ starts }), refused = setup(t, { Relay: never }), heard = hear(t, refused), tries = openai(t, misplaced), failed = await runGpt(refused, lviv);
+    assert.deepEqual([failed.status, ways(tries), never.made.length], ['failed', 'room room room room', 1], String(starts));
+    assert.deepEqual([heard.map(({ facts }) => [facts.attempts, facts.relay]), failed.failure.relay], [[[4, 'not started']], undefined]);
+    assert.deepEqual(refused.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0 });
+    // So it does when the run fails for something else.
+    const busy = setup(t, { Relay: relaySpace({ starts }), OPENAI_RELAY: 'all' }), warned = hear(t, busy); openai(t, refusal(429, { code: 'rate_limit_exceeded' })); await runGpt(busy, lviv);
+    assert.deepEqual(warned.map(({ facts }) => [facts.status, facts.attempts, facts.relay]), [[429, 1, 'not started']], String(starts));
+  }
+  assert.ok(waits.includes(10000));
+  // One nobody comes back to clears up after itself a minute later.
+  const [left] = (await (async () => { const Relay = relaySpace(); await Relay.get(Relay.newUniqueId()).ready(); return Relay.made; })());
+  assert.ok(left.alarm > Date.now() + 50000); await left.relay.alarm(); assert.equal(left.alarm, null);
 });
 
 runtimeTest('the room sends GPT Image all 16 connected references, which the old cap of 10 refused', async t => {
@@ -474,7 +692,8 @@ runtimeTest('a billing error pauses the OpenAI key for everyone, refuses new run
   const { since, until } = app.directory.pausedKeys().openai;
   // A Directory that was evicted and woke again still knows the pause.
   assert.deepEqual(new Directory(app.directory.ctx, app.env).pausedKeys().openai, { reason: app.directory.pausedKeys().openai.reason, since, until });
-  assert.equal(until - since, keyPause);
+  // The failed run may pause the key twice, a moment apart; the pause then ends that moment later.
+  assert.ok(until - since >= keyPause && until - since < keyPause + 1000, String(until - since));
   assert.deepEqual(app.directory.pausedKeys(until + 1), {});
   assert.deepEqual(app.directory.reserveNano(user.email, { dailyImages: 9, monthlyUsd: 9, estimateUsd: 0.01, provider: 'openai' }, until + 1).reservation ? 'reserved' : 'refused', 'reserved');
   app.directory.pauseKey('openai', 'The site’s OpenAI account is out of credit or needs billing set up. Ask the site owner.', until + 1000);
