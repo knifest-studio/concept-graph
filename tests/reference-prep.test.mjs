@@ -6,6 +6,7 @@ import { imageSize } from '../graph.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
 import { CloudGeneration } from '../src/cloud-generation.mjs';
 import { referenceCopy } from '../src/image-resize.mjs';
+import { sentJson, sentText } from './sent-body.mjs';
 
 // Only the Cloudflare base classes are replaced; the board room, its Yjs document and the directory's SQL run for real.
 let BoardRoom, Directory, DatabaseSync;
@@ -253,7 +254,7 @@ runtimeTest('Generate refuses an image that cannot be reduced before reserving a
   const graph = { nodes: [{ id: 'p', type: 'text', position: { x: 0, y: 0 }, data: { text: 'A courier robot', generator: 'nano-banana' } }, { id: 'i', type: 'image', position: { x: -400, y: 0 }, data: { asset: hero, caption: 'Hero' } }],
     edges: [{ id: 'e', source: 'i', target: 'p' }], groups: [], runs: [] };
   applyLocalGraph(room.document, graph, { nodes: [], edges: [], groups: [], runs: [] }, 'seed');
-  const calls = []; t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push(JSON.parse(init.body)); return Response.json({ status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data: Buffer.from(png(64, 64)).toString('base64') }] }], usage: { total_input_tokens: 100, total_output_tokens: 1120 } }); });
+  const calls = []; t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push(await sentJson(init)); return Response.json({ status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data: Buffer.from(png(64, 64)).toString('base64') }] }], usage: { total_input_tokens: 100, total_output_tokens: 1120 } }); });
   r2.files.set(`assets/${hero}`, { bytes: jpeg(7680, 4320), size: 25 * MB });
   const refused = await room.startNano({ nodeId: 'p', requester });
   assert.equal(refused.status, 400); assert.match(refused.error, /“Hero” is too large to reduce automatically/); assert.deepEqual(refused.resizeAssets, [hero]);
@@ -288,7 +289,7 @@ runtimeTest('sixteen variants reduce their reference once and send that same cop
   const graph = { nodes: [{ id: 'p', type: 'text', position: { x: 0, y: 0 }, data: { text: 'A courier robot', generator: 'nano-banana', variants: 16 } }, { id: 'i', type: 'image', position: { x: -400, y: 0 }, data: { asset: hero, caption: 'Hero' } }],
     edges: [{ id: 'e', source: 'i', target: 'p' }], groups: [], runs: [] };
   applyLocalGraph(room.document, graph, { nodes: [], edges: [], groups: [], runs: [] }, 'seed');
-  const bodies = []; t.mock.method(globalThis, 'fetch', async (url, init) => { bodies.push(init.body); return Response.json({ status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data: Buffer.from(png(64, 64)).toString('base64') }] }], usage: { total_input_tokens: 100, total_output_tokens: 1120 } }); });
+  const bodies = []; t.mock.method(globalThis, 'fetch', async (url, init) => { bodies.push(await sentText(init)); return Response.json({ status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data: Buffer.from(png(64, 64)).toString('base64') }] }], usage: { total_input_tokens: 100, total_output_tokens: 1120 } }); });
   r2.files.set(`assets/${hero}`, { bytes: jpeg(7680, 4320), size: 12 * MB });
   assert.ok((await room.startNano({ nodeId: 'p', requester })).run); await Promise.all(waits);
   assert.equal(bodies.length, 16); assert.equal(new Set(bodies).size, 1, 'every variant sends the same body');

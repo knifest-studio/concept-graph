@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as Y from 'yjs';
-import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
+import { applyLocalGraph, readCloudGraph, readCloudNode } from '../src/cloud-sync.mjs';
 import { duplicateNodes, templateSnapshot, validateGraph } from '../graph.mjs';
 import { drawingFromStroke } from '../src/annotations.mjs';
 
@@ -223,6 +223,32 @@ test('cloud reattachment wins independently of the old parent moving and survive
   graph = readCloudGraph(a); assert.deepEqual(graph.nodes.find(node => node.id === 'stamp').position, { x: 910, y: 220 });
   const reloaded = new Y.Doc(); Y.applyUpdate(reloaded, Y.encodeStateAsUpdate(a)); assert.deepEqual(readCloudGraph(reloaded), graph);
   assert.doesNotThrow(() => validateGraph(graph)); reloaded.destroy(); a.destroy(); b.destroy();
+});
+
+test('one node is read as the whole board lists it, wherever its stamp’s parent is', () => {
+  const { a, b, before } = stampPair();
+  const same = () => { for (const { id } of [...before.nodes, { id: 'missing' }]) assert.deepEqual(readCloudNode(a, id), readCloudGraph(a).nodes.find(node => node.id === id)); };
+  same();
+  const moved = structuredClone(before); moved.nodes.find(node => node.id === 'parent').position = { x: 300, y: 50 };
+  applyLocalGraph(a, moved, before, 'move'); same();
+  assert.deepEqual(readCloudNode(a, 'stamp').position, { x: 320, y: 80 });
+  // A parent on another page, and then one that is gone, no longer carries its stamp.
+  for (const [order, id] of ['page-1', 'page-2'].entries()) a.getMap('pages').set(id, { name: id, order });
+  a.getMap('nodes').get('parent').set('page', 'page-2'); same();
+  assert.equal(Object.hasOwn(readCloudNode(a, 'stamp').data, 'attachedTo'), false);
+  a.getMap('nodes').delete('parent'); same();
+  assert.equal(readCloudNode(a, 'missing'), undefined); assert.equal(Object.hasOwn(readCloudNode(a, 'stamp').data, 'attachedTo'), false);
+  a.destroy(); b.destroy();
+});
+
+test('a graph’s runs are copies, or the stored ones when asked for, in the same order', () => {
+  const doc = new Y.Doc(), runs = doc.getMap('runs');
+  for (const [id, createdAt] of [['late', '2026-12-22T10:00:00Z'], ['early', '2026-12-21T10:00:00Z']]) runs.set(id, { id, nodeId: 'n', status: 'completed', createdAt, inputs: { nodes: [{ id: 'n' }] } });
+  const copied = readCloudGraph(doc).runs, lent = readCloudGraph(doc, undefined, { sharedRuns: true }).runs;
+  assert.deepEqual(copied, lent); assert.deepEqual(lent.map(run => run.id), ['early', 'late']);
+  for (const run of lent) assert.equal(run, runs.get(run.id));
+  for (const run of copied) { assert.notEqual(run, runs.get(run.id)); assert.notEqual(run.inputs, runs.get(run.id).inputs); }
+  doc.destroy();
 });
 
 test('cloud detachment preserves the drop position during a concurrent parent move and after earlier parent moves', () => {

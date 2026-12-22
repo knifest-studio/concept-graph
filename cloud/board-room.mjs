@@ -14,15 +14,16 @@ import { falImageControl, imageControlEstimate, imageControlRequest } from './im
 import { falVideo, videoRequest, videoFile, storeVideoMp4 } from './video.mjs';
 import { signVectorizeInput, signVideoInput } from './auth.mjs';
 import { YServer } from 'y-partyserver';
-import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, getState } from 'yjs';
+import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateAsUpdateV2, encodeStateVector, getState, UpdateEncoderV1 } from 'yjs';
 import { boardStats } from './board-stats.mjs';
 import { assetPattern, imageFormat, imageTypes, MAX_IMAGE_BYTES, readBody } from './assets.mjs';
 import { answerDropped, base64, imageResponseTooLarge, stopsKey, describeCost, describeEstimate, describeModel, describeResult, NanoError, nanoBackground, nanoCanBackground, nanoBackgroundFirst, backgroundPollDelays, nanoCost, nanoEstimate, nanoModel, nanoEditPrompt, nanoBinaryMask, hardMaskPixels, hardMaskSize, nanoLayerSize, nanoLayersRequest, nanoNeeds2K, nanoUpscaleTiers, nanoUpscaleEstimate, nanoRequest, nanoResult, nanoSettings, nanoTimeout, readImageResponse, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from './nano-banana.mjs';
 import { gptDescribeCost, gptDescribeEstimate, gptDescribeModel, gptDescribeRequest, gptDescribeResult } from './gpt-describe.mjs';
 import { forbiddenRetryDelays, gptImageCost, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, gptAnswerStringLimit, providerFailure, relayFor, retriesForbidden, serverPlace } from './gpt-image.mjs';
 import { relayCall } from './relay.mjs';
+import { dropImages, leaveOut, requestInit } from './request-body.mjs';
 import { extractModel, extractUsd, isVectorize, vectorizeTask, browserPreprocessorMessage, foldRunGroup, generationReasons, nano8kReason, generators, hasModelGeneration, imageSize, isDescribe, isExtract, isLayers, layersTask, isImageControl, isPose, poseTask, controlnetTask, isSiteGenerator, isSplit, isUpscale, isModel3d, promptVariants, resolveGeneration, runInputRecord, runSettings, upscalerOf, upscalers, withGenerator } from '../graph.mjs';
-import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
+import { applyLocalGraph, readCloudGraph, readCloudNode } from '../src/cloud-sync.mjs';
 import { boardAuthor } from '../src/annotations.mjs';
 import { placeRunOutput, placeRunText, replaceRunPreview, runOutputId, runSummary, terminalRun } from '../src/run-outputs.mjs';
 import { startView } from '../src/output-placement.mjs';
@@ -47,6 +48,14 @@ import { compactionDue, diedWait, holds, megabytes, memoryEstimate, rebuild, sta
 import { base64Bytes, callMemoryBytes, expectedOutputBytes, extractCallBytes, vectorizeRenderBytes, vectorizeTransferBytes, roomMemoryBudget, imageControlDownloadBytes, imageResponseCap, imageResponseLimit, maxImageResponseBytes, maxLayerResponseBytes, streamImageCallBytes, videoMemoryBytes, MemoryBudget, memoryBudgetFor, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomBusy, upscaleOutputBytes } from './room-memory.mjs';
 
 const chunkSize = 512 * 1024, maxAgentDeletes = 200, mocapTimeout = 14 * 60 * 1000, longestRun = 14 * 60 * 1000;
+// The same bytes encodeStateAsUpdate() gives, written into `buffer` when they fit. Yjs by itself gathers them in buffers
+// that double and then copies them together: 23 MiB for a document of 11, every few seconds on a busy board.
+const wholeUpdate = (doc, buffer) => {
+  const encoder = new UpdateEncoderV1(), out = encoder.restEncoder, gather = encoder.toUint8Array;
+  out.cbuf = buffer;
+  encoder.toUint8Array = () => out.bufs.length ? gather.call(encoder) : out.cbuf.subarray(0, out.cpos);
+  return encodeStateAsUpdateV2(doc, undefined, encoder);
+};
 // A provider's own account of a failed call (gpt-image.mjs providerFailure) travels on its NanoError to the run record.
 const withFailure = (read, failure) => { try { return read(); } catch (cause) { if (failure && cause instanceof NanoError) cause.failure = failure; throw cause; } };
 const failureOf = cause => cause?.failure ? { failure: cause.failure } : {};
@@ -99,7 +108,7 @@ export class BoardRoom extends YServer {
   static options = { hibernate: true };
   static callbackOptions = { debounceWait: 1000, debounceMaxWait: 5000 };
   nanoJobs = new Map(); nanoStarting = new Set(); agentAsks = new Map(); calls = new Map(); callTimes = new Map();
-  memory = new MemoryBudget(); memoryFits = roomMemoryBudget;
+  memory = new MemoryBudget(); memoryFits = roomMemoryBudget; storedBytes = 0;
   // Pauses before a GPT call refused for its region is sent again; tests shorten them.
   retryDelays = forbiddenRetryDelays;
   // Waits between looks at a Nano Banana call that runs in the background; tests shorten them.
@@ -176,6 +185,7 @@ export class BoardRoom extends YServer {
   // Generations share what the board's own document leaves of the room (room-memory.mjs): less as it grows, the usual
   // budget again once it is rebuilt. Calls already let in keep what they hold; the next ones wait for the new limit.
   fitMemory(storedBytes) {
+    this.storedBytes = storedBytes;
     const fits = memoryBudgetFor(memoryEstimate(structCount(this.document), storedBytes));
     if (fits === this.memoryFits) return;
     this.memoryFits = this.memory.limit = fits;
@@ -235,13 +245,22 @@ export class BoardRoom extends YServer {
       facts: { nodes, records: weight.structs, history: `${Math.round(100 * weight.dead / Math.max(1, weight.structs))}%`, storedMiB: megabytes(storedBytes) } });
   }
 
-  // Writes the document's bytes in chunks; the caller holds the storage transaction.
+  // Writes the document's bytes in chunks; the caller holds the storage transaction. A value is stored before put() is
+  // over, with all of the buffer behind it, so the chunks take turns in a buffer of their own.
   storeUpdate(update) {
     const kv = this.ctx.storage.kv, count = Math.ceil(update.length / chunkSize), stored = kv.get('doc:count') || 0;
-    for (let i = 0; i < count; i++) kv.put(`doc:${i}`, update.slice(i * chunkSize, (i + 1) * chunkSize));
+    let chunk;
+    for (let i = 0; i < count; i++) {
+      const bytes = update.subarray(i * chunkSize, (i + 1) * chunkSize);
+      if (bytes.length === chunkSize) (chunk ||= new Uint8Array(chunkSize)).set(bytes);
+      kv.put(`doc:${i}`, bytes.length === chunkSize ? chunk : bytes.slice());
+    }
     for (let i = count; i < stored; i++) kv.delete(`doc:${i}`);
     kv.put('doc:count', count);
   }
+
+  // The board as it is now. Its runs are the stored ones: they may be replaced, never changed in place.
+  board() { return readCloudGraph(this.document, undefined, { sharedRuns: true }); }
 
   // The document as last saved, or null for a new board.
   storedUpdate() {
@@ -426,9 +445,12 @@ export class BoardRoom extends YServer {
     for (let index = 0; index < keys.length; index += 1000) await this.env.FILES.delete(keys.slice(index, index + 1000));
   }
 
+  // Saves are written one at a time. One that has not begun takes in every edit made before it does, so all who ask for
+  // a save meanwhile share it.
   onSave() {
     if (this.deleted) return Promise.resolve();
-    const saving = (this.saving || Promise.resolve()).then(() => this.saveSnapshot());
+    if (this.nextSave) return this.nextSave;
+    const saving = this.nextSave = (this.saving || Promise.resolve()).then(() => { this.nextSave = null; return this.saveSnapshot(); });
     this.saving = saving.catch(() => {});
     return saving;
   }
@@ -436,8 +458,19 @@ export class BoardRoom extends YServer {
   // The last version is taken once edits stop; a board opened for the first time since versions began gets its first.
   async onAlarm() { if (!this.deleted) await this.onSave(); }
 
+  // A buffer with a little to spare over the last save. The next save takes the same one while it is still there: V8 puts
+  // off collecting tens of MiB of old buffers, and a board of 11 MiB leaves one with every save. Saves never overlap, so
+  // none writes over bytes another still reads.
+  saveBuffer() {
+    const kept = this.lastBuffer?.deref();
+    if (kept?.length >= this.storedBytes + 32 * 1024) return kept;
+    const buffer = new Uint8Array(Math.ceil(this.storedBytes * 1.02) + 64 * 1024);
+    this.lastBuffer = new WeakRef(buffer);
+    return buffer;
+  }
+
   async saveSnapshot() {
-    const kv = this.ctx.storage.kv, update = encodeStateAsUpdate(this.document);
+    const kv = this.ctx.storage.kv, update = wholeUpdate(this.document, this.saveBuffer());
     const stats = { nodes: this.document.getMap('nodes').size, ...boardStats(this.document) }, updatedAt = new Date().toISOString();
     // A large deletion keeps the board as it was a moment ago; a restore has kept it already.
     const previous = kv.get('doc:stats'), removers = [...this.editedBy.save];
@@ -592,7 +625,7 @@ export class BoardRoom extends YServer {
   // A run that has ended folds its slideshow into its card, as every generator's results do (foldRunGroup in graph.mjs).
   foldRun(id) {
     this.document.transact(() => {
-      const before = readCloudGraph(this.document), graph = { ...before, groups: before.groups.map(group => ({ ...group })) };
+      const before = this.board(), graph = { ...before, groups: before.groups.map(group => ({ ...group })) };
       const run = this.document.getMap('runs').get(id);
       const groups = run?.task === layersTask ? graph.groups.filter(group => group.id.startsWith(`${id}-layers-`)).map(group => ({ autoGroupId: group.id })) : [run];
       const changed = groups.map(group => foldRunGroup(graph, group));
@@ -633,7 +666,7 @@ export class BoardRoom extends YServer {
   async startNano({ nodeId, generator, view, client, clock, requester, settings: knowsSettings = false, languages, siteOrigin, via = 'browser' }) {
     if (generator !== undefined && !isSiteGenerator(generator)) return { error: 'Choose a site generator.', status: 400 };
     if (!await this.caughtUp(client, clock)) return { error: 'Your latest edits have not reached the board yet. Try again in a moment.', status: 409 };
-    const saved = readCloudGraph(this.document), target = saved.nodes.find(item => item.id === nodeId);
+    const saved = this.board(), target = saved.nodes.find(item => item.id === nodeId);
     if (isPose(target)) return { error: browserPreprocessorMessage, status: 400 };
     const retopo = isRetopo(target), tool = isMeshyTool(target), mocap = isMocap(target), model3d = isModel3d(target) || retopo || tool, video = isVideo(target), vectorize = isVectorize(target), extract = isExtract(target), layers = isLayers(target), control = isImageControl(target), special = isUpscale(target) || model3d || mocap || video || extract || vectorize || layers || control;
     const graph = generator === undefined || special ? saved : withGenerator(saved, nodeId, generator), node = graph.nodes.find(item => item.id === nodeId);
@@ -756,14 +789,14 @@ export class BoardRoom extends YServer {
   // board in one turn, so no other edit lands in between, and the board is saved at once in case nobody is connected.
   async usesImageAsset(asset, client, clock) {
     if (!await this.caughtUp(client, clock)) return null;
-    return readCloudGraph(this.document).nodes.some(node => imageAssets(node).includes(asset))
+    return this.board().nodes.some(node => imageAssets(node).includes(asset))
       || readBoardTemplates(this.document).some(template => template.assets.includes(asset));
   }
 
   // Worker RPC: one node as the board holds it now, for tool work done in the Worker (cloud/mcp.mjs).
-  mcpNode(nodeId) { return readCloudGraph(this.document).nodes.find(item => item.id === nodeId) || null; }
+  mcpNode(nodeId) { return readCloudNode(this.document, nodeId) || null; }
   // Worker RPC: the images feeding a Split grid node, in connection order, for start_run to cut in the Worker.
-  mcpSplitSources(nodeId) { return splitSources(readCloudGraph(this.document), nodeId); }
+  mcpSplitSources(nodeId) { return splitSources(this.board(), nodeId); }
 
   async mcp({ tool: name, args, user, siteOrigin, prepared: given }) {
     const tool = toolByName.get(name);
@@ -782,24 +815,17 @@ export class BoardRoom extends YServer {
       if (name === 'list_versions') return { value: { versions: (await this.listVersions()).slice(0, args.limit || 50) } };
       if (name === 'restore_version') { const result = await this.restoreVersion({ id: args.versionId, user }); return result.error ? { error: result.error } : { value: result.restored }; }
       const prepared = given || (await tool.prepare?.(args, this.env)) || {};
-      const before = readCloudGraph(this.document), revision = () => revisionOf(encodeStateVector(this.document));
-      const { result, graph } = runBoardTool(tool, { graph: before, args, user, prepared, revision: revision(), templates: readBoardTemplates(this.document),
-        saveTemplate: (value, existing) => saveBoardTemplate(this.document, value, existing, mcpOrigin), deleteTemplate: id => deleteBoardTemplate(this.document, id, mcpOrigin) });
+      const { result, revision, error } = this.useTool(tool, args, user, prepared);
+      if (error) return { error };
       if (tool.access === 'view') return { value: result };
-      if (graph) {
-        // A runaway agent cannot empty a board in one call; whatever it does delete is kept in the board's versions.
-        const kept = new Set(graph.nodes.map(node => node.id)), removed = before.nodes.filter(node => !kept.has(node.id)).length;
-        if (removed > maxAgentDeletes) return { error: `This would delete ${removed} nodes; an agent can delete at most ${maxAgentDeletes} in one call. Ask the person to delete them on the board, or delete fewer at a time.` };
-        applyLocalGraph(this.document, graph, before, mcpOrigin);
-        keepAssets = name === 'edit_object';
-      }
+      keepAssets = name === 'edit_object';
       this.edited(user?.name);
-      await this.onSave();
+      await this.saveEdit();
       if (name === 'edit_object') {
         const started = await this.mcpStart(result.promptId, user, siteOrigin);
         return { value: { ...result, runId: started.value?.runId || null, ...(started.error ? { error: started.error } : {}) } };
       }
-      return { value: { ...result, revision: revision() } };
+      return { value: { ...result, revision } };
     } catch (cause) {
       // The shared board checks throw plain errors meant for people; anything else is a fault.
       const shown = cause?.expected || cause?.constructor === Error;
@@ -808,9 +834,32 @@ export class BoardRoom extends YServer {
     }
   }
 
+  // Reads the board, runs the tool on it and writes back what changed, all in one turn, and the copies of the board end
+  // with that turn. Agents' calls wait for saves side by side, and each used to hold two copies until its own was over:
+  // on Dec 22 2026, when the biggest board lost its room twice, five edits at once took a copy of it past 110 MB.
+  useTool(tool, args, user, prepared) {
+    const before = this.board(), revision = () => revisionOf(encodeStateVector(this.document));
+    const { result, graph } = runBoardTool(tool, { graph: before, args, user, prepared, revision: revision(), templates: readBoardTemplates(this.document),
+      saveTemplate: (value, existing) => saveBoardTemplate(this.document, value, existing, mcpOrigin), deleteTemplate: id => deleteBoardTemplate(this.document, id, mcpOrigin) });
+    if (graph) {
+      // A runaway agent cannot empty a board in one call; whatever it does delete is kept in the board's versions.
+      const kept = new Set(graph.nodes.map(node => node.id)), removed = before.nodes.filter(node => !kept.has(node.id)).length;
+      if (removed > maxAgentDeletes) return { error: `This would delete ${removed} nodes; an agent can delete at most ${maxAgentDeletes} in one call. Ask the person to delete them on the board, or delete fewer at a time.` };
+      applyLocalGraph(this.document, graph, before, mcpOrigin);
+    }
+    return { result, revision: revision() };
+  }
+
+  // An agent hears that its edit is done once the board is saved. While somebody who may edit has the board open, that
+  // is left to the save every edit is followed by (callbackOptions): their tab has the edit already, and gives it back
+  // to a room that stops before then, as it does with their own.
+  async saveEdit() {
+    if (![...this.getConnections()].some(connection => canEdit(connection.state?.role))) await this.onSave();
+  }
+
   // Site providers run here; Codex runs on the person's own computer, so their open board starts it as Generate would.
   async mcpStart(nodeId, user, siteOrigin) {
-    const node = readCloudGraph(this.document).nodes.find(item => item.id === nodeId);
+    const node = readCloudNode(this.document, nodeId);
     if (!node) return { error: `Node not found: ${nodeId}` };
     if (node.type !== 'text') return { error: 'Generate from a prompt (a text node).' };
     if (node.data.objectEdit && node.data.generator !== generators.nanoBanana) return { error: objectEditNanoOnly };
@@ -1015,7 +1064,8 @@ export class BoardRoom extends YServer {
   // References as they are sent. Each original stays on the board untouched; one too large for the provider is sent as
   // a smaller copy that Cloudflare Images makes once and R2 keeps under derived/. A set still too large is reduced
   // further before it fails. `pair` holds the GPT Image mask and the image it edits, which must stay the same size.
-  async prepareReferences(images, purpose, { name = 'Nano Banana', pair = [], keepBytes = false, bytesFor = [], encode = true, stream = false, stored = false, infos, limits = referenceLimits[purpose] } = {}) {
+  // `raw` asks for the files' bytes instead of their base64.
+  async prepareReferences(images, purpose, { name = 'Nano Banana', pair = [], raw = false, stream = false, stored = false, infos, limits = referenceLimits[purpose] } = {}) {
     const upscale = purpose === 'upscale', model3d = purpose === 'model3d', binding = !!this.env.IMAGES;
     infos ||= await this.inspectReferences(images);
     const problem = referenceProblem(infos, images, limits, { binding, name, upscale, model3d });
@@ -1049,7 +1099,7 @@ export class BoardRoom extends YServer {
       if (sources.some(source => source.data)) throw new NanoError('upstream', 'Could not store the prepared image for Ideogram. Try again.');
       return sources;
     }
-    // One image in memory at a time; only its base64 text is kept.
+    // One image is read at a time.
     const prepared = [];
     for (const [index, source] of sources.entries()) {
       if (stream) {
@@ -1065,7 +1115,7 @@ export class BoardRoom extends YServer {
         bytes = new Uint8Array(await object.arrayBuffer());
       }
       const image = images[index];
-      prepared.push({ mimeType: imageTypes[sniffFormat(bytes)] || imageTypes[image.asset.split('.').pop()], ...(encode ? { data: base64(bytes) } : {}), size: imageSize(bytes), byteLength: bytes.length, ...(keepBytes || bytesFor.includes(index) ? { bytes } : {}),
+      prepared.push({ mimeType: imageTypes[sniffFormat(bytes)] || imageTypes[image.asset.split('.').pop()], ...(raw ? { bytes } : { data: base64(bytes) }), size: imageSize(bytes), byteLength: bytes.length,
         ...(upscale || model3d ? {} : { label: image.label, nodeId: image.nodeId, asset: image.asset, uploaded: image.uploaded, number: image.number, marks: image.marks }) });
     }
     return prepared;
@@ -1076,7 +1126,7 @@ export class BoardRoom extends YServer {
     const base = infos[0], maskIndex = inputs.length - 1, mask = infos[maskIndex];
     if (!base || base.alpha || !hardMaskSize(base.size) || !mask?.size
       || mask.size.width !== base.size.width || mask.size.height !== base.size.height) return null;
-    const references = await this.prepareReferences(inputs, 'nanoBanana', { name, infos, pair: [0, maskIndex], bytesFor: [0, maskIndex],
+    const references = await this.prepareReferences(inputs, 'nanoBanana', { name, infos, pair: [0, maskIndex], raw: true,
       limits: { ...referenceLimits.nanoBanana, pixels: hardMaskPixels } });
     const paired = references.pop(), prepared = references[0], binary = await nanoBinaryMask(prepared, paired, hard.binary);
     if (!binary) return null;
@@ -1084,11 +1134,10 @@ export class BoardRoom extends YServer {
       const { sheet } = await pngSheet(this.env, prepared.bytes);
       const size = imageSize(sheet);
       if (size?.width !== prepared.size.width || size?.height !== prepared.size.height) return null;
-      prepared.data = base64(sheet);
+      prepared.bytes = sheet;
       prepared.mimeType = 'image/png';
     }
-    delete prepared.bytes;
-    if (references.reduce((sum, ref) => sum + ref.data.length, binary.data.length) > base64Bytes(referenceLimits.nanoBanana.totalBytes)) return null;
+    if (references.reduce((sum, ref) => sum + base64Bytes(ref.bytes.length), binary.data.length) > base64Bytes(referenceLimits.nanoBanana.totalBytes)) return null;
     return { references, mask: binary, prompt: hard.prompt };
   }
 
@@ -1150,8 +1199,8 @@ export class BoardRoom extends YServer {
 
   // What Meshy's Convert needs from a model card (cloud/meshy-tools.mjs meshyConvert).
   modelCard(nodeId) {
-    const node = readCloudGraph(this.document).nodes.find(item => item.id === nodeId && item.type === 'model');
-    return node ? { asset: node.data.asset, name: node.data.name, ...(node.data.meshyTask ? { meshyTask: node.data.meshyTask } : {}) } : null;
+    const node = readCloudNode(this.document, nodeId);
+    return node?.type === 'model' ? { asset: node.data.asset, name: node.data.name, ...(node.data.meshyTask ? { meshyTask: node.data.meshyTask } : {}) } : null;
   }
 
   // Which direct 3D APIs the site has keys for; the rest of 3D runs on fal.
@@ -1177,7 +1226,7 @@ export class BoardRoom extends YServer {
     }
     const prepare = async (raw = false) => {
       begin();
-      const prepared = await this.prepareReferences(images, 'model3d', { name: '3D generation', infos, limits, keepBytes: raw, encode: !raw });
+      const prepared = await this.prepareReferences(images, 'model3d', { name: '3D generation', infos, limits, raw });
       for (const { size, byteLength } of prepared) {
         if (!size) throw new NanoError('bad_request', 'Could not read the size of an image to turn into 3D.');
         if (byteLength > 8 * 1024 * 1024 || (resolved.modeler === 'hunyuan' && Math.min(size.width, size.height) < 128)) throw new NanoError('bad_request', 'Use an image at least 128 px on each side and at most 8 MB for 3D generation.');
@@ -1503,7 +1552,7 @@ export class BoardRoom extends YServer {
         });
         signal.throwIfAborted();
         this.document.transact(() => {
-          const before = readCloudGraph(this.document);
+          const before = this.board();
           const next = replaceRunPreview(before, runOutputId(job.run.id, index), image.asset, asset, pixels);
           if (next) applyLocalGraph(this.document, next, before, origin);
         }, origin);
@@ -1573,6 +1622,7 @@ export class BoardRoom extends YServer {
   // so the second time a Nano Banana call is asked to run in the background (backgroundCall) and no wait is long. A
   // call Google will not run that way is sent once more as it was. `watch.first` asks for the background from the
   // start, `watch.slow` is told when a call starts over there, and `watch.facts` is how far it has got.
+  // `watch.images` holds the references left out of the request's text (request-body.mjs).
   async providerCall(url, init, signal, gpt, limits, watch = {}) {
     const read = response => readImageResponse(response, { ...limits, name: gpt ? 'GPT Image' : 'Nano Banana' });
     // Only Google's calls: an OpenAI request can end with the same field and means something else by it.
@@ -1588,7 +1638,7 @@ export class BoardRoom extends YServer {
       }
       if (byRelay) {
         try {
-          const sent = await relayCall(relays, url, init, signal);
+          const sent = await relayCall(relays, url, () => requestInit(init, watch.images, signal), signal);
           if (sent.response) { ({ response, place: relayed } = sent); body = await read(response); }
         } catch (cause) {
           // A relay that breaks may have sent the call already, so it is not sent again.
@@ -1602,7 +1652,7 @@ export class BoardRoom extends YServer {
           if (attempt > 1) await abortableDelay(this.retryDelays[pauses++] ?? 0, signal);
         }
       }
-      if (!response) { response = await fetch(url, { ...init, signal }); body = await read(response); }
+      if (!response) { response = await fetch(url, requestInit(init, watch.images, signal)); body = await read(response); }
       signal.throwIfAborted();
       // What a background call went through travels with its answer, in case the answer holds no image after all.
       if (response.ok) return { response, body, ...(facts.background ? { background: facts, failure: { status: response.status, ...facts } } : {}), ...(byRelay ? { relay: relayed } : {}) };
@@ -1632,14 +1682,10 @@ export class BoardRoom extends YServer {
   // this way, and `facts` for the run's record either way. Whatever happens, the stored call is removed from Google
   // afterwards, and stopped first if it is still running.
   //
-  // The request is the one in `init` with its last field changed, which makes a second copy of it, references and
-  // all, for as long as it takes to send. So it is made only then, and one such request goes out at a time: a run
-  // whose variants were all cut off in the same second starts them over one after another, not side by side.
+  // The request is the one in `init` with its last field changed.
   async backgroundCall(url, init, signal, read, watch = {}) {
-    const began = Date.now(), tell = facts => (watch.facts = facts), turn = this.backgroundTurn;
-    const sending = (async () => { await turn; signal.throwIfAborted(); return fetch(url, { ...nanoBackground(init), signal }); })();
-    this.backgroundTurn = sending.then(() => {}, () => {});
-    const created = await sending, first = await read(created);
+    const began = Date.now(), tell = facts => (watch.facts = facts);
+    const created = await fetch(url, requestInit(nanoBackground(init), watch.images, signal)), first = await read(created);
     const id = typeof first?.id === 'string' && first.id.length <= 512 ? first.id : '';
     if (!created.ok || !id) return { facts: tell({ background: 'refused', created: created.status }) };
     const headers = Object.fromEntries(Object.entries(init.headers).filter(([name]) => name.toLowerCase() !== 'content-type')), at = `${url}/${encodeURIComponent(id)}`;
@@ -1683,13 +1729,13 @@ export class BoardRoom extends YServer {
   async callDescribe(job, { url, init }, fallback, result) {
     result.usd = job.estimateUsd;
     const gpt = job.run.provider === generators.gptImage;
-    const { response, body, failure, relay } = await this.providerCall(url, init, job.controller.signal, gpt, { maxBytes: job.responseCap }, { relay: job.relay });
+    const { response, body, failure, relay } = await this.providerCall(url, init, job.controller.signal, gpt, { maxBytes: job.responseCap }, { relay: job.relay, images: job.images });
     result.usd = response.ok ? (gpt ? gptDescribeCost : describeCost)(body?.usage, fallback) : 0;
     const { text } = withFailure(() => (gpt ? gptDescribeResult : describeResult)(response.status, body), failure);
     if (relay && job.relay === 'refused') this.tellOfRelay(relay);
     if (job.cancelled || terminalRun(this.document.getMap('runs').get(job.run.id)?.status)) return;
     this.document.transact(() => {
-      const before = readCloudGraph(this.document);
+      const before = this.board();
       const graph = placeRunText(before, { runId: job.run.id, nodeId: job.run.nodeId, run: this.document.getMap('runs').get(job.run.id), author: job.run.by, fields: { task: 'describe' }, text });
       if (graph) applyLocalGraph(this.document, graph, before, origin);
     }, origin);
@@ -1736,7 +1782,7 @@ export class BoardRoom extends YServer {
     const late = () => { result.late = true; controller.abort(); };
     let timer = setTimeout(late, nanoTimeout), allowed = nanoTimeout;
     // A call that starts over in the background has its wait start over too, and its run waits with it.
-    const watch = { first: !gpt && nanoBackgroundFirst(this.env, this.name, job.run.settings?.applied), relay: job.relay,
+    const watch = { first: !gpt && nanoBackgroundFirst(this.env, this.name, job.run.settings?.applied), relay: job.relay, images: job.images,
       slow: () => { clearTimeout(timer); timer = setTimeout(late, nanoTimeout); allowed = Date.now() - began + nanoTimeout; job.moreTime?.(nanoTimeout); } };
     parent.addEventListener('abort', stop);
     try {
@@ -1783,7 +1829,7 @@ export class BoardRoom extends YServer {
   placeOutput(job, index, asset, dimensions, model, video) {
     let placed = false;
     this.document.transact(() => {
-      const before = readCloudGraph(this.document);
+      const before = this.board();
       const graph = placeRunOutput(before, { runId: job.run.id, nodeId: job.run.nodeId, run: this.document.getMap('runs').get(job.run.id), author: job.run.by, output: { index, ...(job.request.upscale ? { caption: `${job.request.images[index]?.label || 'Image'} upscaled` } : job.outputLabels?.get(index)) }, asset, dimensions, model, video });
       if (graph) { applyLocalGraph(this.document, graph, before, origin); placed = true; }
     }, origin);
@@ -1929,13 +1975,17 @@ export class BoardRoom extends YServer {
           const bytes = base64Bytes(info?.bytes || 0) + 4096;
           return nanoUpscale ? imageWeight(bytes) : callMemoryBytes(bytes, upscaleOutputBytes({ scale: request.scale, source: info?.size }));
         });
-        const callWeight = request.upscale ? Math.max(...upscaleWeights) : request.layers ? Math.max(...layerWeights) : request.extract ? callMemoryBytes(encoded + 4096, extractCallBytes) : request.imageControl ? encoded + requestBytes(JSON.stringify(request.prompt)) + 4096 + imageControlDownloadBytes : imageWeight(encoded + requestBytes(JSON.stringify(request.prompt)) + 4096 + infos.length * 512);
-        primary = await this.memory.acquire(2 * encoded + callWeight + (request.hard ? 24 * 1024 * 1024 : 0), controller.signal);
+        // Variants and descriptions keep their references as files, written into each call as it is sent (request-body.mjs),
+        // and one of them twice while it is read. The rest hold theirs as base64, and once more in the request.
+        const plain = variants || !!request.describe, promptBytes = request.prompt ? requestBytes(JSON.stringify(request.prompt)) : 0;
+        const largest = Math.min(rawBytes, Math.max(0, ...infos.map(info => info?.bytes || 0)));
+        const callWeight = plain ? imageWeight(2 * (promptBytes + 4096 + infos.length * 512)) : request.upscale ? Math.max(...upscaleWeights) : request.layers ? Math.max(...layerWeights) : request.extract ? callMemoryBytes(encoded + 4096, extractCallBytes) : encoded + promptBytes + 4096 + imageControlDownloadBytes;
+        primary = await this.memory.acquire((plain ? rawBytes + Math.max(largest, callWeight) : 2 * encoded + callWeight) + (request.hard ? 24 * 1024 * 1024 : 0), controller.signal);
         controller.signal.throwIfAborted();
         begin();
         const hard = request.hard ? await this.prepareNanoMask(request, name).catch(() => null) : null;
         const references = hard?.references || await this.prepareReferences(referenceInputs(request), purpose, { name, infos,
-          keepBytes: !!request.layers, encode: !request.layers, pair: request.mask ? [0, request.images.length] : [] });
+          raw: plain || !!request.layers, pair: request.mask ? [0, request.images.length] : [] });
         const mask = hard?.mask || (request.mask ? references.pop() : undefined);
         controller.signal.throwIfAborted();
         if (request.extract || request.layers || request.imageControl || svg) job.outputLabels = new Map();
@@ -1946,7 +1996,6 @@ export class BoardRoom extends YServer {
         } else if (request.layers) {
           calls = await this.runLanes(job, results, layerWeights, (index, result) => this.callLayers(job, index, references[index], result));
         } else if (request.imageControl) {
-          const promptBytes = requestBytes(JSON.stringify(request.prompt));
           const groups = request.groups.map(group => group.map(i => references[i]));
           const weights = groups.map(group => group.reduce((sum, ref) => sum + ref.data.length, promptBytes + 4096 + imageControlDownloadBytes));
           primary.resize(references.reduce((sum, reference) => sum + reference.data.length, 0) + Math.max(...weights));
@@ -1960,18 +2009,17 @@ export class BoardRoom extends YServer {
           primary.resize(job.hold.base);
           calls = await this.runLanes(job, results, weights, (index, result, hold) => this.callUpscale(job, index, references[index], result, hold));
         } else {
-          // One body per run; nothing below needs the references' base64 once it is built.
+          // One text per run, and one copy of its images, which go before the run is over.
+          const images = job.images = new Map(), sent = references.map(reference => leaveOut(images, reference));
           const generation = variants && resolveGeneration(request.target, gpt ? generators.gptImage : generators.nanoBanana, { referenceSize: references[0]?.size, mask: !!mask });
           if (hard && generation.unsupported.aspectRatio) {
             const runs = this.document.getMap('runs');
             this.document.transact(() => runs.set(run.id, { ...runs.get(run.id), ...runSettings(generation) }), origin);
           }
-          const call = gpt && request.describe ? gptDescribeRequest(request.prompt, references, { key: this.env.OPENAI_API_KEY, endpoint: gptImageSettings(this.env).endpoint })
-            : gpt ? gptImageRequest(request.prompt, references, { key: this.env.OPENAI_API_KEY, endpoint: gptImageSettings(this.env).endpoint, mask, ...generation.gpt })
-            : nanoRequest(hard?.prompt || request.prompt, references, { key: this.env.GEMINI_API_KEY, endpoint: nanoSettings(this.env).endpoint }, request.describe ? describeModel : nanoModel, { ...generation?.applied, mask: hard?.mask });
-          for (const reference of references) delete reference.data;
-          if (mask) delete mask.data;
-          const resident = requestBytes(call.init.body), weight = imageWeight(resident);
+          const call = gpt && request.describe ? gptDescribeRequest(request.prompt, sent, { key: this.env.OPENAI_API_KEY, endpoint: gptImageSettings(this.env).endpoint })
+            : gpt ? gptImageRequest(request.prompt, sent, { key: this.env.OPENAI_API_KEY, endpoint: gptImageSettings(this.env).endpoint, mask: mask && leaveOut(images, mask), ...generation.gpt })
+            : nanoRequest(hard?.prompt || request.prompt, sent, { key: this.env.GEMINI_API_KEY, endpoint: nanoSettings(this.env).endpoint }, request.describe ? describeModel : nanoModel, { ...generation?.applied, mask: hard?.mask });
+          const resident = [...images.values()].reduce((sum, bytes) => sum + bytes.length, 2 * call.init.body.length), weight = imageWeight(2 * call.init.body.length);
           job.hold = { lease: primary, base: resident + weight };
           primary.resize(job.hold.base);
           calls = await this.runLanes(job, results, results.map(() => weight), (index, result, hold) => request.describe ? this.callDescribe(job, call, fallback, result) : this.callNano(job, call, fallback, result, hold));
@@ -1996,6 +2044,7 @@ export class BoardRoom extends YServer {
       this.pauseKeyAfter(job, [cause]);
     } finally {
       clearTimeout(timer);
+      if (job.images) dropImages(job.images);
       primary?.release();
       this.nanoJobs.delete(run.id);
       const current = this.document.getMap('runs').get(run.id);

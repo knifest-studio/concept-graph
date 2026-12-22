@@ -40,7 +40,8 @@ export function gptImageRequest(prompt, references, { key, endpoint: base = endp
   if (references.length > 16) throw new NanoError('bad_request', 'GPT Image accepts at most 16 reference images.');
   const imageUrl = image => {
     const image_url = `data:${image.mimeType};base64,${image.data}`;
-    if (image_url.length > maxDataUrl) throw new NanoError('bad_request', 'A reference image is too large for GPT Image. Use a smaller image.');
+    // An image left out of the text (request-body.mjs) counts at the length it will have.
+    if (image_url.length - image.data.length + (image.dataLength ?? image.data.length) > maxDataUrl) throw new NanoError('bad_request', 'A reference image is too large for GPT Image. Use a smaller image.');
     return { image_url };
   };
   const images = references.map(imageUrl);

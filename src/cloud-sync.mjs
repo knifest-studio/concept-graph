@@ -201,7 +201,9 @@ const withLocalSection = (local, value) => { const { color, page, ...rest } = lo
 // A connection's order is the stored one only: a local copy must never keep an order the document no longer has.
 const withLocalEdge = (local, id, edge) => { const { order, ...rest } = local || {}; return { ...rest, id, ...copy(edge) }; };
 
-export function readCloudGraph(doc, local = {}) {
+// Runs are copied, so that nothing done to the graph reaches the document. A caller that never changes a run in place asks
+// for the stored ones (`sharedRuns`): a busy board keeps thousands, and a copy of them weighs more than all else on it.
+export function readCloudGraph(doc, local = {}, { sharedRuns = false } = {}) {
   const locals = keyed(local.nodes), localGroups = keyed(local.groups), localEdges = keyed(local.edges), localSections = keyed(local.sections), pages = readPages(doc), samePage = pageTest(pages);
   const map = doc.getMap('nodes');
   const merged = [...map].sort(byKey).map(([id, node]) => withLocalNode(locals.get(id), nodeValue(id, node)));
@@ -210,9 +212,19 @@ export function readCloudGraph(doc, local = {}) {
     : stampValue(node, byId.get(node.data.attachedTo), map.get(node.id).get('stampAttachment'), samePage));
   const edges = acceptedEdges([...doc.getMap('edges')].sort(byKey), byId, samePage).map(([id, edge]) => withLocalEdge(localEdges.get(id), id, edge));
   const groups = groupValues([...doc.getMap('groups')].sort(byKey), byId, samePage).map(group => withLocalGroup(localGroups.get(group.id), group));
-  const runs = [...doc.getMap('runs').values()].map(copy).sort(byRun);
+  const stored = [...doc.getMap('runs').values()], runs = (sharedRuns ? stored : stored.map(copy)).sort(byRun);
   const sections = readSections(doc).map(section => withLocalSection(localSections.get(section.id), section));
   return { nodes, edges, groups, runs, ...(pages.length ? { pages } : {}), ...(sections.length ? { sections } : {}) };
+}
+
+// One node as readCloudGraph() lists it, without reading the rest of the board.
+export function readCloudNode(doc, id) {
+  const map = doc.getMap('nodes'), entry = map.get(id);
+  if (!entry) return undefined;
+  const node = nodeValue(id, entry), parentId = node.data.attachedTo;
+  if (node.type !== 'stamp' || parentId === undefined) return node;
+  const parent = map.get(parentId);
+  return stampValue(node, parent && nodeValue(parentId, parent), entry.get('stampAttachment'), pageTest(readPages(doc)));
 }
 
 // Keys kept in sorted order across reads, so a move never re-sorts and an addition is one binary insert.

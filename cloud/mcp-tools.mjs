@@ -1010,11 +1010,16 @@ export function revisionOf(stateVector) {
 // in between. `ctx` comes from the room: graph, templates, revision and the template writers.
 export function runBoardTool(tool, ctx) {
   if (tool.access === 'view') return { result: tool.run(ctx) };
-  const before = ctx.graph;
-  ctx.graph = structuredClone(before);
+  const { runs, ...before } = ctx.graph;
+  // A tool changes its own copy of the board. No tool changes a run, and a busy board has thousands, so those are shared.
+  ctx.graph = { ...structuredClone(before), runs };
   const result = tool.run(ctx);
   const graph = reconcileStampGraph(before, ctx.graph);
-  graph.nodes = nameImageConnections(graph.nodes, before.edges, graph.edges.filter(edge => graph.nodes.some(node => node.id === edge.target && isVideo(node)) && !before.edges.some(old => old.id === edge.id)));
+  const old = new Set(before.edges.map(edge => edge.id)), added = graph.edges.filter(edge => !old.has(edge.id));
+  if (added.length) {
+    const videos = new Set(graph.nodes.filter(isVideo).map(node => node.id));
+    graph.nodes = nameImageConnections(graph.nodes, before.edges, added.filter(edge => videos.has(edge.target)));
+  }
   try { validateGraph(graph); }
   catch (cause) { fail(`That would leave the board invalid: ${cause.message}`); }
   return { result, graph };

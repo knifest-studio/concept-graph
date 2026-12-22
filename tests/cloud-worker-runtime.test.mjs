@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as nodeModule from 'node:module';
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { encodeStateAsUpdate } from 'yjs';
 import { SESSION_MAX_AGE, sessionIdentity, signSession } from '../cloud/auth.mjs';
 
 // Only the Cloudflare base class is replaced; routing, Yjs and SQL run for real.
@@ -427,6 +429,59 @@ runtimeTest('board saves publish stats through the worker, deduplicate snapshots
   await recovered.onSave();
   assert.deepEqual(directory.getBoard(board.id).covers, []);
   assert.equal(directory.getBoard(board.id).imageCount, 0);
+});
+
+// A room on its own storage, which keeps a value as Durable Objects do: with all of the buffer behind it.
+function storedRoom(t) {
+  const values = new Map(), storage = { kv: { get: key => values.get(key), put: (key, value) => values.set(key, structuredClone(value)), delete: key => values.delete(key) }, transactionSync: callback => callback(), getAlarm: async () => null, setAlarm: async () => {} };
+  const FILES = { put: async () => {}, get: async () => null, list: async () => ({ objects: [], truncated: false }), delete: async () => {} };
+  const room = new BoardRoom({ storage, id: { name: 'board' }, getWebSockets: () => [] }, { FILES, Directory: { idFromName: name => name, get: () => ({ updateBoardStats() {} }) } });
+  t.after(() => room.document.destroy());
+  return { room, values };
+}
+
+runtimeTest('a board is stored as Yjs would write it, in one buffer that serves save after save', async t => {
+  const { room, values } = storedRoom(t), notes = room.document.getMap('notes'), chunkSize = 512 * 1024;
+  const save = async () => {
+    await room.onSave();
+    const chunks = Array.from({ length: values.get('doc:count') }, (_, index) => values.get(`doc:${index}`)), stored = Buffer.concat(chunks);
+    assert.ok(stored.equals(encodeStateAsUpdate(room.document)), 'the same bytes');
+    assert.ok(chunks.every(chunk => chunk.buffer.byteLength === chunk.length), 'and none that belong to another chunk');
+    assert.deepEqual([...values.keys()].filter(key => /^doc:\d+$/.test(key)).length, chunks.length);
+    assert.equal(room.storedBytes, stored.length);
+    return { chunks: chunks.length, buffer: room.lastBuffer.deref() };
+  };
+  const add = (key, length) => notes.set(key, randomBytes(length / 2).toString('hex'));
+  // An empty board, then one that outgrows the buffer made for it, and one that ends exactly with a chunk.
+  await save(); add('a', 1200000);
+  assert.equal((await save()).chunks, 3);
+  const over = () => encodeStateAsUpdate(room.document).length % chunkSize;
+  for (let tries = 0, length = chunkSize; over() && tries < 20; tries++, length += chunkSize - over()) notes.set('b', 'x'.repeat(length));
+  await save(); assert.equal(room.storedBytes % chunkSize, 0);
+  // A small edit fits in the buffer of the last save.
+  const { buffer } = await save(); add('c', 100);
+  assert.equal((await save()).buffer, buffer);
+  add('d', 900000); await save();
+  for (const key of ['a', 'b', 'd']) notes.delete(key);
+  assert.equal((await save()).chunks, 1);
+});
+
+runtimeTest('all who ask for a save before it begins share it, and one that fails leaves the next to its own', async t => {
+  const { room, values } = storedRoom(t), notes = room.document.getMap('notes'), saveSnapshot = room.saveSnapshot;
+  let saves = 0, fail = false;
+  room.saveSnapshot = async () => { saves++; await new Promise(resolve => setImmediate(resolve)); if (fail) throw new Error('Storage is away'); return saveSnapshot.call(room); };
+  const first = room.onSave(); await null; await null;
+  notes.set('n', 1);
+  const asked = Array.from({ length: 5 }, () => room.onSave());
+  await first; notes.set('n', 2);
+  await Promise.all(asked);
+  assert.equal(saves, 2);
+  assert.ok(Buffer.from(values.get('doc:0')).equals(encodeStateAsUpdate(room.document)));
+  fail = true;
+  const failing = [room.onSave(), room.onSave()];
+  for (const result of await Promise.allSettled(failing)) assert.match(result.reason?.message, /Storage is away/);
+  fail = false; await room.onSave();
+  assert.equal(saves, 4);
 });
 
 runtimeTest('asset upload uses magic bytes, authenticated download, private caching and ETags', async t => {

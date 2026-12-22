@@ -18,6 +18,7 @@ import { CloudGeneration } from '../src/cloud-generation.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
 import { runPlaceholders } from '../src/run-placeholders.mjs';
 import { setLanguage, t as translate } from '../src/i18n.mjs';
+import { sentJson, sentText } from './sent-body.mjs';
 
 // Only Cloudflare base classes are replaced; the Worker, rooms, Yjs and directory SQL run for real.
 let worker, BoardRoom, Directory, Relay, Alerts, DatabaseSync;
@@ -171,6 +172,8 @@ test('generation and edit requests keep named context, fixed model/settings and 
   assert.throws(() => gptImagePrompt(boardGraph({ text: 'x'.repeat(32000) }), 'p'), /Connected text/);
   assert.throws(() => gptImageRequest('x', Array(17).fill(refs[0]), options), /16 reference/);
   assert.throws(() => gptImageRequest('x', [{ mimeType: 'image/png', data: 'A'.repeat(20971520) }], options), /too large/);
+  // A file left out of the text (cloud/request-body.mjs) counts as what is sent in its place.
+  assert.throws(() => gptImageRequest('x', [{ mimeType: 'image/png', data: 'mark', dataLength: 20971520 }], options), /too large/);
 });
 
 test('the image the request names first is sent first, and the output keeps its shape', () => {
@@ -329,7 +332,11 @@ function setup(t, extra = {}, data, refs) {
 }
 function fake(t, respond = () => Response.json(answer())) {
   const calls = [];
-  t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push({ url, init, body: JSON.parse(init.body) }); return respond(init, calls.length); });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const call = { url, init }, count = calls.push(call);
+    call.body = typeof init.body === 'string' ? JSON.parse(init.body) : await sentJson(init);
+    return respond(init, count, call);
+  });
   return calls;
 }
 
@@ -475,7 +482,7 @@ function relaySpace({ held, starts = relay => relay.ready() } = {}) {
     made.push(kept); return kept;
   }, get: (kept, options) => ({
     ready: async () => starts(kept.relay),
-    fetch: (url, init) => { kept.repeats = options?.retry?.maxRetries; return Promise.race([kept.relay.fetch(new Request(url, init)), cutOff(init.signal)]); },
+    fetch: (url, init) => { kept.repeats = options?.retry?.maxRetries; return Promise.race([kept.relay.fetch(new Request(url, { duplex: 'half', ...init })), cutOff(init.signal)]); },
     stop: async () => { kept.stops++; kept.relay.stop(); },
   }) };
 }
@@ -489,7 +496,7 @@ function openai(t, respond) {
     if (String(url).includes('/cdn-cgi/trace')) return new Response(way === 'room' ? 'colo=WAW\nloc=UA\n' : 'colo=FRA\nloc=US\n');
     init.signal?.throwIfAborted();
     const call = { url: String(url), init, way };
-    calls.push(call); call.body = typeof init.body === 'string' ? init.body : await new Response(init.body).text();
+    calls.push(call); call.body = await sentText(init);
     return Promise.race([respond(call, calls.length), cutOff(init.signal)]);
   });
   return calls;
@@ -722,7 +729,7 @@ runtimeTest('lost responses and the five-minute timeout retain estimates without
   assert.ok(spent >= .25); assert.equal(calls.length, 1);
   t.mock.restoreAll();
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const timed = fake(t, init => new Promise((resolve, reject) => init.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))));
+  const timed = fake(t, init => cutOff(init.signal));
   const started = await app.start(), timedId = (await started.json()).run.id;
   t.mock.timers.tick(5 * 60 * 1000 + 1); await app.settle();
   assert.match(app.room.document.getMap('runs').get(timedId).error, /GPT Image took longer than 5 minutes/);
@@ -773,7 +780,7 @@ runtimeTest('one prompt runs Nano and GPT together beside Codex, refuses duplica
   const app = setup(t, {}, { variants: 2 }), held = gate(); t.after(held.open);
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
-    calls.push({ url: String(url), body: JSON.parse(init.body) }); await held.promise;
+    calls.push({ url: String(url), body: await sentJson(init) }); await held.promise;
     return Response.json(String(url).includes('openai') ? answer() : { status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data: b64(png()) }] }] });
   });
   app.room.document.getMap('runs').set('codex', { id: 'codex', nodeId: 'p', status: 'queued' });

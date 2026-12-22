@@ -57,16 +57,17 @@ const within = (promise, signal) => new Promise((resolve, reject) => {
   promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
 });
 
-// Sends one call through a relay of its own. `place` is where Cloudflare placed it: the data centre and the country.
-// Without an answer or an error the relay could not start, and nothing was sent.
-export async function relayCall(relays, url, init, signal) {
+// Sends one call through a relay of its own; `request` makes it, once there is a relay to take it. `place` is where
+// Cloudflare placed the relay: the data centre and the country. Without an answer or an error the relay could not
+// start, and nothing was sent.
+export async function relayCall(relays, url, request, signal) {
   let id;
   try { id = relays.newUniqueId(); await within(relays.get(id).ready(), AbortSignal.any([signal, AbortSignal.timeout(10000)])); }
   catch { return {}; }
   // From here the call may have been sent. The runtime would repeat one that seems lost, and drop the repeat, paid or
   // not, ten seconds after the start (https://developers.cloudflare.com/durable-objects/best-practices/automatic-retries/).
   try {
-    const response = await relays.get(id, { retry: { maxRetries: 0 } }).fetch(url, { ...init, signal });
+    const response = await relays.get(id, { retry: { maxRetries: 0 } }).fetch(url, request());
     return { response, place: Object.fromEntries(['colo', 'loc'].map(name => [name, response.headers.get(`x-relay-${name}`)]).filter(([, value]) => value)) };
   } catch (cause) {
     // The relay does not learn by itself that the room gave up before the answer began; after that it does. By another

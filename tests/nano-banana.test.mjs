@@ -6,7 +6,7 @@ import { signSession, userColor } from '../cloud/auth.mjs';
 import { readFile } from 'node:fs/promises';
 import { answerDropped, defaultDailyImages, defaultMonthlyUsd, NanoError, nanoBackground, nanoAllowed, nanoCost, nanoEstimate, nanoLayerSize, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, personalStatus, readImageResponse, staleSettings, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from '../cloud/nano-banana.mjs';
 import { gptImageResult } from '../cloud/gpt-image.mjs';
-import { answerMemoryFactor, callMemoryBytes, expectedOutputBytes, MemoryBudget, queueWaitTimeout, roomBusy, roomMemoryBudget, vectorizeRenderBytes, vectorizeTransferBytes } from '../cloud/room-memory.mjs';
+import { answerMemoryFactor, callMemoryBytes, expectedOutputBytes, MemoryBudget, memoryBudgetFor, queueWaitTimeout, roomBusy, roomMemoryBudget, vectorizeRenderBytes, vectorizeTransferBytes } from '../cloud/room-memory.mjs';
 import { setLanguage, t as translate } from '../src/i18n.mjs';
 import { clampVariants, collectInputs, imageSize, maxVariants, promptVariants, runInputs, validateGraph, variantPresets } from '../graph.mjs';
 import { runPlaceholders } from '../src/run-placeholders.mjs';
@@ -21,6 +21,8 @@ import { expectedOutputs } from '../src/output-placement.mjs';
 import { findThings } from '../scripts/fake-sam3.mjs';
 import { crc32 as zlibCrc32, deflateSync as zlibDeflate } from 'node:zlib';
 import { Readable } from 'node:stream';
+import { freezeLentRuns } from './lent-runs.mjs';
+import { sentJson } from './sent-body.mjs';
 
 // Only the Cloudflare base class is replaced; routing, Yjs, SQL and the rooms run for real. Google is a fake fetch.
 let DatabaseSync, worker, BoardRoom, Directory;
@@ -79,7 +81,7 @@ runtimeTest('Nano Banana loads the marked copy from R2, includes its bytes in li
   const app = cloudSetup(t), marked = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.png', before = readCloudGraph(app.boardRoom.document), next = structuredClone(before);
   next.nodes.find(node => node.id === 'i').data.mask = { asset: reference, marked, base: reference, source: reference };
   applyLocalGraph(app.boardRoom.document, next, before, 'test');
-  const calls = []; t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push(JSON.parse(init.body)); return Response.json(interaction([png()])); });
+  const calls = []; t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push(await sentJson(init)); return Response.json(interaction([png()])); });
   const start = () => app.boardRoom.startNano({ nodeId: 'p', requester: { ...user, email: 'lead@studio.example' } });
   let result = await start(); assert.ok(result.run); await app.settle();
   assert.match(app.boardRoom.document.getMap('runs').get(result.run.id).error, /reference image is missing/); assert.equal(calls.length, 0);
@@ -417,6 +419,7 @@ function cloudSetup(t, extra = {}) {
       get: async key => values.get(key), put: async (key, value) => { values.set(key, value); }, getAlarm: async () => null, setAlarm: async () => {} };
     const created = new BoardRoom({ storage, id: { name }, waitUntil: promise => waits.push(promise), blockConcurrencyWhile: callback => callback(), getWebSockets: () => [] }, env);
     if (!save) created.onSave = async () => {};
+    freezeLentRuns(created);
     rooms.set(name, created); t.after(() => created.document.destroy());
     return created;
   };
@@ -434,7 +437,11 @@ function gate() { let open; const promise = new Promise(resolve => { open = reso
 
 function fakeGemini(t, answer) {
   const calls = [];
-  t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push({ url: String(url), init, method: init?.method || 'GET', body: init?.body ? JSON.parse(init.body) : undefined }); return answer(init, calls.length); });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const call = { url: String(url), init, method: init?.method || 'GET' }, count = calls.push(call);
+    call.body = typeof init?.body === 'string' ? JSON.parse(init.body) : await sentJson(init);
+    return answer(init, count, call);
+  });
   return calls;
 }
 
@@ -589,8 +596,7 @@ const interactions = 'https://generativelanguage.googleapis.com/v1beta/interacti
 // Google as the room meets it: `plain` answers a call sent the usual way, `created` one asked to run in the background,
 // `looks` each read of it by id in turn; stopping and removing it always work.
 function slowGemini(t, { plain, created = () => Response.json(waiting), looks = [] }) {
-  const calls = fakeGemini(t, init => {
-    const call = calls.at(-1);
+  const calls = fakeGemini(t, (init, count, call) => {
     if (call.method === 'POST' && call.url === interactions) return (call.body.background ? created : plain)(call);
     if (call.method === 'GET') return looks.shift()(init);
     return call.method === 'DELETE' ? new Response('') : Response.json({ ...waiting, status: 'cancelled' });
@@ -635,7 +641,7 @@ runtimeTest('a call Google will not run in the background is sent once more as i
   let run = await start();
   assert.deepEqual([run.status, run.count, run.failure], ['completed', 1, undefined]);
   assert.deepEqual(sent(calls), ['POST /', 'POST / background', 'POST /']);
-  assert.equal(calls[2].init.body, calls[0].init.body);
+  assert.deepEqual(calls[2].body, calls[0].body);
   assert.deepEqual(run.answer, { background: 'refused', created: 400 });
   // A second 524 ends the run, with nothing counted as spent; nothing more is sent.
   const spent = directory.nanoUsage('lead@studio.example').teamSpentUsd;
@@ -694,20 +700,20 @@ runtimeTest('only a call to Google starts over in the background; any other is s
   assert.equal(nanoBackground({ ...init, body: '{"model":"x"}' }), undefined);
 });
 
-runtimeTest('variants cut off in the same second start over in the background one after another', async t => {
+runtimeTest('variants cut off in the same second start over in the background side by side, each with the images of the run', async t => {
   const { request, cookie, board, boardRoom, settle } = cloudSetup(t);
   boardRoom.pollDelays = [0];
   const before = readCloudGraph(boardRoom.document), next = structuredClone(before);
   next.nodes.find(node => node.id === 'p').data.variants = 3;
   applyLocalGraph(boardRoom.document, next, before, 'edit');
-  // Each such request is a second copy of the run's references for as long as it takes to send.
   let sending = 0, most = 0;
   const created = async () => { most = Math.max(most, ++sending); await new Promise(resolve => setTimeout(resolve, 5)); sending--; return Response.json(waiting); };
   const calls = slowGemini(t, { plain: gaveUp, created, looks: Array.from({ length: 3 }, () => () => Response.json(interaction([png(200, 100)]))) });
   const { run } = await (await request(`/api/boards/${board.id}/nano`, { method: 'POST', cookie: await cookie('lead@studio.example'), data: { nodeId: 'p', settings: 1 } })).json();
   await settle(); await settle();
-  const done = boardRoom.document.getMap('runs').get(run.id);
-  assert.deepEqual([done.status, done.count, most, sent(calls).filter(call => call === 'POST / background').length], ['completed', 3, 1, 3]);
+  const done = boardRoom.document.getMap('runs').get(run.id), posts = calls.filter(call => call.method === 'POST');
+  assert.deepEqual([done.status, done.count, most, posts.filter(call => call.body.background).length], ['completed', 3, 3, 3]);
+  for (const { body } of posts) assert.deepEqual(body.input.filter(part => part.type === 'image').map(part => part.data), [b64(png(640, 480))]);
   assert.equal(boardRoom.memory.used, 0);
 });
 
@@ -884,10 +890,12 @@ runtimeTest('sixteen variants share one request and keep at most four calls in f
   const held = gate(), seen = [];
   let flying = 0, most = 0;
   const calls = fakeGemini(t, async (init, count) => {
-    flying++; most = Math.max(most, flying); seen.push(boardRoom.document.getMap('runs').values().next().value.variantsStarted);
+    flying++; most = Math.max(most, flying);
     if (count <= 4) await held.promise; else await new Promise(resolve => setImmediate(resolve));
     flying--; return Response.json(interaction([png(100, 100)]));
   });
+  const { fetch } = globalThis;
+  t.mock.method(globalThis, 'fetch', (...call) => { seen.push(boardRoom.document.getMap('runs').values().next().value.variantsStarted); return fetch(...call); });
   const response = await request(`/api/boards/${board.id}/nano`, { method: 'POST', cookie: await cookie('lead@studio.example'), data: { nodeId: 'p' } });
   assert.equal(response.status, 202);
   const { run: { id } } = await response.json();
@@ -897,8 +905,9 @@ runtimeTest('sixteen variants share one request and keep at most four calls in f
   assert.deepEqual(statuses, [...Array(4).fill('Generating'), ...Array(12).fill('Queued')]);
   held.open(); await settle();
   assert.equal(calls.length, 16); assert.equal(most, 4);
-  // Built once: every call sends the very same headers object and the same body text.
-  assert.ok(calls.every(call => call.init.headers === calls[0].init.headers && call.init.body === calls[0].init.body));
+  // Built once: every call sends the very same headers object and the same body, as a stream of its own.
+  for (const call of calls) { assert.equal(call.init.headers, calls[0].init.headers); assert.deepEqual(call.body, calls[0].body); }
+  assert.equal(new Set(calls.map(call => call.init.body)).size, 16);
   assert.deepEqual(seen, Array.from({ length: 16 }, (_, index) => index + 1));
   const graph = readCloudGraph(boardRoom.document), run = graph.runs.find(item => item.id === id);
   assert.deepEqual([run.status, run.count, run.variants, run.variantsStarted, run.error], ['completed', 16, 16, 16, undefined]);
@@ -910,6 +919,8 @@ runtimeTest('sixteen variants share one request and keep at most four calls in f
 runtimeTest('the Nov 16 burst shares one room budget across three people and completes all ten images', { timeout: 10000 }, async t => {
   const { boardRoom, board, settle, files, directory } = cloudSetup(t);
   await boardRoom.setName(board.id);
+  // A heavy board leaves less than the usual budget, so that somebody has to wait.
+  const budget = 32 * 1024 * 1024; boardRoom.memory = new MemoryBudget(budget);
   const small = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.png', medium = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.png';
   for (const [asset, bytes] of [[reference, largePng(13751912, 8192, 8192)], [small, largePng(226000)], [medium, largePng(2 * 1024 * 1024)]]) files.set(`assets/${asset}`, { bytes, size: bytes.length });
   const before = readCloudGraph(boardRoom.document), graph = structuredClone(before);
@@ -925,12 +936,15 @@ runtimeTest('the Nov 16 burst shares one room budget across three people and com
   t.mock.method(boardRoom, 'prepareReferences', async (...args) => { if (first) { first = false; await preparing.promise; } const refs = await prepare(...args); prepared.push(...refs); return refs; });
   boardRoom.document.getMap('runs').observe(event => { for (const id of event.keysChanged) { const run = event.target.get(id); if (run) changes.push({ id, status: run.status, finishedAt: run.finishedAt }); } });
   const image = largePng(1024 * 1024);
-  let flying = 0, bytes = 0, peak = 0, most = 0;
-  const calls = fakeGemini(t, async init => {
-    const size = Buffer.byteLength(init.body);
-    flying++; bytes += size; most = Math.max(most, flying); peak = Math.max(peak, bytes + flying * answerMemoryFactor * expectedOutputBytes());
+  // A run holds its images once, however many of its calls are out.
+  const flying = [];
+  let peak = 0, most = 0;
+  const calls = fakeGemini(t, async (init, count, { body }) => {
+    const sizes = body.input.filter(part => part.type === 'image').map(part => part.data.length * .75), run = sizes.join(' ');
+    flying.push(run); most = Math.max(most, flying.length);
+    peak = Math.max(peak, [...new Set(flying)].join(' ').split(' ').reduce((sum, size) => sum + Number(size), flying.length * answerMemoryFactor * expectedOutputBytes()));
     await held.promise; await new Promise(resolve => setImmediate(resolve));
-    flying--; bytes -= size;
+    flying.splice(flying.indexOf(run), 1);
     return Response.json(interaction([image]));
   });
   const emails = ['lead@studio.example', 'second@studio.example', 'third@studio.example'];
@@ -941,8 +955,8 @@ runtimeTest('the Nov 16 burst shares one room budget across three people and com
   const placeholders = runPlaceholders(readCloudGraph(boardRoom.document), queued, 'page-1').nodes;
   preparing.open(); await new Promise(resolve => setImmediate(resolve));
   held.open(); await settle();
-  t.diagnostic(`Peak weighted in-flight bytes: ${peak}; budget: ${roomMemoryBudget}; peak calls: ${most}`);
-  assert.ok(peak <= roomMemoryBudget, `burst held ${peak} weighted bytes, over ${roomMemoryBudget}`);
+  t.diagnostic(`Peak weighted in-flight bytes: ${peak}; budget: ${budget}; peak calls: ${most}`);
+  assert.ok(peak <= budget, `burst held ${peak} weighted bytes, over ${budget}`);
   assert.ok(most < 10); assert.equal(calls.length, 10);
   assert.ok(queued.length, 'a primary lease really waited while the first run prepared its references');
   assert.ok(placeholders.length && placeholders.every(node => node.data.status === 'Queued'));
@@ -959,6 +973,26 @@ runtimeTest('the Nov 16 burst shares one room budget across three people and com
   assert.equal(emails.reduce((sum, email) => sum + directory.nanoUsage(email).usedToday, 0), 10);
   assert.ok(prepared.length && prepared.every(reference => !Object.hasOwn(reference, 'data') && reference.size && reference.byteLength));
   assert.equal(boardRoom.memory.used, 0); assert.equal(boardRoom.memory.queue.length, 0);
+});
+
+// Dec 22 2026: a call with 13 MiB of references held them three times over, so on a board that takes 54 MiB each such run
+// waited for the one before it.
+runtimeTest('two runs with heavy references go out side by side on a heavy board', { timeout: 5000 }, async t => {
+  const { boardRoom, board, settle, files } = cloudSetup(t), held = gate();
+  await boardRoom.setName(board.id);
+  boardRoom.memory = new MemoryBudget(memoryBudgetFor(54 * 1024 * 1024));
+  const bytes = largePng(13751912, 8192, 8192); files.set(`assets/${reference}`, { bytes, size: bytes.length });
+  const before = readCloudGraph(boardRoom.document), graph = structuredClone(before);
+  graph.nodes.push({ id: 'two', type: 'text', position: { x: 800, y: 0 }, data: { text: 'Another robot', generator: 'nano-banana' } });
+  graph.edges.push({ id: 'i-two', source: 'i', target: 'two' });
+  applyLocalGraph(boardRoom.document, graph, before, 'test');
+  const calls = fakeGemini(t, async () => { await held.promise; return Response.json(interaction([png()])); });
+  t.after(held.open);
+  for (const nodeId of ['p', 'two']) assert.ok((await boardRoom.startNano({ nodeId, requester: { ...user, email: 'lead@studio.example' } })).run?.id);
+  while (calls.length < 2) await new Promise(resolve => setImmediate(resolve));
+  held.open(); await settle();
+  assert.deepEqual([...boardRoom.document.getMap('runs').values()].map(run => run.status), ['completed', 'completed']);
+  assert.equal(boardRoom.memory.used, 0);
 });
 
 runtimeTest('a primary lane finishes every variant even when no extra call fits the budget', { timeout: 2000 }, async t => {

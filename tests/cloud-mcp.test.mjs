@@ -12,6 +12,8 @@ import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
 import { checkArgs, listedTools, revisionOf, runBoardTool, toolByName } from '../cloud/mcp-tools.mjs';
 import { editCubeGlb } from './fixtures/cube-glb.mjs';
 import { png as embeddedPng } from '../scripts/fbx-sample.mjs';
+import { freezeLentRuns } from './lent-runs.mjs';
+import { sentJson } from './sent-body.mjs';
 
 test('connect_nodes refuses prompt inputs ignored by ControlNet', () => {
   const node = (id, data) => ({ id, type: 'text', position: { x: 0, y: 0 }, data });
@@ -37,6 +39,20 @@ test('connect_nodes accepts and ignores main from agents connected before the Ma
   assert.equal(kept.nodes[0].data.mainImage, 'i'); assert.equal(runBoardTool(toolByName.get('get_board'), { ...ctx, graph: kept, args: {} }).result.nodes[0].data.mainImage, 'i');
   const cycle = structuredClone(graph); cycle.edges = [{ id: 'pi', source: 'p', target: 'i' }];
   assert.throws(() => connect(cycle, 'i', true), /loop/);
+});
+
+test('only connections a tool adds name their images and take a frame of the video', () => {
+  const image = id => ({ id, type: 'image', position: { x: 0, y: 0 }, data: { asset: '12345678-1234-1234-1234-123456789abc.png', caption: 'Robot' } });
+  const text = (id, data) => ({ id, type: 'text', position: { x: 0, y: 0 }, data: { text: 'Motion', ...data } });
+  const graph = { nodes: [text('video', { task: 'video', videoModel: 'kling' }), text('p', { generator: 'nano-banana' }), ...['a', 'b', 'c'].map(image)],
+    edges: [{ id: 'a-video', source: 'a', target: 'video' }, { id: 'a-p', source: 'a', target: 'p' }, { id: 'b-p', source: 'b', target: 'p' }], groups: [], runs: [] };
+  const run = (name, args) => runBoardTool(toolByName.get(name), { graph, templates: [], revision: 'test', args }).graph.nodes;
+  const names = nodes => nodes.filter(node => node.type === 'image').map(node => node.data.caption), roles = nodes => nodes.find(node => node.id === 'video').data.videoRoles;
+  // Images connected before are left as they were, by an edit that connects nothing as well.
+  const moved = run('update_node', { nodeId: 'video', position: { x: 40, y: 0 } });
+  assert.deepEqual([names(moved), roles(moved)], [['Robot', 'Robot', 'Robot'], undefined]);
+  const connected = run('connect_nodes', { source: 'b', target: 'video' });
+  assert.deepEqual(Object.keys(roles(connected)), ['b']); assert.equal(names(connected)[0], 'Robot'); assert.notEqual(names(connected)[1], 'Robot');
 });
 
 test('update_node switching a prompt to GPT Image leaves its connections as they are', () => {
@@ -155,7 +171,7 @@ function setup(t, settings = {}) {
     const values = new Map(), storage = { sql: roomSql, kv: { get: key => values.get(key), put: (key, value) => values.set(key, value), delete: key => values.delete(key) }, transactionSync: callback => callback(),
       get: async key => values.get(key), put: async (key, value) => { values.set(key, value); }, deleteAll: async () => values.clear(), getAlarm: async () => null, setAlarm: async () => {} };
     const created = new BoardRoom({ storage, id: { name }, waitUntil: promise => waits.push(promise), blockConcurrencyWhile: callback => callback(), getWebSockets: () => [] }, env);
-    created.onSave = async () => {};
+    created.onSave = async () => {}; freezeLentRuns(created);
     rooms.set(name, created); t.after(() => created.document.destroy());
     return created;
   };
@@ -436,6 +452,22 @@ runtimeTest('an agent sees and edits a board live, within the person’s role', 
   assert.deepEqual(directory.trashFor('lead@studio.example').map(board => board.id), [boardId]);
   assert.deepEqual((await lead.tool('list_boards')).boards, []);
   assert.ok(files.size >= 1);
+});
+
+runtimeTest('an agent’s edit is saved before it hears of it, unless somebody who may edit has the board open', async t => {
+  const { request, rooms } = setup(t), lead = await connect(request, 'lead@studio.example');
+  const { board: { id: boardId } } = await lead.tool('create_board', { name: 'Robots' });
+  await lead.tool('get_board', { boardId });
+  const room = rooms.get(boardId); let open = [], saves = 0;
+  room.getConnections = () => open.map(role => ({ id: role, state: { role }, send() {} }));
+  room.onSave = async () => { await new Promise(resolve => setImmediate(resolve)); saves++; };
+  const savesAfterEdit = async (...roles) => {
+    open = roles; saves = 0;
+    const { nodeId, error } = await lead.tool('add_text_node', { boardId, text: 'A courier robot' });
+    assert.equal(error, undefined); assert.ok(room.document.getMap('nodes').has(nodeId));
+    return saves;
+  };
+  assert.deepEqual([await savesAfterEdit(), await savesAfterEdit('view'), await savesAfterEdit('view', 'edit'), await savesAfterEdit('owner')], [1, 1, 0, 0]);
 });
 
 runtimeTest('room chat authenticates viewers, owns deletion, persists across hibernation and stamps live echoes', async t => {
@@ -1185,7 +1217,7 @@ runtimeTest('edit_object selects through fal, stores a dilated mask and marked c
     if (address === `${queue}/status/stream`) return new Response('data: {"status":"COMPLETED"}\n\n');
     if (address === queue) return Response.json({ masks: [{ url }] });
     if (address === url) return new Response(mask);
-    requestBody = JSON.parse(init.body);
+    requestBody = await sentJson(init);
     return Response.json({ steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data: Buffer.from(png()).toString('base64') }] }] });
   });
   assert.match((await call('edit_object', { ...point, action: 'move' })).error, /action/);
