@@ -4,7 +4,7 @@ import * as nodeModule from 'node:module';
 import * as Y from 'yjs';
 import { signSession, userColor } from '../cloud/auth.mjs';
 import { readFile } from 'node:fs/promises';
-import { answerDropped, defaultDailyImages, defaultMonthlyUsd, NanoError, nanoBackground, nanoAllowed, nanoCost, nanoEstimate, nanoLayerSize, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, personalStatus, readImageResponse, staleSettings, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from '../cloud/nano-banana.mjs';
+import { answerDropped, defaultDailyImages, defaultMonthlyUsd, NanoError, nanoBackground, nanoAllowed, nanoCost, nanoEstimate, nanoLayerSize, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, personalStatus, readImageResponse, staleSettings, staleSettingsError, unavailable, variantLanes, variantLanesFor, variantRunTimeout } from '../cloud/nano-banana.mjs';
 import { gptImageResult } from '../cloud/gpt-image.mjs';
 import { answerMemoryFactor, callMemoryBytes, expectedOutputBytes, MemoryBudget, memoryBudgetFor, queueWaitTimeout, roomBusy, roomMemoryBudget, vectorizeRenderBytes, vectorizeTransferBytes } from '../cloud/room-memory.mjs';
 import { setLanguage, t as translate } from '../src/i18n.mjs';
@@ -202,11 +202,11 @@ test('responses give every final image with its format, and failures become clea
   fails(200, interaction([], { steps: [] }), 'no_image', /returned no image\. Try rephrasing/);
   fails(200, interaction([], { status: 'failed', steps: [], errors: [{ code: 'https://generativelanguage.googleapis.com/errors/image_safety', message: 'Output blocked' }] }), 'refused', /declined/);
   fails(429, { error: { code: 'rate_limit_exceeded', message: 'Slow down' } }, 'busy', /busy right now/);
-  fails(429, { error: { code: 'quota_exceeded', message: 'Quota' } }, 'busy', /quota is used up/);
+  fails(429, { error: { code: 'quota_exceeded', message: 'Quota' } }, 'config', /quota is used up/);
   fails(503, { error: { code: 'service_unavailable', message: 'Overloaded' } }, 'busy', /busy/);
   fails(500, null, 'upstream', /failed \(500\)/);
   fails(401, { error: { code: 'authentication', message: 'API key not valid' } }, 'key', /rejected the site’s Gemini API key/);
-  fails(402, { error: { code: 'payment_required', message: 'Billing' } }, 'billing', /billing/);
+  fails(402, { error: { code: 'payment_required', message: 'Your prepayment credits are depleted.' } }, 'billing', /Gemini account is out of credit\.$/);
   fails(404, { error: { code: 'model_not_found', message: 'No model' } }, 'config', /not available to the site’s Gemini key/);
   fails(400, { error: { code: 'invalid_request', message: 'Image\n  too large for this model.' } }, 'bad_request', /could not use this request: Image too large for this model\./);
   fails(400, { error: { code: 400, status: 'INVALID_ARGUMENT', message: 'Bad image' } }, 'bad_request', /Bad image/);
@@ -2218,7 +2218,7 @@ runtimeTest('Smart Mesh uses direct Tripo with two uploads, overlapping tasks, a
   outOfCredits = true;
   assert.ok((await start()).run); await app.settle(); await app.settle();
   const pause = directory.keyPaused('tripo');
-  assert.match(pause.reason, /out of credits/); assert.equal(directory.keyPaused('fal'), undefined);
+  assert.equal(pause.reason, unavailable); assert.equal(directory.keyPaused('fal'), undefined);
   assert.equal((await start()).status, 503); assert.equal((await status()).tripoPaused.reason, pause.reason);
   assert.equal((await status()).usedToday, 2); assert.equal((await status()).teamSpentUsd, 3.64);
 });
@@ -2650,6 +2650,12 @@ runtimeTest('segment gates board editors and fal access, scales the point, and b
   const capped = await post(); assert.equal(capped.status, 429); assert.match((await capped.json()).error, /Team budget/);
   assert.deepEqual(directory.ctx.storage.sql.exec('SELECT kind, provider, images, usd, open FROM nano_usage').toArray(),
     Array(2).fill({ kind: 'select', provider: 'fal', images: 0, usd: .005, open: 0 }));
+  // An account only the owner can top up: the person reads that it does not work now, the owner hears why.
+  env.NANO_BANANA_MONTHLY_USD = '10'; now += 1000;
+  const told = []; t.mock.method(directory, 'reportProblem', async problem => { told.push([problem.kind, problem.error]); }); t.mock.method(console, 'error', () => {});
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ detail: 'Exhausted balance' }, { status: 402 }));
+  const broke = await post(); assert.deepEqual([broke.status, (await broke.json()).error], [503, unavailable]);
+  assert.deepEqual(told, [['billing', 'The site’s fal.ai account is out of credit.']]); assert.equal(directory.keyPaused('fal').reason, unavailable);
 });
 
 runtimeTest('Nano sends the object-edit base and binary mask, falls back to the marked composite, and refuses stale sources', async t => {

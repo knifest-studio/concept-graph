@@ -111,12 +111,12 @@ export async function serverPlace(fetcher = fetch) {
 }
 
 export function gptImageError(status, code = '', message = '') {
-  if (code === 'insufficient_quota' || status === 402 || /billing|credit balance|out of credit/i.test(`${code} ${message}`)) return new NanoError('billing', 'The site’s OpenAI account is out of credit or needs billing set up. Ask the site owner.');
+  if (code === 'insufficient_quota' || status === 402 || /billing|credit balance|out of credit/i.test(`${code} ${message}`)) return new NanoError('billing', 'The site’s OpenAI account is out of credit or needs billing set up.');
   if (/moderation_blocked|content_policy|safety/i.test(code) || (status === 400 && /content policy|safety|moderation/i.test(message))) return new NanoError('refused', 'GPT Image declined this prompt or its references (OpenAI’s safety filters). Change them and try again.');
-  if (status === 401) return new NanoError('key', 'OpenAI rejected the site’s API key. Ask the site owner to check it.');
-  if (status === 403 && /verif/i.test(message)) return new NanoError('config', 'The site’s OpenAI organization must be verified to use GPT Image. Ask the site owner.');
+  if (status === 401) return new NanoError('key', 'OpenAI rejected the site’s API key. Check OPENAI_API_KEY.');
+  if (status === 403 && /verif/i.test(message)) return new NanoError('config', 'The site’s OpenAI organization must be verified to use GPT Image.');
   if (status === 403 && code === 'unsupported_country_region_territory') return new NanoError('region', 'OpenAI turned the request away because of the region it was sent from. Use another model, or try again later.');
-  if (status === 403) return new NanoError('config', 'OpenAI denied access to GPT Image. Ask the site owner to check the API key and organization.');
+  if (status === 403) return new NanoError('config', 'OpenAI denied access to GPT Image. Check the API key and organization.');
   if (status === 429 || [503, 504].includes(status) || code === 'rate_limit_exceeded') return new NanoError('busy', 'GPT Image is busy right now. Try again in a minute.');
   if (status === 404 || code === 'model_not_found') return new NanoError('config', 'GPT Image is not available to the site’s OpenAI key.');
   // Provider messages may echo request data; keep unexpected details out of the shared board.

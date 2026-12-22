@@ -26,13 +26,21 @@ function facts(value) {
   return Object.entries(value).filter(([, item]) => ['string', 'number', 'boolean'].includes(typeof item)).map(([key, item]) => `${key}: ${item}`).join(' · ').slice(0, 300);
 }
 
+// Where the owner tops up an account that ran out, by what the error calls it. Google's and OpenAI's automatic top-ups
+// have a monthly limit of their own and stop at it until the next month, so a balance can run out with them switched
+// on: Gemini's did on Dec 22 2026 (https://aistudio.google.com/docs/billing#auto-reload and
+// https://help.openai.com/en/articles/8264644-setting-up-and-managing-prepaid-api-billing, read that day).
+const limited = '\nЯкщо автопоповнення увімкнене, підніміть його місячний ліміт.';
+const topUps = [['Gemini account', `https://aistudio.google.com/billing${limited}`], ['OpenAI account', `https://platform.openai.com/account/billing${limited}`], ['fal.ai account', 'https://fal.ai/dashboard/billing']];
+const topUp = ({ kind, error }) => { const page = kind === 'billing' && topUps.find(([account]) => error.includes(account))?.[1]; return page ? `Поповнити: ${page}` : ''; };
+
 // What the owner reads. A first message describes the problem; a later one says how much more of it there was.
 export function alertText(entry, now) {
   const { sample, count, people, boards, sentAt, first } = entry, icon = icons[sample.source] || (entry.level === 'urgent' ? '⛔' : '🔴');
   const head = sentAt != null ? `${icons[sample.source] ? 'те саме' : 'та сама помилка'} ще ${count}× за ${minutes(now - sentAt)} хв` : count > 1 ? `${words[sample.source]} ${count}× за ${minutes(now - first)} хв` : words[sample.source];
   const scope = count > 1 && (people.size || boards.size) ? ` (людей: ${people.size}, дошок: ${boards.size})` : '';
   const id = sample.board ? `id: ${short(sample.board)}${sample.run ? `/${short(sample.run)}` : ''}` : '';
-  return [`${icon} ${sample.name} · ${head}${scope}`, sample.error, facts(sample.facts), id].filter(Boolean).join('\n').slice(0, maxText);
+  return [`${icon} ${sample.name} · ${head}${scope}`, sample.error, topUp(sample), facts(sample.facts), id].filter(Boolean).join('\n').slice(0, maxText);
 }
 
 // The token only goes to Telegram or an explicit loopback fake (scripts/fake-telegram.mjs, tests).
@@ -48,7 +56,7 @@ export function telegramSender(env = {}, fetcher) {
   return async message => {
     try {
       const response = await (fetcher || fetch)(`${apiBase(env.TELEGRAM_API)}/bot${token}/sendMessage`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: chat, text: message }), signal: AbortSignal.timeout(10000) });
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: chat, text: message, link_preview_options: { is_disabled: true } }), signal: AbortSignal.timeout(10000) });
       const body = await response.json().catch(() => null);
       // The token is part of the address, so only Telegram's own words are logged.
       if (!body?.ok) console.error('Telegram did not take an alert:', response.status, text(body?.description, 200));

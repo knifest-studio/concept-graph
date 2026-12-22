@@ -36,7 +36,7 @@ function requestError(status, body) {
   const { code, message } = body || {};
   if (code === 2010 || status === 402) return new NanoError('billing', 'Tripo API is out of credits. Top up at developers.tripo3d.ai.');
   if ([1004, 2008].includes(code)) return tripoError('bad_request', message);
-  if ([2, 1002].includes(code) || [401, 403].includes(status)) return new NanoError('key', 'Tripo API rejected the site’s key. Ask the site owner to check TRIPO_API_KEY.');
+  if ([2, 1002].includes(code) || [401, 403].includes(status)) return new NanoError('key', 'Tripo API rejected the site’s key. Check TRIPO_API_KEY.');
   if (status === 429 || [1007, 2000].includes(code)) return tripoError('busy', message);
   return tripoError(status === 400 ? 'bad_request' : 'upstream', message);
 }

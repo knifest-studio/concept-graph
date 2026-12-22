@@ -52,10 +52,10 @@ function afterMs(value, fallback) {
 }
 
 export const meshyMessages = Object.freeze({
-  credits: 'The Meshy account is out of credits. Ask the site owner to top it up.',
-  limit: 'The Meshy key has reached its credit limit. Ask the site owner to raise it.',
-  plan: 'The site’s Meshy plan doesn’t allow this request. Ask the site owner to check it.',
-  key: 'Meshy rejected the site’s key. Ask the site owner to check MESHY_API_KEY.',
+  credits: 'The Meshy account is out of credits.',
+  limit: 'The Meshy key has reached its credit limit. Raise it in Meshy.',
+  plan: 'The site’s Meshy plan doesn’t allow this request.',
+  key: 'Meshy rejected the site’s key. Check MESHY_API_KEY.',
   rate: 'Meshy is getting too many requests. Try again in a minute.',
   busy: 'Meshy is already running as many tasks as the site’s plan allows. Try again in a few minutes.',
   download: 'Meshy could not download the input. Try again.',

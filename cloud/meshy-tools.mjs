@@ -152,10 +152,11 @@ export const meshyExportFormats = Object.freeze(['obj', 'stl', 'usdz', '3mf', 'b
 const exportTypes = { obj: 'text/plain', stl: 'model/stl', usdz: 'model/vnd.usdz+zip', '3mf': 'model/3mf', blend: 'application/octet-stream' };
 const convertible = new Set(['text-to-3d', 'image-to-3d', 'multi-image-to-3d', 'remesh', 'retexture', 'model-edit', 'uv-unwrap', 'print-repair', 'print-split', 'relief']);
 export async function meshyConvert({ env, user, model, format, siteOrigin, directory, limits, signal = AbortSignal.timeout(5 * 60 * 1000), fetcher }) {
-  if (!env.MESHY_API_KEY) throw new NanoError('config', 'Meshy tools run on Meshy’s own API, and this site has no Meshy API key yet.');
+  if (!env.MESHY_API_KEY) throw new NanoError('bad_request', 'Meshy tools run on Meshy’s own API, and this site has no Meshy API key yet.');
   if (!meshyExportFormats.includes(format)) throw new NanoError('bad_request', 'Choose OBJ, STL, USDZ, 3MF or Blend.');
   const reserved = await directory.reserveNano(user.email, { ...limits, estimateUsd: .02, images: 0, kind: 'convert3d', via: 'browser', provider: 'meshy' });
-  if (reserved.error) throw new NanoError(reserved.paused ? 'billing' : 'quota', reserved.error);
+  // A paused key was already told to the owner when it failed.
+  if (reserved.error) throw new NanoError(reserved.paused ? 'busy' : 'quota', reserved.error);
   let usd = 0;
   try {
     const meshy = meshyClient({ key: env.MESHY_API_KEY, endpoint: env.MESHY_ENDPOINT, signal, ...(fetcher ? { fetcher } : {}) }), task = model.meshyTask;

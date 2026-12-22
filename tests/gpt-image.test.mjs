@@ -12,7 +12,7 @@ import { alertQuiet } from '../cloud/alerts.mjs';
 import { forbiddenRetryDelays, gptImageCost, gptImageError, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, openaiServes, providerFailure, relayFor, retriesForbidden, serverPlace } from '../cloud/gpt-image.mjs';
 import { clampVariants, generators, gptDescribeModel, gptImagePixels, imageSize, maxVariants, modelNames, validateGraph, variantPresets } from '../graph.mjs';
 import { gptDescribeCost, gptDescribeEstimate } from '../cloud/gpt-describe.mjs';
-import { NanoError, nanoPrompt } from '../cloud/nano-banana.mjs';
+import { NanoError, nanoPrompt, unavailable, unavailableModel } from '../cloud/nano-banana.mjs';
 import { nanoState, promptGenerators, usesSiteGenerator } from '../src/generator.mjs';
 import { CloudGeneration } from '../src/cloud-generation.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
@@ -411,6 +411,14 @@ runtimeTest('provider errors refund, partial variants stay, and failed calls are
   const run = app.room.document.getMap('runs').get(id);
   assert.deepEqual([run.status, run.count], ['completed', 1]); assert.match(run.error, /2 of 3 variants failed: GPT Image declined/);
   assert.equal(calls.length, 3); assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 1, teamSpentUsd: gptImageCost(usage) });
+  // A balance that ends halfway: the variants made stay, the board counts the others, and only the owner hears why.
+  const broke = setup(t, {}, { variants: 3 }), told = hear(t, broke); t.mock.method(console, 'error', () => {});
+  fake(t, (_, index) => index === 1 ? Response.json(answer()) : Response.json({ error: { code: 'insufficient_quota' } }, { status: 429 }));
+  const { run: { id: halfId } } = await (await broke.start()).json(); await broke.settle();
+  const half = broke.room.document.getMap('runs').get(halfId);
+  assert.deepEqual([half.status, half.count, half.error, half.failure], ['completed', 1, `2 of 3 variants failed: ${unavailableModel}`, undefined]);
+  assert.deepEqual(told.map(({ kind, error }) => [kind, error]), [['billing', '2 of 3 variants failed: The site’s OpenAI account is out of credit or needs billing set up.']]);
+  setLanguage('uk'); try { assert.equal(translate(half.error), 'Не вдалося згенерувати 2 із 3 варіантів: Зараз недоступно. Виберіть іншу модель або спробуйте пізніше.'); } finally { setLanguage('en'); }
 });
 
 test('a 403 for the region a call came from is retried and recorded without message text', async () => {
@@ -451,12 +459,13 @@ runtimeTest('the room sends a region-refused GPT call again, and records the las
   assert.deepEqual(failed.failure, { status: 403, code: region.error.code, type: 'request_forbidden', json: true, colo: 'WAW' });
   assert.deepEqual(told.map(({ kind, facts }) => [kind, facts]), [['region', { ...failed.failure, attempts: 4, relay: false }]]);
   assert.deepEqual(refused.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0 });
-  // A verification 403 is not a passing refusal: one call, the usual message.
+  // A verification 403 is not a passing refusal: one call, and only the owner hears what to do about it.
   calls.length = 0;
-  const verify = setup(t);
+  const verify = setup(t), heard = hear(t, verify);
   t.mock.method(globalThis, 'fetch', async url => String(url).includes('/cdn-cgi/trace') ? new Response('colo=WAW\n') : (calls.push(url), Response.json({ error: { message: 'Your organization must be verified to use the model.' } }, { status: 403 })));
   const { run: { id: verifyId } } = await (await verify.start()).json(); await verify.settle();
-  assert.equal(calls.length, 1); assert.match(verify.room.document.getMap('runs').get(verifyId).error, /must be verified/);
+  assert.equal(calls.length, 1); assert.equal(verify.room.document.getMap('runs').get(verifyId).error, unavailableModel);
+  assert.deepEqual(heard.map(({ kind, error }) => [kind, error]), [['config', 'The site’s OpenAI organization must be verified to use GPT Image.']]);
 });
 
 // A person's place as Cloudflare gives it: Lviv is served, Crimea is not, and an address in Donetsk region cannot tell.
@@ -572,7 +581,9 @@ runtimeTest('an answer that ends a run at once leaves the same record whether th
     const records = [], facts = [];
     for (const cf of [lviv, crimea]) {
       const app = setup(t, { Relay: relaySpace(), OPENAI_RELAY: 'all' }, task ? { task } : {}), told = hear(t, app), calls = openai(t, refusal(status, error)), run = await runGpt(app, cf);
-      assert.deepEqual([run.status, run.failure.status, ways(calls)], ['failed', status, cf === lviv ? 'relay' : 'room']);
+      // An unverified organization is the owner's to put right, so only their alert says what OpenAI answered.
+      assert.deepEqual([run.status, run.failure?.status, ways(calls)], ['failed', status === 403 ? undefined : status, cf === lviv ? 'relay' : 'room']);
+      assert.deepEqual(told.map(problem => problem.facts.status), status === 400 ? [] : [status]);
       const { id, groupId, startedAt, finishedAt, createdAt, ...record } = run; records.push(record);
       facts.push(...told.map(problem => [problem.facts.relay, problem.facts.attempts, problem.facts.ray.slice(-3)]));
     }
@@ -682,19 +693,21 @@ runtimeTest('the room sends GPT Image all 16 connected references, which the old
   assert.equal(calls.length, 1); assert.equal(calls[0].body.images.length, 16);
 });
 
-runtimeTest('a billing error pauses the OpenAI key for everyone, refuses new runs without calling OpenAI, and lifts after the pause', async t => {
+runtimeTest('a billing error pauses the OpenAI key for everyone and tells only the owner why, refuses new runs without calling OpenAI, and lifts after the pause', async t => {
   const { keyPause } = await import('../cloud/directory.mjs');
-  const app = setup(t), calls = fake(t, () => Response.json({ error: { code: 'insufficient_quota', message: 'You exceeded your current quota' } }, { status: 429 }));
+  const app = setup(t), told = hear(t, app), calls = fake(t, () => Response.json({ error: { code: 'insufficient_quota', message: 'You exceeded your current quota' } }, { status: 429 }));
   const { run: { id } } = await (await app.start()).json(); await app.settle();
-  assert.match(app.room.document.getMap('runs').get(id).error, /out of credit/); assert.equal(calls.length, 1);
-  // Everyone's buttons learn it from the status, with the reason and when it is tried again; Nano Banana is untouched.
+  // The board says nothing of money, in words or in the facts an agent can read (get_run).
+  const failed = app.room.document.getMap('runs').get(id); assert.deepEqual([failed.status, failed.error, failed.failure], ['failed', unavailableModel, undefined]); assert.equal(calls.length, 1);
+  assert.deepEqual(told.map(({ kind, error, facts }) => [kind, error, facts.status, facts.code]), [['billing', 'The site’s OpenAI account is out of credit or needs billing set up.', 429, 'insufficient_quota']]);
+  // Everyone's buttons learn from the status when it is tried again; Nano Banana is untouched.
   const status = await (await app.request('/api/nano')).json();
-  assert.match(status.gptImage.paused.reason, /OpenAI account is out of credit/); assert.equal(status.paused, undefined);
+  assert.equal(status.gptImage.paused.reason, unavailable); assert.equal(status.paused, undefined);
   const state = nanoState(status.gptImage, generators.gptImage);
-  assert.equal(state.ready, false); assert.match(state.note, /out of credit.*Paused for everyone; it is tried again at/);
-  // The next Generate is refused at once with the same reason; nothing is sent or reserved.
-  const second = await app.start(); assert.equal(second.status, 503); assert.match((await second.json()).error, /out of credit/);
-  assert.equal(calls.length, 1); assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0, paused: app.directory.pausedKeys() });
+  assert.equal(state.ready, false); assert.match(state.note, /^Unavailable right now\. Try again at \d.*\.$/);
+  // The next Generate is refused at once; nothing is sent, reserved or told again.
+  const second = await app.start(); assert.equal(second.status, 503); assert.equal((await second.json()).error, unavailable);
+  assert.equal(calls.length, 1); assert.equal(told.length, 1); assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0, paused: app.directory.pausedKeys() });
   // After the pause the next run tries again; a renewed pause keeps when it began.
   const { since, until } = app.directory.pausedKeys().openai;
   // A Directory that was evicted and woke again still knows the pause.
@@ -703,7 +716,7 @@ runtimeTest('a billing error pauses the OpenAI key for everyone, refuses new run
   assert.ok(until - since >= keyPause && until - since < keyPause + 1000, String(until - since));
   assert.deepEqual(app.directory.pausedKeys(until + 1), {});
   assert.deepEqual(app.directory.reserveNano(user.email, { dailyImages: 9, monthlyUsd: 9, estimateUsd: 0.01, provider: 'openai' }, until + 1).reservation ? 'reserved' : 'refused', 'reserved');
-  app.directory.pauseKey('openai', 'The site’s OpenAI account is out of credit or needs billing set up. Ask the site owner.', until + 1000);
+  app.directory.pauseKey('openai', unavailable, until + 1000);
   assert.equal(app.directory.pausedKeys(until + 1000).openai.since, since);
   // A key error pauses too; other failures and unknown providers do not.
   app.directory.pauseKey('nobody', 'x'); assert.equal(app.directory.pausedKeys().nobody, undefined);
@@ -1020,7 +1033,7 @@ runtimeTest('the watcher gets a health answer without signing in and writes to t
   assert.equal(sent.length, 0, 'the watcher tells the owner, not the health check');
   error.mock.restore();
   assert.equal(await new Alerts({}, app.env).send('⛔ Concept Graph · сайт не працює'), true);
-  assert.deepEqual(sent, [{ chat_id: '42', text: '⛔ Concept Graph · сайт не працює' }]);
+  assert.deepEqual(sent, [{ chat_id: '42', text: '⛔ Concept Graph · сайт не працює', link_preview_options: { is_disabled: true } }]);
   assert.equal(await new Alerts({}, app.env).send('x'.repeat(5000)), true);
   assert.equal(sent.at(-1).text.length, 4096);
   assert.equal(await new Alerts({}, {}).send('nobody to tell'), false);

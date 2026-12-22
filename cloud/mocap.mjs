@@ -58,18 +58,18 @@ export async function mocapSourceProblem(request, files) {
 export const mocapErrors = Object.freeze({
   export_fps_invalid: ['bad_request', 'Mocap doesn’t take this frame rate. Choose 24, 30, 60 or 120 fps.'],
   mocap_type_invalid: ['bad_request', 'Mocap doesn’t take this body setting. Choose Full body or Upper body.'],
-  api_target_ids_required: ['config', 'The mocap service needs a skeleton target. Ask the site owner.'],
-  api_target_unsupported: ['config', 'The mocap account can’t use the default skeleton. Ask the site owner.'],
+  api_target_ids_required: ['config', 'The mocap service needs a skeleton target.'],
+  api_target_unsupported: ['config', 'The mocap account can’t use the default skeleton.'],
   api_source_duration_invalid: ['bad_request', 'Mocap couldn’t read how long this clip is. Try another MP4.'],
   api_duration_limit_exceeded: ['bad_request', 'Mocap takes clips up to 30 seconds.'],
   api_file_size_limit_exceeded: ['bad_request', 'Mocap takes videos up to 50 MB.'],
   api_trim_range_invalid: ['bad_request', 'Mocap couldn’t use this part of the clip. Try another video.'],
   api_concurrency_limit_exceeded: ['busy', 'Mocap is busy with other clips. Try again in a minute.'],
   // Billing and key errors pause the key for everyone for a while (cloud/directory.mjs pauseKey).
-  api_plan_inactive: ['billing', 'The mocap plan isn’t active. Ask the site owner to renew it.'],
-  insufficient_api_v_credits: ['billing', 'The mocap account is out of credit. Ask the site owner to top it up.'],
+  api_plan_inactive: ['billing', 'The mocap plan isn’t active. Renew it.'],
+  insufficient_api_v_credits: ['billing', 'The mocap account is out of credit.'],
 });
-export const mocapKeyError = 'The mocap key is not valid. Ask the site owner.';
+export const mocapKeyError = 'The mocap key is not valid. Check AIMOCAP_API_KEY.';
 const codes = Object.keys(mocapErrors);
 export function mocapErrorCode(body) {
   const places = [body?.error?.code, body?.code, body?.errorCode, body?.error_code, body?.error, body?.data?.code, body?.data?.errorCode, body?.data?.error?.code, body?.data?.error, body?.message, body?.error?.message];

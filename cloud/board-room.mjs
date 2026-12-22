@@ -17,7 +17,7 @@ import { YServer } from 'y-partyserver';
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateAsUpdateV2, encodeStateVector, getState, UpdateEncoderV1 } from 'yjs';
 import { boardStats } from './board-stats.mjs';
 import { assetPattern, imageFormat, imageTypes, MAX_IMAGE_BYTES, readBody } from './assets.mjs';
-import { answerDropped, base64, imageResponseTooLarge, stopsKey, describeCost, describeEstimate, describeModel, describeResult, NanoError, nanoBackground, nanoCanBackground, nanoBackgroundFirst, backgroundPollDelays, nanoCost, nanoEstimate, nanoModel, nanoEditPrompt, nanoBinaryMask, hardMaskPixels, hardMaskSize, nanoLayerSize, nanoLayersRequest, nanoNeeds2K, nanoUpscaleTiers, nanoUpscaleEstimate, nanoRequest, nanoResult, nanoSettings, nanoTimeout, readImageResponse, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from './nano-banana.mjs';
+import { answerDropped, base64, imageResponseTooLarge, stopsKey, ownersProblem, unavailable, unavailableModel, describeCost, describeEstimate, describeModel, describeResult, NanoError, nanoBackground, nanoCanBackground, nanoBackgroundFirst, backgroundPollDelays, nanoCost, nanoEstimate, nanoModel, nanoEditPrompt, nanoBinaryMask, hardMaskPixels, hardMaskSize, nanoLayerSize, nanoLayersRequest, nanoNeeds2K, nanoUpscaleTiers, nanoUpscaleEstimate, nanoRequest, nanoResult, nanoSettings, nanoTimeout, readImageResponse, staleSettingsError, variantLanes, variantLanesFor, variantRunTimeout } from './nano-banana.mjs';
 import { gptDescribeCost, gptDescribeEstimate, gptDescribeModel, gptDescribeRequest, gptDescribeResult } from './gpt-describe.mjs';
 import { forbiddenRetryDelays, gptImageCost, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, gptAnswerStringLimit, providerFailure, relayFor, retriesForbidden, serverPlace } from './gpt-image.mjs';
 import { relayCall } from './relay.mjs';
@@ -793,7 +793,10 @@ export class BoardRoom extends YServer {
   writeRun(id, fields, problem) {
     const runs = this.document.getMap('runs'), run = runs.get(id);
     if (!run || terminalRun(run.status)) return;
-    const { failure: facts, ...rest } = fields, failure = facts && boardFailure(facts, run.provider === generators.gptImage);
+    // Why a run failed on what only the owner can put right is for the owner alone (nano-banana.mjs ownersProblem); the
+    // board keeps how many of its calls did.
+    const { failure: facts, ...rest } = fields, owners = !!fields.error && ownersProblem(problem), failure = facts && !owners && boardFailure(facts, run.provider === generators.gptImage);
+    if (owners) rest.error = `${/^\d+ of \d+ [^:]+: /.exec(fields.error)?.[0] || ''}${[undefined, 'describe'].includes(run.task) ? unavailableModel : unavailable}`;
     this.document.transact(() => runs.set(id, { ...run, finishedAt: timestamp(), ...rest, ...(failure && Object.keys(failure).length ? { failure } : {}) }), origin);
     if (fields.error && isSiteGenerator(run.provider)) this.reportProblem(run, fields, problem);
   }
@@ -801,6 +804,7 @@ export class BoardRoom extends YServer {
   // The owner hears of a failure that is not the person's own doing; the Directory gathers them from every board.
   reportProblem(run, fields, kind = 'error') {
     if (!problemLevel(kind)) return;
+    if (ownersProblem(kind)) console.error('For the site owner:', run.model || run.provider, fields.error, JSON.stringify(fields.failure || {}));
     const problem = { source: 'generation', kind, name: [run.task, run.model].filter(Boolean).join(' · ') || run.provider, error: fields.error, facts: fields.failure, board: this.name, run: run.id, person: run.by?.name };
     this.ctx.waitUntil(Promise.resolve().then(() => this.directory().reportProblem(problem)).catch(cause => console.error('Could not report a problem:', cause)));
   }
@@ -1757,10 +1761,10 @@ export class BoardRoom extends YServer {
   }
 
   // A billing or key error pauses that key for everyone for a while (cloud/directory.mjs pauseKey), so the next
-  // Generates are refused at once with the same reason instead of each calling the provider to find out.
+  // Generates are refused at once instead of each calling the provider to find out.
   pauseKeyAfter(job, causes) {
     const cause = causes.find(stopsKey);
-    if (cause && job.payer) this.ctx.waitUntil(Promise.resolve().then(() => this.directory().pauseKey(job.payer, cause.message)).catch(error => console.error('Could not pause the key:', error)));
+    if (cause && job.payer) this.ctx.waitUntil(Promise.resolve().then(() => this.directory().pauseKey(job.payer, unavailable)).catch(error => console.error('Could not pause the key:', error)));
   }
 
   // What a call may read of its answer: what it reserved, and past that (a noisy image, an unasked-for PNG) only what

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { connectionProblem, runInputRecord, runInputs, validateGraph } from '../graph.mjs';
 import { meshyAnimations, rigCheckMessage, runMeshyTool } from '../cloud/meshy-tools.mjs';
 import { meshyClient, meshyMessages } from '../cloud/meshy.mjs';
+import { unavailable } from '../cloud/nano-banana.mjs';
 import { checkArgs, runBoardTool, toolByName } from '../cloud/mcp-tools.mjs';
 import { readCloudGraph } from '../src/cloud-sync.mjs';
 import { imageAssets } from '../src/image-edits.mjs';
@@ -291,12 +292,17 @@ runtimeTest('a board unwraps, splits into a card per part, repairs, checks print
   assert.deepEqual({ uvunwrap: kinds.uvunwrap, print3d: kinds.print3d, relief: kinds.relief }, { uvunwrap: .1, print3d: .4, relief: .4 });
   // Convert as a download: streamed back, stored nowhere, 1 credit on the Meshy key.
   const cookie = await app.cookie(lead.email), files = app.files.size;
-  const converted = await app.env.FILES && await (await import('../cloud/worker.mjs')).default.fetch(new Request(`http://localhost:8787/api/boards/${board.id}/meshy-convert`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: base.id, format: 'stl' }) }), app.env);
+  const { default: worker } = await import('../cloud/worker.mjs'), convert = format => worker.fetch(new Request(`http://localhost:8787/api/boards/${board.id}/meshy-convert`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: base.id, format }) }), app.env);
+  const converted = await convert('stl');
   assert.equal(converted.status, 200, await converted.clone().text()); assert.equal(await converted.text(), 'fake model.stl'); assert.match(converted.headers.get('Content-Disposition'), /\.stl"$/);
   assert.deepEqual(body('convert'), { input_task_id: base.data.meshyTask.id, target_formats: ['stl'] }); assert.equal(app.files.size, files);
   assert.equal(Math.round(Object.fromEntries(directory.spending(lead.email).daily.map(row => [row.kind, row.usd])).convert3d * 100) / 100, .02);
-  const wrong = await (await import('../cloud/worker.mjs')).default.fetch(new Request(`http://localhost:8787/api/boards/${board.id}/meshy-convert`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: base.id, format: 'exe' }) }), app.env);
-  assert.equal(wrong.status, 400);
+  assert.equal((await convert('exe')).status, 400);
+  // An account out of credits: the person reads that it does not work now, the owner hears why.
+  const told = []; t.mock.method(directory, 'reportProblem', async problem => { told.push([problem.kind, problem.error]); }); t.mock.method(console, 'error', () => {});
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ code: 'insufficient_credits', message: 'Not enough credits.' }, { status: 402 }));
+  const broke = await convert('stl');
+  assert.deepEqual([broke.status, (await broke.json()).error], [502, unavailable]); assert.deepEqual(told, [['billing', meshyMessages.credits]]);
 });
 
 test('a rig keeps every clip Meshy makes under its name, and leaves out one it could not make', async () => {

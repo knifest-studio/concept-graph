@@ -8,7 +8,7 @@ import { signSession } from '../cloud/auth.mjs';
 import { collectInputs, isGptImage, modelNames, runInputRecord, runInputs, textNodeSize, validateGraph, validateRunInputs } from '../graph.mjs';
 import { maxMocapBytes, mocapInput, mocapOutputSettings, mocapReasons, resolveMocap } from '../src/mocap-generation.mjs';
 import { mocapEndpoint, mocapError, mocapErrors, mocapKeyError } from '../cloud/mocap.mjs';
-import { stopsKey } from '../cloud/nano-banana.mjs';
+import { ownersProblem, stopsKey, unavailable } from '../cloud/nano-banana.mjs';
 import { toolByName } from '../cloud/mcp-tools.mjs';
 import { fakeAimocapHandler, previewMp4, skeletonFbx } from '../scripts/fake-aimocap.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
@@ -108,7 +108,7 @@ test('AIMoCap error codes become short messages in any body shape, and nothing f
   for (const [code, [kind, message]] of Object.entries(mocapErrors)) {
     for (const body of shapes(code)) { const error = mocapError(400, body); assert.equal(error.message, message, code); assert.equal(error.kind, kind, code); }
   }
-  assert.equal(mocapError(400, { code: 'insufficient_api_v_credits' }).message, 'The mocap account is out of credit. Ask the site owner to top it up.');
+  assert.equal(mocapError(400, { code: 'insufficient_api_v_credits' }).message, 'The mocap account is out of credit.');
   assert.equal(mocapError(400, { code: 'api_duration_limit_exceeded' }).message, 'Mocap takes clips up to 30 seconds.');
   assert.equal(mocapError(429, null).message, 'Mocap is busy with other clips. Try again in a minute.');
   for (const status of [401, 403]) { const error = mocapError(status, { message: 'bad token test-key' }); assert.equal(error.message, mocapKeyError); assert.ok(stopsKey(error)); }
@@ -116,7 +116,8 @@ test('AIMoCap error codes become short messages in any body shape, and nothing f
   const unknown = mocapError(500, { message: 'Upload to https://uploads.example/clip?X-Amz-Signature=secret failed' });
   assert.doesNotMatch(unknown.message, /uploads\.example|secret/); assert.equal(unknown.kind, 'upstream');
   setLanguage('uk');
-  try { for (const message of [...Object.values(mocapErrors).map(([, text]) => text), mocapKeyError, unknown.message, ...Object.values(mocapReasons)]) assert.notEqual(t(message), message, message); }
+  // What only the site owner can put right never reaches the page, so people read one translated text for all of it.
+  try { for (const message of [...Object.values(mocapErrors).filter(([kind]) => !ownersProblem(kind)).map(([, text]) => text), unavailable, unknown.message, ...Object.values(mocapReasons)]) assert.notEqual(t(message), message, message); }
   finally { setLanguage('en'); }
   // The key only goes to AIMoCap or a loopback fake.
   assert.equal(mocapEndpoint(undefined), 'https://aimocap.net');
@@ -323,24 +324,27 @@ runtimeTest('Mocap checks its limits before reserving: 50 MB files, 30-second cl
 runtimeTest('refusals at create or admission cost nothing; credit and key errors pause the AIMoCap key; an admitted clip that is cancelled stays charged', async t => {
   for (const [stage, code] of [['create', 'export_fps_invalid'], ['create', 'api_target_unsupported'], ['complete', 'api_duration_limit_exceeded'], ['complete', 'api_concurrency_limit_exceeded'], ['complete', 'insufficient_api_v_credits']]) {
     await t.test(`${stage}: ${code}`, async t => {
-      const app = await setup(t, { handler: fakeAimocapHandler({ delay: 0, failures: { [stage]: code } }) });
+      const app = await setup(t, { handler: fakeAimocapHandler({ delay: 0, failures: { [stage]: code } }) }), [kind, message] = mocapErrors[code], told = [];
+      t.mock.method(app.directory, 'reportProblem', async problem => { told.push([problem.kind, problem.error]); });
       const started = await app.start(); await app.settle();
       const run = runOf(app.room, started.run.id);
-      assert.deepEqual([run.status, run.error, run.count, run.usd], ['failed', mocapErrors[code][1], 0, 0]);
+      // Only the owner hears of an account that needs them; the board says that it does not work now.
+      assert.deepEqual([run.status, run.error, run.count, run.usd], ['failed', ownersProblem(kind) ? unavailable : message, 0, 0]);
+      assert.deepEqual(told, kind === 'bad_request' ? [] : [[kind, message]]);
       const { usedToday, teamSpentUsd, paused } = app.directory.nanoUsage(lead);
       assert.deepEqual([usedToday, teamSpentUsd, !!paused?.aimocap], [0, 0, code === 'insufficient_api_v_credits']);
       if (code !== 'insufficient_api_v_credits') return;
-      // Everyone is refused at once with the same reason for a while, and the status says so.
+      // Everyone is refused at once for a while, and the status says so.
       const status = await (await app.request('/api/nano', { cookie: await app.cookie(lead) })).json();
-      assert.match(status.mocap.paused.reason, /out of credit/);
-      assert.deepEqual(await app.start(), { error: mocapErrors[code][1], status: 503, paused: true });
+      assert.equal(status.mocap.paused.reason, unavailable);
+      assert.deepEqual(await app.start(), { error: unavailable, status: 503, paused: true });
     });
   }
   await t.test('a refused key', async t => {
     const app = await setup(t, { handler: async (request, response) => { response.writeHead(401, { 'Content-Type': 'application/json' }); response.end(JSON.stringify({ message: 'Invalid API key test-aimocap' })); } });
     const started = await app.start(); await app.settle();
-    assert.deepEqual([runOf(app.room, started.run.id).status, runOf(app.room, started.run.id).error], ['failed', mocapKeyError]);
-    assert.match((await app.start()).error, /key is not valid/);
+    assert.deepEqual([runOf(app.room, started.run.id).status, runOf(app.room, started.run.id).error], ['failed', unavailable]);
+    assert.equal((await app.start()).error, unavailable);
   });
   await t.test('a clip AIMoCap admits but cannot track is refunded there, so it costs nothing here', async t => {
     const inner = fakeAimocapHandler({ delay: 0 });

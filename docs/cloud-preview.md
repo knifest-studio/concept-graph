@@ -109,7 +109,7 @@ Pricing and request shapes were checked on 2026-12-09 against Google’s [image 
 
 ### Set up
 
-1. In Google AI Studio, create an API key in a project with billing enabled. Nano Banana 3 has no free tier for image output.
+1. In Google AI Studio, create an API key in a project with billing enabled. Nano Banana 3 has no free tier for image output. On the Prepay plan every call fails with 402 once the credit balance is empty, so switch on [auto-reload](https://aistudio.google.com/docs/billing#auto-reload) on the [Billing page](https://aistudio.google.com/billing) and set its **Monthly Limit** no lower than `NANO_BANANA_MONTHLY_USD` below: at that limit auto-reload stops until the next month, while the page still says it is on.
 2. Store the key as a Worker secret. The command asks for the value: paste it at the prompt, not on the command line.
 
    ```sh
@@ -494,7 +494,9 @@ Local development (`npm run cloud:dev`, or `wrangler dev` with `DEV_LOGIN=1`) us
 
 ## Telegram alerts for the site owner
 
-The site can write to the owner's Telegram bot when something goes wrong, so the owner does not learn of it from teammates. It reports a failed generation that is not the person's own doing (a declined prompt or a bad reference is never reported), a refused key or unpaid account, a spent team budget and any request that ends in an unexpected error. It also warns while there is still time: once a month when four fifths of the team budget are used, and when a board takes half of its room's memory (see [Boards that outgrow their room](#boards-that-outgrow-their-room)). The first problem of a kind is sent at once; its repeats arrive as one summary after 30 minutes ("the same error 4× more, for 2 people on 2 boards"). A model that answers without an image is reported only when three such answers pile up within 15 minutes. Messages carry what failed, the error text people saw and short board and run IDs, never board names, people's names or prompt text.
+The site can write to the owner's Telegram bot when something goes wrong, so the owner does not learn of it from teammates. It reports a failed generation that is not the person's own doing (a declined prompt or a bad reference is never reported), a refused key, an account that ran out of credit (with the page to top it up), a spent team budget and any request that ends in an unexpected error. It also warns while there is still time: once a month when four fifths of the team budget are used, and when a board takes half of its room's memory (see [Boards that outgrow their room](#boards-that-outgrow-their-room)). The first problem of a kind is sent at once; its repeats arrive as one summary after 30 minutes ("the same error 4× more, for 2 people on 2 boards"). A model that answers without an image is reported only when three such answers pile up within 15 minutes. Messages carry what failed, the error text and short board and run IDs, never board names, people's names or prompt text.
+
+What only the owner can put right (an account out of credit, a refused key, a used-up daily quota, a model the key has no access to) is told to the owner alone. The run on the board, the disabled Generate button and an agent's answer say "Unavailable right now. Try again later."; a prompt adds that another model can be tried. The reason is in the alert and in the Worker's log, so a site without the bot finds it with `npx wrangler tail -c cloud/wrangler.jsonc` (following the log restarts every open board and the generations running on it).
 
 Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`), deploy the Worker, then run:
 

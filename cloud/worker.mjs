@@ -9,7 +9,7 @@ import { devLoginEnabled, googleCallback, googleSignIn, recordLogin, sessionCook
 import { assetPattern, imageFormat, imageTypes, assetTypes, readBody, MAX_IMAGE_BYTES } from './assets.mjs';
 import { svgDownloadHeaders } from '../src/image-edits.mjs';
 import { privacyHtml } from './privacy.mjs';
-import { NanoError, nanoSettings, nanoStatus, personalStatus } from './nano-banana.mjs';
+import { NanoError, nanoSettings, nanoStatus, ownersProblem, personalStatus, unavailable } from './nano-banana.mjs';
 import { gptImageStatus, openaiServes } from './gpt-image.mjs';
 import { model3dStatus, storeModelGlb } from './model3d.mjs';
 import { meshyAnimations, meshyConvert } from './meshy-tools.mjs';
@@ -342,7 +342,7 @@ async function route(request, env) {
     try {
       const rig = url.searchParams.get('rig'), found = await meshyAnimations(env, { search: url.searchParams.get('search') || '', rig: ['biped', 'quadruped'].includes(rig) ? rig : undefined });
       return json({ count: found.length, animations: found.slice(0, 200) });
-    } catch (cause) { return error(cause instanceof NanoError ? cause.message : 'Could not load Meshy’s animation library. Try again.', 502); }
+    } catch (cause) { return error(await meshyFailure(env, 'animation library', cause) || 'Could not load Meshy’s animation library. Try again.', 502); }
   }
   if (path === '/api/nano/request') {
     if (method !== 'POST') return error('Method not allowed.', 405);
@@ -374,8 +374,7 @@ async function route(request, env) {
     if (!model) return error('Model not found.', 404);
     try { const { dailyImages, monthlyUsd } = nanoSettings(env); return await meshyConvert({ env, user, model, format: input.format, siteOrigin: url.origin, directory: store, limits: { dailyImages, monthlyUsd } }); }
     catch (cause) {
-      if (!(cause instanceof NanoError)) console.error('Meshy conversion failed:', cause);
-      return error(cause instanceof NanoError ? cause.message : 'Meshy could not convert this model. Try again.', cause instanceof NanoError && ['bad_request', 'quota'].includes(cause.kind) ? 400 : 502);
+      return error(await meshyFailure(env, 'convert', cause) || 'Meshy could not convert this model. Try again.', cause instanceof NanoError && ['bad_request', 'quota'].includes(cause.kind) ? 400 : 502);
     }
   }
   const segmentMatch = path.match(/^\/api\/boards\/([^/]+)\/segment$/);
@@ -584,6 +583,16 @@ async function route(request, env) {
   }
   if (path.startsWith('/api/')) return error('Not found.', 404);
   return page(env.ASSETS.fetch(request));
+}
+
+// What to tell the person whose Meshy request failed here rather than in a board's room; the owner hears of what only
+// they can put right (nano-banana.mjs ownersProblem). Nothing for an error nobody expected.
+async function meshyFailure(env, what, cause) {
+  if (!(cause instanceof NanoError)) { console.error(`Meshy ${what} failed:`, cause); return ''; }
+  if (!ownersProblem(cause.kind)) return cause.message;
+  console.error('For the site owner:', `Meshy ${what}`, cause.message);
+  await directory(env).reportProblem({ source: 'generation', kind: cause.kind, name: `meshy · ${what}`, error: cause.message }).catch(failed => console.error('Could not report a problem:', failed));
+  return unavailable;
 }
 
 // An error nothing expected is the site's problem, whoever met it, so the owner hears of it (cloud/alerts.mjs). The

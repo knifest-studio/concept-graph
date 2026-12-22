@@ -197,6 +197,8 @@ test('failure kinds come from the fixed texts the room, the helper and the provi
     ['Not available for your account. Ask a site admin for access.', 'access'],
     ['“Daily limit poster” is too large to reduce automatically (31 MB; the limit is 20 MB). Resize it first.', 'reference'],
     ['fal.ai rejected the site’s key. Ask the site owner to check FAL_KEY.', 'config'],
+    ['Unavailable right now. Try another model or try again later.', 'config'],
+    ['2 of 3 images failed: Unavailable right now. Try again later.', 'config'],
     ['GPT Image is busy right now. Try again in a minute.', 'busy'],
     ['The helper did not accept this job. Run the prompt again.', 'helper'],
     ['Reference images are still too large for Nano Banana after reducing them (40 MB in total). Use fewer images.', 'reference'],

@@ -4,7 +4,7 @@ import { canEdit } from './access.mjs';
 import { MAX_IMAGE_BYTES, readBody } from './assets.mjs';
 import { extractElements } from './extract.mjs';
 import { falQueue } from './fal-queue.mjs';
-import { base64, nanoSettings, NanoError, stopsKey } from './nano-banana.mjs';
+import { base64, nanoSettings, NanoError, ownersProblem, stopsKey, unavailable } from './nano-banana.mjs';
 import { binaryEditMask, maskBounds, objectEditPngs, readPng, reframePng } from './png-frame.mjs';
 import { encoded, pngSheet } from './split-image.mjs';
 import { upscaleSettings } from './upscale.mjs';
@@ -96,9 +96,11 @@ export async function selectObject(env, store, user, { asset, x, y }, { via = 'b
     return { mask, width, height, box: element.box || await maskBounds(mask, 2048), score: element.score, timing, ...(keepSource ? { sheet, size } : {}) };
   } catch (cause) {
     if (cause.expected && cause.status) throw cause;
-    if (cause instanceof NanoError && stopsKey(cause)) {
-      await store.pauseKey('fal', cause.message);
-      throw fail(cause.message, 503);
+    if (cause instanceof NanoError && ownersProblem(cause.kind)) {
+      if (stopsKey(cause)) await store.pauseKey('fal', unavailable);
+      console.error('For the site owner:', extractModel, cause.message);
+      await store.reportProblem({ source: 'generation', kind: cause.kind, name: `select · ${extractModel}`, error: cause.message }).catch(failed => console.error('Could not report a problem:', failed));
+      throw fail(unavailable, 503);
     }
     if (signal.aborted || cause.kind === 'busy') throw fail(segmentMessages.busy, 503);
     throw fail(segmentMessages.failed, 502);

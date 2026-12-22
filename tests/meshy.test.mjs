@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { meshyClient, meshyEndpoint, meshyMessages, meshyTooLarge } from '../cloud/meshy.mjs';
 import { model3dStatus } from '../cloud/model3d.mjs';
+import { unavailable } from '../cloud/nano-banana.mjs';
 import { checkArgs, runBoardTool, toolByName } from '../cloud/mcp-tools.mjs';
 import { validateGraph } from '../graph.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
@@ -270,13 +271,14 @@ runtimeTest('a board generates a high-poly Meshy model, then remeshes it from it
   for (const body of bodies) { assert.equal(body.topology, 'quad'); assert.equal(body.target_polycount, 30000); assert.deepEqual(body.target_formats, ['glb', 'fbx']); }
   for (const { data } of outputs) { assert.match(data.asset, /\.fbx$/); assert.equal(data.usd, .1); assert.equal(data.retopoSettings.retopo, 'meshy'); assert.ok(data.meshyTask.id); }
   assert.equal(Math.round(directory.nanoUsage(lead.email).teamSpentUsd * 100) / 100, 1);
-  // Out of credits: the run fails with the owner's message and pauses only the Meshy key.
+  // Out of credits: the owner hears why, the board only that it does not work now, and only the Meshy key is paused.
+  const told = []; t.mock.method(directory, 'reportProblem', async problem => { told.push([problem.kind, problem.error]); });
   const broke = await boardRoom.startNano({ nodeId: '3d', requester: lead, siteOrigin: site });
   assert.ok(broke.run); await app.settle();
-  assert.equal(boardRoom.document.getMap('runs').get(broke.run.id).error, meshyMessages.credits);
-  assert.equal(directory.keyPaused('meshy').reason, meshyMessages.credits); assert.equal(directory.keyPaused('fal'), undefined);
-  assert.deepEqual(await boardRoom.startNano({ nodeId: '3d', requester: lead, siteOrigin: site }).then(result => [result.status, result.error]), [503, meshyMessages.credits]);
-  assert.equal((await status()).meshyPaused.reason, meshyMessages.credits);
+  assert.equal(boardRoom.document.getMap('runs').get(broke.run.id).error, unavailable); assert.deepEqual(told, [['billing', meshyMessages.credits]]);
+  assert.equal(directory.keyPaused('meshy').reason, unavailable); assert.equal(directory.keyPaused('fal'), undefined);
+  assert.deepEqual(await boardRoom.startNano({ nodeId: '3d', requester: lead, siteOrigin: site }).then(result => [result.status, result.error]), [503, unavailable]);
+  assert.equal((await status()).meshyPaused.reason, unavailable);
   assert.equal(Math.round(directory.nanoUsage(lead.email).teamSpentUsd * 100) / 100, 1);
 });
 

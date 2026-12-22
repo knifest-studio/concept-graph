@@ -70,9 +70,10 @@ export function nanoState(status, generator = generators.nanoBanana, access = st
   // Only site admins get the team's budget and spend (cloud/nano-banana.mjs personalStatus); others get budgetUsedUp.
   const team = typeof status.monthlyUsd === 'number', left = Math.max(0, status.dailyImages - status.usedToday);
   const budget = team ? t('Team: {spent} of {limit} this month', { spent: dollars(status.teamSpentUsd), limit: dollars(status.monthlyUsd) }) : '';
-  // The site's key is paused for everyone after a billing or key error (cloud/directory.mjs pauseKey).
+  // The site's key is paused after a billing or key error (cloud/directory.mjs pauseKey). Why is the site owner's
+  // business (cloud/alerts.mjs); people learn when to try again.
   if (status.paused?.until > Date.now()) return { selectable: true, ready: false, paused: true, budget, fal,
-    note: `${t(status.paused.reason)} ${t('Paused for everyone; it is tried again at {time}.', { time: new Date(status.paused.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })}` };
+    note: t('Unavailable right now. Try again at {time}.', { time: new Date(status.paused.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }) };
   if (!left) return { selectable: true, ready: false, note: t('Daily limit reached ({used}/{limit})', { used: Math.min(status.usedToday, status.dailyImages), limit: status.dailyImages }), budget, fal };
   if (status.budgetUsedUp || (team && status.teamSpentUsd >= status.monthlyUsd)) return { selectable: true, ready: false, note: t('Team budget for this month is used up'), budget, fal };
   return { selectable: true, ready: true, note: t('{left} of {limit} left today', { left, limit: status.dailyImages }), budget, fal };

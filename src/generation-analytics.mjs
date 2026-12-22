@@ -78,7 +78,7 @@ const failureKinds = [
   ['region', /region it was sent from/i],
   ['quota', /daily limit|budget|quota|rate limit|variants fit|images fit|models fit/i],
   ['access', /available for your account|ask a site admin for access|access to the teammate/i],
-  ['config', /site owner|site’s|api key|set up on this site|not available to/i],
+  ['config', /unavailable right now|site owner|site’s|api key|set up on this site|not available to/i],
   ['busy', /busy right now|try again in a minute/i],
   ['helper', /helper/i],
   ['interrupted', /interrupted|disconnected|left the board/i],

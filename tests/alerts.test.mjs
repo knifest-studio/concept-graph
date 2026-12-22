@@ -77,6 +77,17 @@ test('a spent budget and a refused key are urgent; the budget is repeated at mos
   assert.match(sent[1], /^⛔ gpt-image-2\.5-flare · невдала генерація\nThe site’s OpenAI key was refused/);
 });
 
+test('an account that ran out comes with the page to top it up, and with the monthly limit that stops automatic top-ups', async () => {
+  const { nanoError } = await import('../cloud/nano-banana.mjs'), { gptImageError } = await import('../cloud/gpt-image.mjs');
+  const lines = async ({ kind, message }) => { const { sent, alerts: gathered } = alerts(); await gathered.report(failure({ kind, error: message, facts: { status: 402 } }), 0); return sent[0].split('\n').slice(2); };
+  const limit = 'Якщо автопоповнення увімкнене, підніміть його місячний ліміт.', rest = ['status: 402', 'id: 12345678/87654321'];
+  assert.deepEqual(await lines(nanoError(402, 'payment_required')), ['Поповнити: https://aistudio.google.com/billing', limit, ...rest]);
+  assert.deepEqual(await lines(gptImageError(429, 'insufficient_quota')), ['Поповнити: https://platform.openai.com/account/billing', limit, ...rest]);
+  assert.deepEqual(await lines({ kind: 'billing', message: 'The site’s fal.ai account is out of credit.' }), ['Поповнити: https://fal.ai/dashboard/billing', ...rest]);
+  // A refused key is another matter.
+  assert.deepEqual(await lines(nanoError(401)), rest);
+});
+
 test('a message Telegram did not take is sent again a minute later, then given up after five tries', async () => {
   const { sent, alerts: gathered } = alerts(count => count > 0 || gathered.tries++ >= 2);
   gathered.tries = 0;
@@ -114,7 +125,7 @@ test('the sender posts JSON to the bot’s sendMessage and reports whether Teleg
   const calls = [], env = { TELEGRAM_BOT_TOKEN: '123:abc', TELEGRAM_CHAT_ID: '77', TELEGRAM_API: 'http://127.0.0.1:8793/' };
   const send = telegramSender(env, async (url, init) => { calls.push({ url, body: JSON.parse(init.body), type: init.headers['Content-Type'], method: init.method }); return Response.json({ ok: true, result: {} }); });
   assert.equal(await send('hello'), true);
-  assert.deepEqual(calls, [{ url: 'http://127.0.0.1:8793/bot123:abc/sendMessage', body: { chat_id: '77', text: 'hello' }, type: 'application/json', method: 'POST' }]);
+  assert.deepEqual(calls, [{ url: 'http://127.0.0.1:8793/bot123:abc/sendMessage', body: { chat_id: '77', text: 'hello', link_preview_options: { is_disabled: true } }, type: 'application/json', method: 'POST' }]);
   // The token goes only to Telegram or a stand-in on this machine.
   for (const api of [undefined, 'https://elsewhere.example', 'not a url']) assert.equal(await telegramSender({ ...env, TELEGRAM_API: api }, async url => { calls.push(url); return Response.json({ ok: true }); })('x'), true);
   assert.deepEqual(calls.slice(1), Array(3).fill('https://api.telegram.org/bot123:abc/sendMessage'));

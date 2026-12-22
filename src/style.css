@@ -198,7 +198,7 @@ button,a,.image-collapse,.image-prompt-from,.image-expand,.image-shade{transitio
 .feedback-settled::after{animation:feedback-ring 420ms ease-out both}
 .run-button>svg{transition:transform 180ms cubic-bezier(.34,1.56,.64,1)}.run-button:active:not(:disabled)>svg{transform:translateX(2px)}
 .generation-tray{animation:feel-tray 220ms ease-out}.generation-tray-row.done .generation-tray-status{color:var(--success)}
-.generation-tray-row.done{animation:step-tint 400ms ease-out}.generation-tray-status>span{display:flex;gap:5px;align-items:center}
+.generation-tray-row.done{animation:step-tint 400ms ease-out}.generation-tray-status>span:has(>svg){display:flex;gap:5px;align-items:center}
 .feel-check{color:var(--success)}.feel-check path{stroke-dasharray:1;animation:check-draw 200ms ease-out both}
 .getting-started li button:disabled>span:first-child,.step-completed button>span:first-child{color:var(--success)}
 .getting-started.feel-complete{animation:feel-away 250ms ease-in 550ms both;transform-origin:bottom left}

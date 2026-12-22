@@ -52,6 +52,12 @@ export class NanoError extends Error {
 // it. Nov 23 2026: Gemini answered "needs billing set up" for 14 minutes; 8 runs failed and one person pressed Generate
 // 7 times. Such an error pauses the key (cloud/directory.mjs providerDown) instead of every person finding out alone.
 export const stopsKey = cause => cause instanceof NanoError && ['billing', 'key'].includes(cause.kind);
+// What only the site owner can put right: money, a key, the settings of a provider's account. The owner hears what it is
+// (cloud/alerts.mjs and the Worker's log). People on a board can do nothing about it, so they read only that it does not
+// work now. Nano Banana and GPT Image stand in for each other, so a prompt or a description is told of the other one.
+export const ownersProblem = kind => ['billing', 'key', 'config'].includes(kind);
+export const unavailable = 'Unavailable right now. Try again later.';
+export const unavailableModel = 'Unavailable right now. Try another model or try again later.';
 
 // Entries are emails or whole domains (`@example.com`), separated by commas, semicolons or spaces, in any case.
 export function nanoAllowed(email, list) {
@@ -272,10 +278,11 @@ const clean = (value, length = 200) => typeof value === 'string' ? value.replace
 export function nanoError(status, code, message) {
   const busy = 'Nano Banana is busy right now. Try again in a minute.';
   if (blocked.has(code)) return new NanoError('refused', 'Nano Banana declined this prompt or its references (Google’s safety filters). Change them and try again.');
-  if (code === 'quota_exceeded') return new NanoError('busy', 'The site’s Gemini quota is used up for now. Try again later, or ask the site owner to raise it.');
+  if (code === 'quota_exceeded') return new NanoError('config', 'The site’s Gemini quota is used up for today. Wait for the reset or request an increase from Google.');
   if (status === 429 || [503, 504].includes(status) || ['rate_limit_exceeded', 'too_many_requests', 'resource_exhausted', 'service_unavailable', 'unavailable', 'deadline_exceeded'].includes(code)) return new NanoError('busy', busy);
-  if ([401, 403].includes(status) || ['authentication', 'unauthenticated', 'permission_denied'].includes(code)) return new NanoError('key', 'Google rejected the site’s Gemini API key. Ask the site owner to check it.');
-  if (status === 402 || code === 'payment_required') return new NanoError('billing', 'The site’s Gemini account needs billing set up. Ask the site owner.');
+  if ([401, 403].includes(status) || ['authentication', 'unauthenticated', 'permission_denied'].includes(code)) return new NanoError('key', 'Google rejected the site’s Gemini API key. Check GEMINI_API_KEY.');
+  // "Your Prepay credit balance is depleted" (https://aistudio.google.com/docs/api-errors, read 2026-12-22).
+  if (status === 402 || code === 'payment_required') return new NanoError('billing', 'The site’s Gemini account is out of credit.');
   if (status === 404 || code === 'model_not_found') return new NanoError('config', 'Nano Banana 3 is not available to the site’s Gemini key.');
   if (status === 400 || ['invalid_request', 'invalid_argument', 'parameter_unknown', 'failed_precondition', 'out_of_range'].includes(code)) {
     const detail = clean(message);
