@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as Y from 'yjs';
 import { CloudGeneration } from '../src/cloud-generation.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
+import { setCardDatum } from '../src/board-cards.mjs';
 import { generationSettings, validateGraph } from '../graph.mjs';
 
 const asset = '12345678-1234-1234-1234-123456789abc.png';
@@ -305,7 +306,7 @@ test('cloud starts isolate provider locks and Codex reads its own inputs even wh
   const waiting = new Promise(resolve => { release = resolve; });
   generation.onStart = run => owned.push(run);
   generation.api = async (url, options) => { sent.push(JSON.parse(options.body)); await waiting; return { run: { id: `site-${sent.length}` } }; };
-  doc.getMap('nodes').get('p').get('data').set('generator', 'gpt-image');
+  setCardDatum(doc.getMap('nodes').get('p'), 'generator', 'gpt-image');
   const nano = generation.startNano('p', 'nano-banana'), duplicate = generation.startNano('p', 'nano-banana'), gpt = generation.startNano('p', 'gpt-image');
   await generation.start('p'); await duplicate;
   assert.equal(sent.length, 2); assert.deepEqual(sent.map(input => input.generator), ['nano-banana', 'gpt-image']);

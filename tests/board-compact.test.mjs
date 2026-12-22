@@ -4,8 +4,10 @@ import * as nodeModule from 'node:module';
 import * as Y from 'yjs';
 import * as encoding from 'lib0/encoding';
 import * as syncProtocol from 'y-protocols/sync';
-import { compactEvery, compactFrom, compactionDue, diedWait, holds, legacyWait, memoryEstimate, NotRebuildable, quietFor, rebuild, staleEpoch, structCount, takeApart, urgentBytes, warnBytes, weigh } from '../cloud/compact.mjs';
+import { compactEvery, compactFrom, compactionDue, diedWait, holds, legacyWait, lightAfter, memoryEstimate, NotRebuildable, quietFor, rebuild, staleEpoch, structCount, takeApart, urgentBytes, warnBytes, weigh } from '../cloud/compact.mjs';
 import { unpack } from '../cloud/versions.mjs';
+import { cardsFormat, hasLightCards } from '../src/board-cards.mjs';
+import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
 
 // Only the Cloudflare base class is replaced; the room and Yjs run for real against an in-memory store and bucket.
 let BoardRoom;
@@ -39,7 +41,7 @@ function busyBoard(doc, { cards = 600, moves = 8, text = 'x'.repeat(1800) } = {}
   doc.getMap('edges').set('e1', { source: 'n1', target: 'n2' });
   doc.getMap('meta').set('libraryCopied', true);
 }
-const contents = doc => { for (const name of ['nodes', 'edges', 'groups', 'pages', 'sections', 'templates', 'runs', 'meta']) doc.getMap(name); return doc.toJSON(); };
+const contents = doc => { for (const name of ['nodes', 'edges', 'groups', 'pages', 'sections', 'templates', 'runs', 'archive', 'meta']) doc.getMap(name); return doc.toJSON(); };
 
 test('a rebuilt document holds the same board, shared types and odd values included, and none of its history', () => {
   const doc = new Y.Doc(), fresh = new Y.Doc();
@@ -99,8 +101,8 @@ test('a rebuild waits for real history, a day since the last, an empty and quiet
   const now = 100 * day, heavy = () => ({ structs: 1000, dead: 600, bytes: 20 * mb }), facts = { storedBytes: 2 * mb, sockets: 0, last: now - 2 * day, first: now - 5 * day, tabsAt: now - 2 * hour, now };
   let weighed = 0;
   const due = (extra, weight = heavy) => compactionDue({ ...facts, ...extra }, () => { weighed++; return weight(); });
-  assert.deepEqual(due({}), { weight: heavy() });
-  assert.deepEqual(due({ last: undefined, tabsAt: undefined, hold: now }), { weight: heavy() });
+  assert.deepEqual(due({}), { weight: heavy(), light: false });
+  assert.deepEqual(due({ last: undefined, tabsAt: undefined, hold: now }), { weight: heavy(), light: false });
   // A small board and one rebuilt lately are not even weighed.
   weighed = 0;
   assert.equal(due({ storedBytes: compactFrom - 1 }).wait, 'small');
@@ -115,10 +117,22 @@ test('a rebuild waits for real history, a day since the last, an empty and quiet
   assert.equal(due({ first: undefined }).wait, 'old tabs may return');
   // A board close to the room's limit waits for none of them, only for a day since the last attempt.
   const urgent = () => ({ structs: 1000, dead: 600, bytes: urgentBytes });
-  assert.deepEqual(due({ sockets: 3, tabsAt: now, first: now }, urgent), { weight: urgent(), urgent: true });
+  assert.deepEqual(due({ sockets: 3, tabsAt: now, first: now }, urgent), { weight: urgent(), light: false, urgent: true });
   assert.equal(due({ last: now - hour }, urgent).wait, 'rebuilt recently');
   assert.equal(due({}, () => ({ structs: 1000, dead: 200, bytes: urgentBytes })).wait, 'little history');
   assert.ok(warnBytes < urgentBytes && urgentBytes < 128 * mb && diedWait > compactEvery);
+
+  // Light cards are reason enough by themselves, however little history there is, but only when no tab from before them has
+  // been here for a day; until then a rebuild that is due anyway leaves the cards as they are.
+  const calm = () => ({ structs: 1000, dead: 0, bytes: 20 * mb });
+  assert.equal(due({ oldTabsAt: undefined }, calm).wait, 'little history'); assert.equal(due({ oldTabsAt: now - lightAfter + 1 }, calm).wait, 'little history');
+  assert.deepEqual(due({ oldTabsAt: now - lightAfter + 1 }), { weight: heavy(), light: false });
+  assert.deepEqual(due({ oldTabsAt: now - lightAfter }, calm), { weight: calm(), light: true });
+  // It waits for the same quiet as any other rebuild, except on a board close to the limit.
+  assert.equal(due({ oldTabsAt: now - day, sockets: 1 }, calm).wait, 'tabs are attached'); assert.equal(due({ oldTabsAt: now - day, tabsAt: now }, calm).wait, 'tabs were here a moment ago');
+  assert.deepEqual(due({ oldTabsAt: now - day, sockets: 1 }, () => ({ ...calm(), bytes: urgentBytes })), { weight: { ...calm(), bytes: urgentBytes }, light: true, urgent: true });
+  // A light board is rebuilt for its history only, and stays light.
+  assert.equal(due({ light: true, oldTabsAt: now - day }, calm).wait, 'little history'); assert.deepEqual(due({ light: true }), { weight: heavy(), light: true });
 });
 
 test('a tab may sync only with the document it holds: none yet, or the one of this epoch', () => {
@@ -160,9 +174,10 @@ function board(t) {
     t.after(() => { room.deleted = true; room.document.destroy(); });
     return room;
   };
-  const connect = (room, epoch) => {
+  // A tab says which document it holds and, since light cards, which form of them it can read.
+  const connect = (room, epoch, cards) => {
     const socket = connection();
-    room.onConnect(socket, { request: new Request(`http://localhost/parties/board-room/board-1?_pk=${socket.id}${epoch === undefined ? '' : `&epoch=${epoch}`}`, { headers: { 'x-concept-graph-role': 'edit', 'x-concept-graph-email': `${socket.id}@mail.example` } }) });
+    room.onConnect(socket, { request: new Request(`http://localhost/parties/board-room/board-1?_pk=${socket.id}${epoch === undefined ? '' : `&epoch=${epoch}`}${cards === undefined ? '' : `&cards=${cards}`}`, { headers: { 'x-concept-graph-role': 'edit', 'x-concept-graph-email': `${socket.id}@mail.example` } }) });
     return socket;
   };
   const storedBytes = () => { let size = 0; for (let index = 0; index < (values.get('doc:count') || 0); index++) size += values.get(`doc:${index}`).length; return size; };
@@ -290,7 +305,7 @@ runtimeTest('a board close to the room’s limit is rebuilt under open tabs, and
   assert.equal(values.get('doc:epoch'), undefined); assert.equal(old.closed, null);
   // The same board weighed as close to the limit: the room's own start rebuilds it under both.
   let pressed;
-  const room = await open(starting => { const due = starting.rebuildDue.bind(starting); starting.rebuildDue = (...given) => { due(...given); return pressed = { ...weigh(starting.document, 0), bytes: urgentBytes }; }; });
+  const room = await open(starting => { const due = starting.rebuildDue.bind(starting); starting.rebuildDue = (...given) => { due(...given); return { weight: pressed = { ...weigh(starting.document, 0), bytes: urgentBytes } }; }; });
   assert.equal(values.get('doc:epoch'), 1); assert.equal(weigh(room.document, 0).dead, 0);
   assert.deepEqual([old.state.stale, old.state.role, old.closed, custom(old)], [true, 'view', [4429, 'Board document renewed'], []]);
   assert.deepEqual([current.state.stale, current.state.role, current.closed, custom(current)], [true, 'view', [4410, 'Board document renewed'], [{ type: 'renewed', epoch: 1 }]]);
@@ -436,4 +451,81 @@ runtimeTest('the owner hears once a day of a board that takes half of a room’s
   assert.equal(told.length, 2);
   assert.equal(told[1].error, 'A board takes about 84 MiB of the 128 MiB a room has. It will be rebuilt without its edit history when its room next starts.');
   assert.ok(/^\d+%$/.test(told[1].facts.history) && parseInt(told[1].facts.history) >= 25);
+});
+
+// Images as the site places them, with nothing edited since: no history, but a dozen records each.
+function calmBoard(doc, cards = 2600) {
+  applyLocalGraph(doc, { nodes: Array.from({ length: cards }, (_, index) => ({ id: `i${index}`, type: 'image', position: { x: index, y: 0 }, page: 'page-1', z: 1,
+    data: { asset: `${String(index).padStart(8, '0')}-1111-1111-1111-111111111111.png`, caption: `A robot at a door ${index} ${'x'.repeat(200)}`, pixels: { width: 4, height: 3 }, aspect: 1.3, createdAt: new Date(index * 1000).toISOString(), runId: `r${index}` } })), edges: [], groups: [], runs: [] }, { nodes: [], edges: [], groups: [], runs: [] }, 'seed');
+}
+
+runtimeTest('a large board becomes light in its first quiet hour, once, and stays open to tabs that can read it', async t => {
+  const { values, files, told, open, connect, storedBytes, settle } = board(t), start = Date.now();
+  const first = await open(); calmBoard(first.document); await first.onSave();
+  const expected = readCloudGraph(first.document), before = weigh(first.document, storedBytes()), stats = values.get('doc:stats'); assert.ok(storedBytes() > compactFrom && before.dead * 4 < before.structs);
+  files.objects.clear();
+  // This release has known the board for a moment only: tabs from before may be about, and it could still be taken back.
+  settle(); await open();
+  assert.ok(values.get('tabs:old') >= start); assert.equal(values.get('doc:epoch'), undefined);
+  values.set('tabs:old', Date.now() - lightAfter);
+  const light = await open();
+  assert.equal(values.get('doc:epoch'), 1); assert.equal(hasLightCards(light.document), true); assert.deepEqual(readCloudGraph(light.document), expected);
+  const after = weigh(light.document, storedBytes()); assert.ok(after.structs * 3 < before.structs && after.bytes * 1.5 < before.bytes, `${before.structs} → ${after.structs}`);
+  await light.onSave(); assert.deepEqual(values.get('doc:stats'), stats); assert.deepEqual(told, []);
+  assert.deepEqual([...files.objects.keys()].map(key => key.split('/')[0]), ['versions']);
+  // It is done once: the next quiet hour finds nothing to do.
+  settle(); values.delete('compact:at'); const next = await open(); assert.equal(values.get('doc:epoch'), 1);
+
+  // A tab of this release opens it. One from before cannot read these cards: it gets the close code it knows and no
+  // word of a renewed board, which it would answer by opening the board again and again.
+  const [fresh, back] = [connect(next, 'new', cardsFormat), connect(next, 1, cardsFormat)];
+  assert.deepEqual([fresh, back].map(socket => [socket.closed, socket.state.stale, custom(socket).find(message => message.type === 'access')?.epoch]), [[null, undefined, 1], [null, undefined, 1]]);
+  for (const epoch of ['new', 0, 1, undefined]) { const old = connect(next, epoch); assert.deepEqual([old.closed, old.sent, old.state.stale], [[4429, 'Board document renewed'], [], true]); }
+  const behind = connect(next, 0, cardsFormat); assert.deepEqual([behind.closed[0], custom(behind)], [4410, [{ type: 'renewed', epoch: 1 }]]);
+  // A board whose cards are written out is open to both.
+  const plain = board(t), room = await plain.open(); assert.deepEqual([connect(room, 'new'), connect(room, 'new', cardsFormat)].map(socket => socket.closed), [null, null]);
+});
+
+runtimeTest('a tab from before light cards keeps its board as it is, and so it does for a day after it left', async t => {
+  const { values, state, open, connect, settle } = board(t), ago = time => values.set('tabs:old', Date.now() - time), since = () => Date.now() - values.get('tabs:old');
+  const first = await open(); calmBoard(first.document); await first.onSave(); settle(); ago(3 * day);
+  // Tabs of this release leave the clock alone, whether they come, work or go.
+  const mine = connect(first, 'new', cardsFormat); state.sockets = [mine]; first.tabsNoted = 0; first.onMessage(mine, syncUpdate(new Y.Doc())); await first.onClose(mine, 1000, '', true); assert.ok(since() >= 3 * day);
+  // One from before sets it as it comes, while it stays (whoever works on the board), and as it goes.
+  const old = connect(first, 'new'); assert.ok(since() < hour); state.sockets = [old, mine];
+  ago(3 * day); first.tabsNoted = 0; first.onMessage(mine, syncUpdate(new Y.Doc())); assert.ok(since() < hour);
+  ago(3 * day); await first.onClose(old, 1000, '', true); assert.ok(since() < hour);
+  // One asleep on the board for days, with nobody saying a word, counts when the room starts again, however heavy the
+  // board is by then; a sleeping tab of this release does not.
+  state.sockets = [mine]; ago(3 * day); const woken = await open(); assert.ok(since() >= 3 * day); assert.equal(woken.rebuildDue(urgentBytes).light, true);
+  state.sockets = [old, mine]; await open(); assert.ok(since() < hour); ago(3 * day); assert.notEqual(woken.rebuildDue(urgentBytes).light, true); state.sockets = [];
+  // It left yesterday evening and is back in the morning: the first quiet hour of the night changed nothing for it.
+  settle(); ago(15 * hour); const morning = await open(); assert.equal(values.get('doc:epoch'), undefined); assert.equal(connect(morning, 0).closed, null);
+  settle(); ago(lightAfter); await open(); assert.equal(values.get('doc:epoch'), 1);
+});
+
+runtimeTest('a board close to the limit becomes light under open tabs, and each is told what it can follow', async t => {
+  const { values, told, state, open, connect, storedBytes, settle } = board(t), first = await open(); calmBoard(first.document); await first.onSave();
+  settle(); values.set('tabs:old', Date.now() - lightAfter); values.set('tabs:at', Date.now());
+  const [reads, old, older] = [connect(first, 'new', cardsFormat), connect(first, 'new'), connect(first)]; state.sockets = [reads, old, older]; for (const socket of state.sockets) socket.sent = [];
+  const weight = { ...weigh(first.document, storedBytes()), bytes: urgentBytes };
+  assert.equal(first.compact(weight, true), true); assert.equal(hasLightCards(first.document), true);
+  assert.deepEqual([reads, old, older].map(socket => [socket.closed[0], custom(socket).map(message => message.type)]), [[4410, ['renewed']], [4429, []], [4429, []]]);
+  await Promise.resolve();
+  assert.deepEqual(told.map(({ kind }) => kind), ['board_compacted']); assert.match(told[0].error, /without its edit history, with light cards: about 80 → \d+ MiB/);
+});
+
+runtimeTest('a light board keeps its cards light: sizes read by the room, new cards, and a restored version', async t => {
+  const { values, files, open, settle } = board(t), png = new Uint8Array(33), view = new DataView(png.buffer);
+  png.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]); view.setUint32(16, 640); view.setUint32(20, 480);
+  const first = await open(); calmBoard(first.document);
+  const nodes = room => room.document.getMap('nodes'); nodes(first).get('i7').get('data').delete('pixels'); await first.onSave(); await files.put('assets/00000007-1111-1111-1111-111111111111.png', png);
+  settle(); values.set('tabs:old', Date.now() - lightAfter);
+  const room = await open(); assert.equal(hasLightCards(room.document), true);
+  assert.deepEqual([...nodes(room).get('i7').keys()], ['at', 'card', 'data.pixels']); assert.deepEqual(readCloudGraph(room.document).nodes.find(node => node.id === 'i7').data.pixels, { width: 640, height: 480 });
+  const before = readCloudGraph(room.document); applyLocalGraph(room.document, { ...before, nodes: [...before.nodes.slice(5), { id: 'new', type: 'text', position: { x: 1, y: 2 }, data: { text: 'Hello' } }] }, before, 'edit');
+  assert.deepEqual([...nodes(room).get('new').keys()], ['at', 'card']);
+  const [version] = [...files.objects.keys()].filter(key => key.startsWith('versions/')); assert.ok(version);
+  const answer = await room.restoreVersion({ id: version.split('/').pop(), user: { name: 'Lead' } }); assert.equal(answer?.error, undefined);
+  assert.equal(nodes(room).has('new'), false); assert.equal(nodes(room).size, 2600); assert.ok([...nodes(room).values()].every(entry => entry.has('card'))); assert.equal(hasLightCards(room.document), true);
 });

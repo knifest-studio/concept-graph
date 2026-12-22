@@ -11,6 +11,7 @@ import { setLanguage, t as translate } from '../src/i18n.mjs';
 import { clampVariants, collectInputs, imageSize, maxVariants, promptVariants, runInputs, validateGraph, variantPresets } from '../graph.mjs';
 import { runPlaceholders } from '../src/run-placeholders.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
+import { cardDatum, setCardDatum } from '../src/board-cards.mjs';
 import { CloudGeneration } from '../src/cloud-generation.mjs';
 import { imageControlState, nanoState, usesSiteGenerator } from '../src/generator.mjs';
 import { placeRunOutput } from '../src/run-outputs.mjs';
@@ -23,6 +24,7 @@ import { crc32 as zlibCrc32, deflateSync as zlibDeflate } from 'node:zlib';
 import { Readable } from 'node:stream';
 import { freezeLentRuns } from './lent-runs.mjs';
 import { sentJson } from './sent-body.mjs';
+import { maxRestarts } from '../cloud/run-restart.mjs';
 
 // Only the Cloudflare base class is replaced; routing, Yjs, SQL and the rooms run for real. Google is a fake fetch.
 let DatabaseSync, worker, BoardRoom, Directory;
@@ -372,7 +374,7 @@ test('Nano Banana prompts start and cancel through the board API, never through 
   const generation = new CloudGeneration({ doc, boardId: 'board', user, ready: () => live, onStart: run => started.push(run.id), onError: () => {},
     api: async (url, options) => { calls.push([url, options]); return url.endsWith('/nano') ? { run: { id: 'nano-run' } } : { ok: true }; },
     helperApi: async () => { throw new Error('The helper must not be used.'); }, helperRequest: async () => { throw new Error('The helper must not be used.'); } });
-  doc.getMap('nodes').get('p').get('data').set('text', 'Edited just now');
+  setCardDatum(doc.getMap('nodes').get('p'), 'text', 'Edited just now');
   await generation.startNano('p');
   assert.equal(calls[0][0], '/api/boards/board/nano'); assert.equal(calls[0][1].method, 'POST');
   // settings: 2 tells the room this page shows each generator's own generation settings.
@@ -791,7 +793,7 @@ runtimeTest('only the requester can cancel; cancelling aborts the call and its l
   assert.equal(boardRoom.document.getMap('runs').get(id).status, 'cancelled');
 });
 
-runtimeTest('a Nano Banana run cut off by a room restart fails on load and is never sent again', async t => {
+runtimeTest('a run the restarted room kept nothing of fails on load and is never sent again', async t => {
   const { room, board, boardRoom, waits } = cloudSetup(t);
   const held = gate();
   const calls = fakeGemini(t, async () => { await held.promise; return Response.json(interaction([png()])); });
@@ -814,7 +816,7 @@ runtimeTest('a Nano Banana run cut off by a room restart fails on load and is ne
   // of the cut-off run for the owner's alerts; nothing is sent again.
   assert.equal(waits.length, 2); await Promise.all(waits.splice(0));
   assert.equal(calls.length, 0);
-  assert.deepEqual(restarted.document.getMap('nodes').get('i').get('data').get('pixels'), { width: 640, height: 480 });
+  assert.deepEqual(cardDatum(restarted.document.getMap('nodes').get('i'), 'pixels'), { width: 640, height: 480 });
   assert.equal(restarted.recordSizes(), null);
   // A running room keeps its own job.
   await boardRoom.setName(board.id);
@@ -834,7 +836,7 @@ runtimeTest('the room waits for the requester’s latest edit before reading the
   const client = new Y.Doc();
   t.after(() => client.destroy());
   Y.applyUpdate(client, Y.encodeStateAsUpdate(boardRoom.document));
-  client.getMap('nodes').get('p').get('data').set('text', 'A courier robot at noon');
+  setCardDatum(client.getMap('nodes').get('p'), 'text', 'A courier robot at noon');
   const clock = Y.getState(client.store, client.clientID);
   const pending = boardRoom.startNano({ nodeId: 'p', client: client.clientID, clock, requester: { name: 'Lead', email: 'lead@studio.example', color: user.color } });
   await new Promise(resolve => setTimeout(resolve, 20));
@@ -1114,7 +1116,7 @@ runtimeTest('cancelling many variants sends no further calls and refunds the one
   assert.equal(spent.usedToday, 0); assert.equal(Math.round(spent.teamSpentUsd * 1e6), Math.round(4 * variantEstimate(boardRoom) * 1e6));
 });
 
-runtimeTest('a run of variants cut off by a room restart refunds the calls it never sent and sends none again', async t => {
+runtimeTest('a run of variants given up after its room stopped too often refunds the calls it never sent and sends none again', async t => {
   const { room, board, directory, waits } = cloudSetup(t);
   const calls = fakeGemini(t, hanging), values = new Map(), name = `${board.id}-first`, lead = 'lead@studio.example';
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -1127,7 +1129,8 @@ runtimeTest('a run of variants cut off by a room restart refunds the calls it ne
   const estimate = variantEstimate(first), spent = () => Math.round(directory.nanoUsage(lead).teamSpentUsd * 1e6);
   assert.equal(spent(), Math.round(10 * estimate * 1e6));
   await first.saveSnapshot();
-  // The room stops with four calls sent; a new instance of it loads what was saved.
+  // The room stops with four calls sent, after it had already gone on with the run twice; a new instance loads what was saved.
+  values.set('variants:reserved', { [id]: { ...values.get('variants:reserved')[id], restarts: maxRestarts } });
   const restarted = room(name, values), before = waits.length;
   await restarted.setName(name);
   await Promise.all(waits.slice(before));

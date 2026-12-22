@@ -1,4 +1,5 @@
 import * as Y from 'yjs';
+import { copyCard, hasLightCards, readCard } from '../src/board-cards.mjs';
 
 // A board's history: the room copies the whole document to R2 every ten minutes while it changes, and at once before a
 // large deletion or a restore. The first copy each day also goes to backups/, which a bucket lock keeps from being
@@ -79,6 +80,9 @@ const plain = value => value instanceof Y.AbstractType ? value.toJSON() : value;
 const stable = value => Array.isArray(value) ? `[${value.map(stable).join(',')}]`
   : value && typeof value === 'object' ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stable(value[key])}`).join(',')}}` : JSON.stringify(value);
 const same = (a, b) => stable(plain(a)) === stable(plain(b));
+// A card reads the same in either form (src/board-cards.mjs), so a version from before a board's cards were light only
+// writes those that differ.
+const card = entry => entry instanceof Y.Map && (entry.get('card') || entry.get('data') instanceof Y.Map) ? { ...readCard('', entry), stampAttachment: entry.get('stampAttachment') } : plain(entry);
 
 // Shared types cannot move between documents, so a restored node is rebuilt in the live one.
 function copy(value) {
@@ -89,17 +93,22 @@ function copy(value) {
 }
 
 // Makes the live board match the snapshot in one transaction that reaches everyone connected. Unchanged entries are left
-// alone, so a teammate's selection or edit elsewhere survives. Returns how many entries changed.
-export function restoreDocument(live, snapshot, origin) {
+// alone, so a teammate's selection or edit elsewhere survives. Returns how many entries changed. `archived` holds the runs
+// the board keeps in files (run-archive.mjs).
+export function restoreDocument(live, snapshot, origin, archived = new Set()) {
   let changed = 0;
+  const light = hasLightCards(live);
   live.transact(() => {
     for (const name of restoredMaps) {
       const target = live.getMap(name), source = snapshot.getMap(name);
       for (const key of [...target.keys()]) if (!source.has(key)) { target.delete(key); changed++; }
-      for (const [key, value] of source) if (!target.has(key) || !same(target.get(key), value)) { target.set(key, copy(value)); changed++; }
+      for (const [key, value] of source) {
+        if (name !== 'nodes') { if (!target.has(key) || !same(target.get(key), value)) { target.set(key, copy(value)); changed++; } }
+        else if (!target.has(key) || stable(card(target.get(key))) !== stable(card(value))) { target.set(key, copyCard(value, light) || copy(value)); changed++; }
+      }
     }
     const runs = live.getMap('runs');
-    for (const [key, value] of snapshot.getMap('runs')) if (!runs.has(key)) { runs.set(key, copy(value)); changed++; }
+    for (const [key, value] of snapshot.getMap('runs')) if (!runs.has(key) && !archived.has(key)) { runs.set(key, copy(value)); changed++; }
   }, origin);
   return changed;
 }

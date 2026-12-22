@@ -1,6 +1,7 @@
 import * as Y from 'yjs';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
+import { cardsFormat, lightForm, readCard } from '../src/board-cards.mjs';
 
 // A board's document remembers every edit: a value that was replaced or removed stays as an empty record for as long
 // as the document lives. On Dec 19 2026 the team's largest board held 82,000 live records and 156,000 dead ones, and
@@ -8,6 +9,7 @@ import * as decoding from 'lib0/decoding';
 // from a document in use, so the room rebuilds the document from its contents: the same maps and values, written once.
 // A rebuilt document is a different document to Yjs. A tab that still holds the old one would merge all of it back, so
 // every rebuild raises the board's epoch and the room lets in only tabs that hold the document of that epoch.
+// A rebuild also makes a board's cards light (src/board-cards.mjs), which takes that board from 57 to 35 MiB.
 
 const mb = 1024 * 1024, hour = 60 * 60 * 1000;
 // What one record costs in memory, live or dead, and what a stored byte costs as a value: fitted to that board before
@@ -25,8 +27,12 @@ export const warnBytes = 64 * mb, urgentBytes = 80 * mb;
 // rebuild also waits for three days after this code first opened it, while tabs from before epochs may still be about,
 // and for an hour with no tab on the board, so that nobody loses what they did in a moment without a connection.
 export const compactEvery = 24 * hour, diedWait = 7 * 24 * hour, legacyWait = 72 * hour, quietFor = hour;
+// A release from before light cards cannot read them, nor show the runs a board keeps in files (run-archive.mjs). Both
+// wait until none of its tabs has been on the board for a day, so a tab left open overnight still works in the morning,
+// where the site asks to reload it. Until then this release can also be taken back.
+export const lightAfter = 24 * hour;
 // Every map a board keeps. A document with anything else at its root is never rebuilt.
-export const rootMaps = ['nodes', 'edges', 'groups', 'pages', 'sections', 'templates', 'runs', 'meta'];
+export const rootMaps = ['nodes', 'edges', 'groups', 'pages', 'sections', 'templates', 'runs', 'archive', 'meta'];
 
 export class NotRebuildable extends Error {}
 
@@ -40,28 +46,30 @@ export function weigh(doc, storedBytes) {
   return { structs, dead, bytes: memoryEstimate(structs, storedBytes) };
 }
 
-// Whether a rebuild is due: `{ weight }` when it is, `{ wait }` with the reason when not. `sockets` are tabs attached to
-// the room, asleep ones included; `tabsAt` is when a tab last joined or left, `first` when this code first opened the
-// board, `hold` the time a failed attempt is not repeated before. A board close to the room's limit (`urgent`) is
-// rebuilt under open tabs too: they are then told to open it anew.
-export function compactionDue({ storedBytes, sockets, last = 0, hold = 0, first, tabsAt = 0, now }, weight) {
+// Whether a rebuild is due: `{ weight, light }` when it is, `{ wait }` with the reason when not. `sockets` are tabs
+// attached to the room, asleep ones included; `tabsAt` is when a tab last joined or left, `first` when a release with
+// epochs first opened the board, `oldTabsAt` when a tab from before light cards was last here, `hold` the time a failed
+// attempt is not repeated before. A board close to the room's limit (`urgent`) is rebuilt under open tabs too: they are
+// then told to open it anew. `light` says whether the rebuilt board has light cards; once it does, it always will.
+export function compactionDue({ storedBytes, sockets, light = false, last = 0, hold = 0, first, oldTabsAt, tabsAt = 0, now }, weight) {
   if (storedBytes < compactFrom) return { wait: 'small' };
   if (now < hold || now - last < compactEvery) return { wait: 'rebuilt recently' };
-  const measured = weight();
-  if (!worthRebuilding(measured)) return { wait: 'little history' };
-  if (measured.bytes >= urgentBytes) return { weight: measured, urgent: true };
+  const lighten = !light && now - (oldTabsAt ?? now) >= lightAfter, measured = weight(), due = { weight: measured, light: light || lighten };
+  if (!lighten && !worthRebuilding(measured)) return { wait: 'little history' };
+  if (measured.bytes >= urgentBytes) return { ...due, urgent: true };
   if (sockets) return { wait: 'tabs are attached' };
   if (now - tabsAt < quietFor) return { wait: 'tabs were here a moment ago' };
   if (now - (first ?? now) < legacyWait) return { wait: 'old tabs may return' };
-  return { weight: measured };
+  return due;
 }
 
 // One value as bytes, shared types included. Plain values use lib0's own encoding, the one Yjs stores them in, so
 // undefined, NaN, binary data and key order all survive, which JSON would not keep.
 const plainValue = 0, mapValue = 1, arrayValue = 2, textValue = 3;
 function writeValue(encoder, value) {
-  if (value instanceof Y.AbstractType) {
-    if (value.constructor === Y.Map) {
+  // A plain Map is a shared one that is not in a document yet.
+  if (value instanceof Y.AbstractType || value instanceof Map) {
+    if (value.constructor === Y.Map || value.constructor === Map) {
       encoding.writeUint8(encoder, mapValue); encoding.writeVarUint(encoder, value.size);
       for (const [key, item] of value) { encoding.writeVarString(encoder, key); writeValue(encoder, item); }
     } else if (value.constructor === Y.Array) {
@@ -88,17 +96,30 @@ function readValue(decoder) {
 const valueBytes = value => { const encoder = encoding.createEncoder(); writeValue(encoder, value); return encoding.toUint8Array(encoder); };
 const sameBytes = (a, b) => { if (a.length !== b.length) return false; for (let index = 0; index < a.length; index++) if (a[index] !== b[index]) return false; return true; };
 
+// A card as a light one, if that reads exactly as the card does; otherwise as it is.
+function lightBytes(entry) {
+  const form = lightForm(entry);
+  return valueBytes(form && sameBytes(valueBytes(readCard('', form)), valueBytes(readCard('', entry))) ? form : entry);
+}
+
 // The document's contents, entry by entry, as bytes that no longer refer to it: once taken apart, the old document can
-// be let go before the new one is built, so the two never share the room's memory.
-export function takeApart(doc) {
+// be let go before the new one is built, so the two never share the room's memory. With `light` the cards are light ones,
+// and the board says so.
+export function takeApart(doc, { light = false } = {}) {
   const roots = [];
   for (const [name, type] of doc.share) {
     const empty = type._start === null && !type._map.size;
     if (!rootMaps.includes(name)) { if (empty) continue; throw new NotRebuildable(`Unknown root ${name}.`); }
     if (type._start !== null) throw new NotRebuildable(`Root ${name} is not a map.`);
     const entries = [];
-    for (const [key, value] of doc.getMap(name)) entries.push([key, valueBytes(value)]);
+    for (const [key, value] of doc.getMap(name)) entries.push([key, light && name === 'nodes' ? lightBytes(value) : valueBytes(value)]);
     roots.push([name, entries]);
+  }
+  if (light) {
+    let meta = roots.find(([name]) => name === 'meta')?.[1];
+    if (!meta) roots.push(['meta', meta = []]);
+    const mark = meta.find(([key]) => key === 'cards') || meta[meta.push(['cards']) - 1];
+    mark[1] = valueBytes(cardsFormat);
   }
   return roots;
 }

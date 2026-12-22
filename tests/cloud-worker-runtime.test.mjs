@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as nodeModule from 'node:module';
 import { randomBytes } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { readFile } from 'node:fs/promises';
 import { encodeStateAsUpdate } from 'yjs';
 import { SESSION_MAX_AGE, sessionIdentity, signSession } from '../cloud/auth.mjs';
+import { writeArchive } from '../cloud/run-archive.mjs';
 
 // Only the Cloudflare base class is replaced; routing, Yjs and SQL run for real.
 let DatabaseSync, worker, BoardRoom, Directory;
@@ -504,6 +506,20 @@ runtimeTest('asset upload uses magic bytes, authenticated download, private cach
   assert.equal((await request('/api/assets', { method: 'POST', cookie, bytes, headers: { 'Content-Length': String(30 * 1024 * 1024 + 1) } })).status, 413);
   assert.equal((await request('/assets/00000000-0000-0000-0000-000000000000.png', { cookie })).status, 404);
   assert.equal((await request('/assets/invalid.svg', { cookie })).status, 404);
+});
+
+runtimeTest('a file of old generations is served, gzipped and kept by the browser, to whoever can open its board', async t => {
+  const { request, env, files, directory } = setup(t), owner = { name: 'Owner', email: 'owner@example.com' }, viewer = { name: 'Viewer', email: 'viewer@example.com' }, stranger = { name: 'Stranger', email: 'stranger@example.com' };
+  const board = directory.createBoard('Robots', owner), other = directory.createBoard('Other', owner), cookie = async user => `cg_session=${await signSession(user, env.SESSION_SECRET)}`;
+  directory.changeSharing(board.id, owner.email, { member: { email: viewer.email, role: 'view' } });
+  const [file] = await writeArchive(env.FILES, board.id, [{ id: 'r1', startedAt: '2026-11-05T10:00:00.000Z' }, { id: 'r2', startedAt: '2026-11-06T10:00:00.000Z' }]), get = async (user, path = `${board.id}/history/${file}`, options) => request(`/api/cloud/boards/${path}`, { ...(user ? { cookie: await cookie(user) } : {}), ...options });
+  const answer = await get(viewer);
+  assert.deepEqual([answer.status, answer.headers.get('Content-Type'), answer.headers.get('Content-Encoding'), answer.headers.get('Cache-Control')], [200, 'application/json', 'gzip', 'private, max-age=31536000, immutable']);
+  assert.deepEqual(JSON.parse(gunzipSync(new Uint8Array(await answer.arrayBuffer()))).map(({ id }) => id), ['r1', 'r2']);
+  const { access } = directory.boardFor(board.id, stranger.email) || {};
+  assert.deepEqual([(await get(null)).status, (await get(stranger)).status, (await get(owner, undefined, { method: 'DELETE' })).status], [401, 403, 405], access);
+  // Only this board's own files, by their own names.
+  assert.deepEqual(await Promise.all([`${other.id}/history/${file}`, `${board.id}/history/1766400000000-00000000`, `${board.id}/history/..%2F${file}`, `nobody/history/${file}`].map(async path => (await get(owner, path)).status)), [404, 404, 404, 404]);
 });
 
 runtimeTest('upscale alpha inspection is authenticated and only reads the image header', async t => {

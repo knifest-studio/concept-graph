@@ -243,9 +243,14 @@ const arrivedSince = (board, run) => {
   const since = run.createdAt || run.startedAt;
   return box => typeof since === 'string' && box.ids.some(id => String(board.byId.get(id)?.data?.createdAt || '') >= since);
 };
-// The board's own run records count too: a caller may pass only the runs still working.
-const stacked = (board, run, runs, graph) => [...new Map([...(graph.runs || []), ...runs].map(other => [other.id, other])).values()]
-  .some(other => other.nodeId === run.nodeId && other.id !== run.id && runOrder(other, run) < 0 && (active(other) || (other.outputIds || []).some(id => board.byId.has(id))));
+// The board's own run records count too: a caller may pass only the runs still working. A result whose run has left the
+// board (run-archive.mjs) is known by its connection from the prompt.
+const stacked = (board, run, runs, graph) => {
+  const known = new Map([...(graph.runs || []), ...runs].map(other => [other.id, other]));
+  const left = node => node?.data?.runId && !known.has(node.data.runId) && node.id.startsWith(`${node.data.runId}-output-`);
+  return [...known.values()].some(other => other.nodeId === run.nodeId && other.id !== run.id && runOrder(other, run) < 0 && (active(other) || (other.outputIds || []).some(id => board.byId.has(id))))
+    || graph.edges.some(edge => edge.source === run.nodeId && left(board.byId.get(edge.target)));
+};
 
 const foldedTask = task => task === layersTask || task === extractTask;
 const strictPlacement = task => task === upscaleTask || task === vectorizeTask;

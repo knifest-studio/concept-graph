@@ -1,13 +1,14 @@
 import { assetPattern } from './assets.mjs';
+import { cardDatum, cardType } from '../src/board-cards.mjs';
 
 // One pass, without copying node data: the room runs this on every save, and a long sort here would hold up everyone's edits.
 export function boardStats(doc) {
   let imageCount = 0;
   const top = [], newer = (a, b) => a.time > b.time || (a.time === b.time && a.index < b.index);
   for (const node of doc.getMap('nodes').values()) {
-    const type = node?.get?.('type');
+    const type = node?.get && cardType(node);
     if (!['image', 'model', 'video'].includes(type)) continue;
-    const data = node.get('data'), asset = data?.get?.(type !== 'image' ? 'poster' : 'asset'), entry = { asset, index: imageCount++, time: Date.parse(data?.get?.('createdAt')) || 0 };
+    const asset = cardDatum(node, type !== 'image' ? 'poster' : 'asset'), entry = { asset, index: imageCount++, time: Date.parse(cardDatum(node, 'createdAt')) || 0 };
     if (typeof asset !== 'string' || !assetPattern.test(asset) || /\.(glb|fbx|mp4|svg)$/.test(asset)) continue;
     // The four newest distinct images, ties in document order, as a full sort would choose.
     const same = top.findIndex(item => item.asset === asset);

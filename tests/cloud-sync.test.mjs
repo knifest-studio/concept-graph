@@ -1,14 +1,19 @@
-import test from 'node:test';
+import { test as once } from 'node:test';
 import assert from 'node:assert/strict';
 import * as Y from 'yjs';
 import { applyLocalGraph, readCloudGraph, readCloudNode } from '../src/cloud-sync.mjs';
+import { cardDatum, cardsFormat } from '../src/board-cards.mjs';
 import { duplicateNodes, templateSnapshot, validateGraph } from '../graph.mjs';
 import { drawingFromStroke } from '../src/annotations.mjs';
 
+// Every test runs on both kinds of boards: with cards written out field by field, and with light ones (src/board-cards.mjs).
+let light = false;
+const board = () => { const doc = new Y.Doc(); if (light) doc.getMap('meta').set('cards', cardsFormat); return doc; };
+const test = (name, body) => { for (const form of [false, true]) once(form ? `${name} (light cards)` : name, async t => { light = form; await body(t); }); };
 const empty = () => ({ nodes: [], edges: [], groups: [], runs: [] });
 const node = id => ({ id, type: 'text', position: { x: 0, y: 0 }, data: { text: 'Before', model: 'default', collapsed: false } });
 function pair() {
-  const a = new Y.Doc(), b = new Y.Doc();
+  const a = board(), b = board();
   applyLocalGraph(a, { ...empty(), nodes: [node('n'), node('other')], edges: [{ id: 'e', source: 'n', target: 'other' }] }, empty(), 'seed');
   Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
   return { a, b, before: readCloudGraph(a) };
@@ -20,7 +25,7 @@ function exchange(a, b) {
 }
 
 test('main-image promotion syncs with its edge in one transaction and undo restores both', () => {
-  const a = new Y.Doc(), b = new Y.Doc(), origin = {}, asset = '11111111-1111-1111-1111-111111111111.png';
+  const a = board(), b = board(), origin = {}, asset = '11111111-1111-1111-1111-111111111111.png';
   const graph = { ...empty(), nodes: [{ ...node('p'), data: { text: 'Edit', generator: 'gpt-image' } }, { id: 'i', type: 'image', position: { x: 0, y: 0 }, data: { asset } }] };
   applyLocalGraph(a, graph, empty(), 'seed'); Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
   const undo = new Y.UndoManager([a.getMap('nodes'), a.getMap('edges')], { trackedOrigins: new Set([origin]) });
@@ -38,7 +43,7 @@ test('main-image promotion syncs with its edge in one transaction and undo resto
 });
 
 test('crop and mask fields sync without stripping and a single transaction undoes the edit and its new prompt together', () => {
-  const a = new Y.Doc(), b = new Y.Doc(), asset = '11111111-1111-1111-1111-111111111111.png';
+  const a = board(), b = board(), asset = '11111111-1111-1111-1111-111111111111.png';
   const graph = { ...empty(), nodes: [{ id: 'image', type: 'image', position: { x: 0, y: 0 }, data: { asset, caption: 'Storm' } }] };
   applyLocalGraph(a, graph, empty(), 'seed'); Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
   const origin = {}, undo = new Y.UndoManager([a.getMap('nodes'), a.getMap('edges')], { trackedOrigins: new Set([origin]) });
@@ -172,7 +177,7 @@ test('annotations and author metadata sync, undo, duplicate and reject concurren
   graph.groups.push({ id: 'g', name: 'Notes', collapsed: false, color: '#dceaff', nodeIds: ['drawing', 'sticky', 'stamp'] });
   applyLocalGraph(a, graph, before, origin); exchange(a, b); assert.deepEqual(readCloudGraph(b).nodes.find(node => node.id === 'sticky').data.author, author);
   assert.doesNotThrow(() => validateGraph(readCloudGraph(a)));
-  const reloaded = new Y.Doc(); Y.applyUpdate(reloaded, Y.encodeStateAsUpdate(a)); assert.deepEqual(readCloudGraph(reloaded), readCloudGraph(a)); reloaded.destroy();
+  const reloaded = board(); Y.applyUpdate(reloaded, Y.encodeStateAsUpdate(a)); assert.deepEqual(readCloudGraph(reloaded), readCloudGraph(a)); reloaded.destroy();
   undo.undo(); exchange(a, b); assert.deepEqual(readCloudGraph(a), before);
   undo.redo(); exchange(a, b);
   const base = readCloudGraph(a), edited = structuredClone(base); edited.nodes.find(node => node.id === 'sticky').position.x = 500;
@@ -186,7 +191,7 @@ test('annotations and author metadata sync, undo, duplicate and reject concurren
 });
 
 function stampPair() {
-  const a = new Y.Doc(), b = new Y.Doc();
+  const a = board(), b = board();
   a.clientID = 400; b.clientID = 200;
   const graph = { ...empty(), nodes: [
     { ...node('parent'), position: { x: 100, y: 100 } }, { ...node('other'), position: { x: 800, y: 0 } },
@@ -221,7 +226,7 @@ test('cloud reattachment wins independently of the old parent moving and survive
   const moved = structuredClone(graph); moved.nodes.find(node => node.id === 'other').position = { x: 900, y: 200 };
   applyLocalGraph(a, moved, graph, 'move-new-parent'); exchange(a, b);
   graph = readCloudGraph(a); assert.deepEqual(graph.nodes.find(node => node.id === 'stamp').position, { x: 910, y: 220 });
-  const reloaded = new Y.Doc(); Y.applyUpdate(reloaded, Y.encodeStateAsUpdate(a)); assert.deepEqual(readCloudGraph(reloaded), graph);
+  const reloaded = board(); Y.applyUpdate(reloaded, Y.encodeStateAsUpdate(a)); assert.deepEqual(readCloudGraph(reloaded), graph);
   assert.doesNotThrow(() => validateGraph(graph)); reloaded.destroy(); a.destroy(); b.destroy();
 });
 
@@ -242,7 +247,7 @@ test('one node is read as the whole board lists it, wherever its stamp’s paren
 });
 
 test('a graph’s runs are copies, or the stored ones when asked for, in the same order', () => {
-  const doc = new Y.Doc(), runs = doc.getMap('runs');
+  const doc = board(), runs = doc.getMap('runs');
   for (const [id, createdAt] of [['late', '2026-12-22T10:00:00Z'], ['early', '2026-12-21T10:00:00Z']]) runs.set(id, { id, nodeId: 'n', status: 'completed', createdAt, inputs: { nodes: [{ id: 'n' }] } });
   const copied = readCloudGraph(doc).runs, lent = readCloudGraph(doc, undefined, { sharedRuns: true }).runs;
   assert.deepEqual(copied, lent); assert.deepEqual(lent.map(run => run.id), ['early', 'late']);
@@ -281,7 +286,7 @@ test('parent deletion removes known cloud stamps while a concurrent late stamp d
   const edited = structuredClone(detached); edited.nodes.find(node => node.id === 'late-stamp').position = { x: 500, y: 600 };
   applyLocalGraph(b, edited, detached, 'move-detached'); exchange(a, b);
   assert.deepEqual(readCloudGraph(a).nodes.find(node => node.id === 'late-stamp').position, { x: 500, y: 600 });
-  assert.equal(b.getMap('nodes').get('late-stamp').get('data').has('attachedTo'), false);
+  assert.equal(cardDatum(b.getMap('nodes').get('late-stamp'), 'attachedTo'), undefined);
   undo.undo(); exchange(a, b);
   assert.equal(readCloudGraph(a).nodes.find(node => node.id === 'stamp').data.attachedTo, 'parent');
   assert.equal(Object.hasOwn(readCloudGraph(a).nodes.find(node => node.id === 'late-stamp').data, 'attachedTo'), false);
@@ -304,7 +309,7 @@ test('slideshow fields sync between replicas and clear everywhere', () => {
 
 test('a saved 3D view stays connected to its model, while other links into plain images are still dropped', async () => {
   const Y = await import('yjs'), { applyLocalGraph, readCloudGraph } = await import('../src/cloud-sync.mjs');
-  const doc = new Y.Doc(), asset = n => `${String(n).repeat(8)}-1111-1111-1111-111111111111`;
+  const doc = board(), asset = n => `${String(n).repeat(8)}-1111-1111-1111-111111111111`;
   const graph = { nodes: [
     { id: 'model', type: 'model', position: { x: 0, y: 0 }, data: { asset: `${asset(1)}.glb`, name: 'Axe' } },
     { id: 'view', type: 'image', position: { x: 400, y: 0 }, data: { asset: `${asset(2)}.png` } },
@@ -316,7 +321,7 @@ test('a saved 3D view stays connected to its model, while other links into plain
 
 test('Layers image links and editable SVG attachments survive cloud reload and version restore', async () => {
   const { pack, unpack, restoreDocument } = await import('../cloud/versions.mjs');
-  const doc = new Y.Doc(), replica = new Y.Doc();
+  const doc = board(), replica = board();
   const asset = '11111111-1111-1111-1111-111111111111.png', svg = { asset: asset.replace(/png$/, 'svg'), bytes: 42 };
   const target = { ...node('layers'), data: { task: 'layers', text: '' } };
   const image = { id: 'output', type: 'image', position: { x: 400, y: 0 }, data: { asset, svg } };
@@ -327,7 +332,7 @@ test('Layers image links and editable SVG attachments survive cloud reload and v
     const reloaded = readCloudGraph(replica);
     assert.equal(reloaded.edges[0].target, 'output');
     assert.deepEqual(reloaded.nodes.find(node => node.id === 'output').data.svg, svg);
-    const snapshot = new Y.Doc();
+    const snapshot = board();
     try {
       Y.applyUpdate(snapshot, await unpack(await pack(Y.encodeStateAsUpdate(replica))));
       applyLocalGraph(doc, empty(), readCloudGraph(doc), 'delete');

@@ -349,12 +349,13 @@ define('get_board', 'Read a board as it is now: pages, nodes (each with its page
     const nodes = graph.nodes.map(item => shownNode(item, pages)).filter(item => args.pageId === undefined || item.page === args.pageId), kept = new Set(nodes.map(item => item.id));
     return { revision: ctx.revision, pages, nodes, edges: graph.edges.filter(edge => kept.has(edge.source)).sort(byConnection), groups: (graph.groups || []).filter(group => group.nodeIds.some(item => kept.has(item))),
       sections: (graph.sections || []).map(section => ({ ...section, page: nodePage(section, pages) })).filter(section => args.pageId === undefined || section.page === args.pageId),
-      templates: ctx.templates.map(({ id: templateId, name, color }) => ({ id: templateId, name, color })), runCount: graph.runs.length, runs: graph.runs.slice(-(args.runs ?? 20)).map(runBrief) };
+      templates: ctx.templates.map(({ id: templateId, name, color }) => ({ id: templateId, name, color })), runCount: graph.runs.length + (ctx.archived || 0), runs: graph.runs.slice(-(args.runs ?? 20)).map(runBrief) };
   } });
-define('list_runs', 'List recent generations with their status, newest last.', { limit: integer('How many (1–200, default 50)', { minimum: 1, maximum: 200 }) }, [], { access: 'view', run: ({ graph, args }) => ({ total: graph.runs.length, runs: graph.runs.slice(-(args.limit || 50)).map(runBrief) }) });
+define('list_runs', 'List recent generations with their status, newest last.', { limit: integer('How many (1–200, default 50)', { minimum: 1, maximum: 200 }) }, [], { access: 'view', run: ({ graph, args, archived = 0 }) => ({ total: graph.runs.length + archived, runs: graph.runs.slice(-(args.limit || 50)).map(runBrief) }) });
 define('get_node', 'Read a node on the board, including Vectorize settings and the SVG file reference when the node has an SVG.', { nodeId: itemId }, ['nodeId'], { access: 'view', run: ctx => shownNode(node(ctx, ctx.args.nodeId), boardPages(ctx.graph)) });
-define('get_run', 'Get one generation in full, including downloadable SVGs on its outputs.', { runId }, ['runId'], { access: 'view', run: ({ graph, args }) => {
-  const run = graph.runs.find(run => run.id === args.runId) || fail('Generation not found.');
+define('get_run', 'Get one generation in full, including downloadable SVGs on its outputs.', { runId }, ['runId'], { access: 'view', run: ({ graph, args, prepared }) => {
+  // The room looks up one that is no longer on the board (run-archive.mjs).
+  const run = graph.runs.find(run => run.id === args.runId) || (prepared?.id === args.runId ? prepared : fail('Generation not found.'));
   const ids = new Set(run.outputIds || []), svgFiles = graph.nodes.filter(node => ids.has(node.id) && node.type === 'image' && node.data.svg).map(node => ({ nodeId: node.id, ...node.data.svg }));
   return svgFiles.length ? { ...run, svgFiles } : run;
 } });

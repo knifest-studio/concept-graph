@@ -303,11 +303,11 @@ runtimeTest('the room ignores a viewer’s document updates but keeps their pres
   const update = syncMessage(encoder => syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(remote))), step2 = syncMessage(encoder => syncProtocol.writeSyncStep2(encoder, remote));
   const connect = (role, email) => {
     const socket = connection();
-    boardRoom.onConnect(socket, { request: new Request('http://localhost/parties/board-room/board-1', { headers: { ...(role ? { 'x-concept-graph-role': role } : {}), ...(email ? { 'x-concept-graph-email': email } : {}) } }) });
+    boardRoom.onConnect(socket, { request: new Request('http://localhost/parties/board-room/board-1?epoch=new&cards=2', { headers: { ...(role ? { 'x-concept-graph-role': role } : {}), ...(email ? { 'x-concept-graph-email': email } : {}) } }) });
     return socket;
   };
   const viewer = connect('view', 'viewer@mail.example'), unknown = connect('admin', 'odd@mail.example'), missing = connect();
-  assert.deepEqual([viewer.state, unknown.state, missing.state].map(({ at, ...state }) => state), [{ legacy: true, role: 'view', email: 'viewer@mail.example', name: null, color: null }, { legacy: true, role: 'view', email: 'odd@mail.example', name: null, color: null }, { legacy: true, role: 'view', email: null, name: null, color: null }]);
+  assert.deepEqual([viewer.state, unknown.state, missing.state].map(({ at, ...state }) => state), [{ cards: true, role: 'view', email: 'viewer@mail.example', name: null, color: null }, { cards: true, role: 'view', email: 'odd@mail.example', name: null, color: null }, { cards: true, role: 'view', email: null, name: null, color: null }]);
   // Each tab hears its role and the number its person is known by on this board.
   assert.deepEqual([viewer, unknown, missing].map(socket => JSON.parse(socket.sent.at(-1).slice(6))), [{ type: 'access', role: 'view', person: 1, epoch: 0 }, { type: 'access', role: 'view', person: 2, epoch: 0 }, { type: 'access', role: 'view', person: null, epoch: 0 }]);
   for (const socket of [viewer, unknown, missing]) { boardRoom.handleMessage(socket, update); boardRoom.handleMessage(socket, step2); }
@@ -530,7 +530,7 @@ runtimeTest('one person keeps eight tabs on a board: the newest wins and other p
   boardRoom.getConnections = () => open;
   const connect = email => {
     const socket = connection();
-    boardRoom.onConnect(socket, { request: new Request('http://localhost/parties/board-room/board-1', { headers: { 'x-concept-graph-role': 'view', 'x-concept-graph-email': email } }) });
+    boardRoom.onConnect(socket, { request: new Request('http://localhost/parties/board-room/board-1?epoch=new&cards=2', { headers: { 'x-concept-graph-role': 'view', 'x-concept-graph-email': email } }) });
     open.push(socket); return socket;
   };
   const mine = Array.from({ length: maxTabs }, () => connect('many@mail.example')), other = connect('other@mail.example');

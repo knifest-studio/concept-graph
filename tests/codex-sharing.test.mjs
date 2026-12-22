@@ -4,6 +4,7 @@ import * as Y from 'yjs';
 import { CodexSharing, codexGranted, delegateAction, delegateLimit, sharingGrace, sharingMessage } from '../src/codex-sharing.mjs';
 import { CloudGeneration } from '../src/cloud-generation.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
+import { setCardDatum } from '../src/board-cards.mjs';
 import { generationReadiness } from '../src/onboarding.mjs';
 
 const asset = '12345678-1234-1234-1234-123456789abc.png', output = '12345678-1234-1234-1234-123456789def.png';
@@ -160,7 +161,7 @@ test('a teammate’s run records its images, and the owner’s helper refreshes 
   grant(); await requesterJobs.start('p', ownerDoc.clientID);
   assert.deepEqual(readCloudGraph(ownerDoc).runs[0].inputs, [{ nodeId: 'i', asset, label: 'Reference', number: 1 }]);
   // Renamed before the owner's helper takes the run: the record follows what was sent.
-  requesterDoc.getMap('nodes').get('i').get('data').set('caption', 'Front view');
+  setCardDatum(requesterDoc.getMap('nodes').get('i'), 'caption', 'Front view');
   await ownerJobs.tick(); await settled();
   assert.equal(helper.calls.filter(call => call[1] === 'POST' && call[0] === '/api/cloud-jobs').length, 1);
   const run = readCloudGraph(requesterDoc).runs[0];

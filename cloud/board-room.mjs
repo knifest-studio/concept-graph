@@ -22,8 +22,11 @@ import { gptDescribeCost, gptDescribeEstimate, gptDescribeModel, gptDescribeRequ
 import { forbiddenRetryDelays, gptImageCost, gptImageEstimate, gptImageModel, gptImagePrompt, gptImageRequest, gptImageResult, gptImageSettings, gptAnswerStringLimit, providerFailure, relayFor, retriesForbidden, serverPlace } from './gpt-image.mjs';
 import { relayCall } from './relay.mjs';
 import { dropImages, leaveOut, requestInit } from './request-body.mjs';
+import { callOutcome, endCall, finishedCalls, interruptedError, keptVersion, maxRestarts, restartable, restartDelay, restartPlan, restartWithin, settledCalls, watchEvery } from './run-restart.mjs';
 import { extractModel, extractUsd, isVectorize, vectorizeTask, browserPreprocessorMessage, foldRunGroup, generationReasons, nano8kReason, generators, hasModelGeneration, imageSize, isDescribe, isExtract, isLayers, layersTask, isImageControl, isPose, poseTask, controlnetTask, isSiteGenerator, isSplit, isUpscale, isModel3d, promptVariants, resolveGeneration, runInputRecord, runSettings, upscalerOf, upscalers, withGenerator } from '../graph.mjs';
 import { applyLocalGraph, readCloudGraph, readCloudNode } from '../src/cloud-sync.mjs';
+import { cardDatum, cardsFormat, cardType, hasLightCards, setCardDatum } from '../src/board-cards.mjs';
+import { archivedCount, archiveFiles } from '../src/run-archive.mjs';
 import { boardAuthor } from '../src/annotations.mjs';
 import { placeRunOutput, placeRunText, replaceRunPreview, runOutputId, runSummary, terminalRun } from '../src/run-outputs.mjs';
 import { startView } from '../src/output-placement.mjs';
@@ -43,8 +46,9 @@ import { splitGlbParts } from '../src/glb-parts.mjs';
 import { isMeshyTool, meshyToolTask, meshyToolOutputSettings } from '../src/meshy-tools.mjs';
 import { falInput, falUpscale, nanoContent, nanoFrame, nanoUpscaleFrame, upscaleCost, upscaleEstimate, upscaleFactor, upscaleModels, upscaleRequest, upscaleSettings } from './upscale.mjs';
 import { backupKey, expiredVersions, keyOf, listAll, pack, removedMany, restoreDocument, shownVersion, unpack, versionEvery, versionKey, versionMetadata, versionPrefixes } from './versions.mjs';
+import { archivePrefix, perFile, readArchive, runsToMove, writeArchive } from './run-archive.mjs';
 import { problemLevel } from './alerts.mjs';
-import { compactionDue, diedWait, holds, megabytes, memoryEstimate, rebuild, staleEpoch, structCount, takeApart, urgentBytes, warnBytes, weigh, worthRebuilding } from './compact.mjs';
+import { compactionDue, diedWait, holds, lightAfter, megabytes, memoryEstimate, rebuild, staleEpoch, structCount, takeApart, urgentBytes, warnBytes, weigh, worthRebuilding } from './compact.mjs';
 import { base64Bytes, callMemoryBytes, expectedOutputBytes, extractCallBytes, vectorizeRenderBytes, vectorizeTransferBytes, roomMemoryBudget, imageControlDownloadBytes, imageResponseCap, imageResponseLimit, maxImageResponseBytes, maxLayerResponseBytes, streamImageCallBytes, videoMemoryBytes, MemoryBudget, memoryBudgetFor, model3dMemoryBytes, queueWaitTimeout, requestBytes, roomBusy, upscaleOutputBytes } from './room-memory.mjs';
 
 const chunkSize = 512 * 1024, maxAgentDeletes = 200, mocapTimeout = 14 * 60 * 1000, longestRun = 14 * 60 * 1000;
@@ -89,9 +93,10 @@ const origin = 'nano-banana', mcpOrigin = 'mcp', restoreOrigin = 'restore', time
 const active = run => ['running', 'queued'].includes(run?.status);
 // A prompt's image run: its calls are variants of one request (not images to upscale or turn into 3D, nor a description).
 const variantRun = request => !request.upscale && !request.model3d && !request.describe && !request.video && !request.mocap && !request.extract && !request.vectorize && !request.layers && !request.imageControl;
-// A run of variants sends only a few of its reserved calls at a time. Its reservations, and how many calls it has sent,
-// stay in the room's storage until they are settled, so a room that stops mid-run can refund the calls it never sent.
-const variantsKey = 'variants:reserved';
+// A run of variants sends only a few of its reserved calls at a time. Its reservations, how many calls it has sent and
+// what they gave stay in the room's storage until they are settled, so a room that stops mid-run can refund the calls it
+// never sent, and make those that are missing (run-restart.mjs); for that it also keeps the run's request.
+const variantsKey = 'variants:reserved', keptRun = id => `run:${id}`, writerKey = 'doc:writer';
 // Which size rules a run's references follow (cloud/reference-prep.mjs).
 const referencePurpose = (request, gpt) => request.model3d ? 'model3d' : request.upscale ? 'upscale' : request.vectorize ? vectorizePurpose(request) : request.extract || request.layers ? 'extract' : request.imageControl ? 'imageControl' : request.describe ? 'describe' : gpt ? 'gptImage' : 'nanoBanana';
 const model3dLimits = ({ resolved }) => resolved.provider === 'tripo' ? referenceLimits.tripoViews : resolved.views ? referenceLimits.model3dViews : referenceLimits.model3d;
@@ -113,6 +118,8 @@ export class BoardRoom extends YServer {
   retryDelays = forbiddenRetryDelays;
   // Waits between looks at a Nano Banana call that runs in the background; tests shorten them.
   pollDelays = backgroundPollDelays;
+  // How long a room that starts again waits for its tabs before it goes on with its runs; tests shorten it.
+  restartDelay = restartDelay;
   // AIMoCap client options (cloud/mocap.mjs): poll intervals in ms and a fetch stand-in; tests set them.
   mocapOptions = {};
   // Who changed the board since the last save and since the last version, by display name.
@@ -123,7 +130,7 @@ export class BoardRoom extends YServer {
     if (!update) return;
     applyUpdate(this.document, update);
     this.fitMemory(update.length);
-    const now = Date.now(), kv = this.ctx.storage.kv, weight = this.rebuildDue(update.length, now);
+    const now = Date.now(), kv = this.ctx.storage.kv, { weight, light } = this.rebuildDue(update.length, now);
     if (!weight) return;
     // The attempt is on disk before the work starts: one that takes the room down is not repeated at its next start.
     // The board as it was stays among its versions, so a rebuild can be undone like any other change.
@@ -132,28 +139,30 @@ export class BoardRoom extends YServer {
       await this.ctx.storage.sync?.();
       await this.writeVersion(update, { reason: 'auto', stats: kv.get('doc:stats'), editors: [] }, now);
       update = null;
-      this.compact(weight);
+      if (light) await this.archiveRuns(now);
+      this.compact(weight, light);
     } catch (cause) { console.error('Could not rebuild the board document:', cause); }
     kv.delete('compact:trying');
   }
 
-  // The document's weight when it should be rebuilt now, while the room starts (cloud/compact.mjs); null to leave it.
+  // The document's weight when it should be rebuilt now, while the room starts, and whether its cards then are light
+  // (cloud/compact.mjs); no weight to leave it as it is.
   rebuildDue(storedBytes, now = Date.now()) {
-    const kv = this.ctx.storage.kv;
+    const kv = this.ctx.storage.kv, light = hasLightCards(this.document);
     if (!kv.get('compact:first')) kv.put('compact:first', now);
     if (kv.get('compact:trying')) {
       kv.delete('compact:trying'); kv.put('compact:hold', now + diedWait);
       this.tellOwner({ source: 'site', kind: 'compact_died', name: 'Пам’ять дошки', error: 'The rebuild of a board’s document did not finish: the room may have run out of memory. The next attempt is in a week.' });
     }
-    return compactionDue({ storedBytes, sockets: this.ctx.getWebSockets().length, last: kv.get('compact:at'), hold: kv.get('compact:hold'), first: kv.get('compact:first'), tabsAt: kv.get('tabs:at'), now },
-      () => weigh(this.document, storedBytes)).weight || null;
+    return compactionDue({ storedBytes, light, sockets: this.ctx.getWebSockets().length, last: kv.get('compact:at'), hold: kv.get('compact:hold'), first: kv.get('compact:first'), oldTabsAt: light ? 0 : this.oldTabsAt(now), tabsAt: kv.get('tabs:at'), now },
+      () => weigh(this.document, storedBytes));
   }
 
   // Replaces the loaded document with one rebuilt from its contents and raises the board's epoch. The old document is
   // let go before the new one is built, so both never share the room's memory; the stored one is untouched until the
   // new one has been checked against the contents, and is loaded again if anything is off.
-  compact(before) {
-    const kv = this.ctx.storage.kv, Shared = this.document.constructor;
+  compact(before, light = hasLightCards(this.document)) {
+    const kv = this.ctx.storage.kv, Shared = this.document.constructor, lightened = light && !hasLightCards(this.document);
     const renew = () => { this.document.awareness?.destroy(); this.document.destroy(); this.document = new Shared(); };
     const failed = cause => {
       console.error('Could not rebuild the board document:', cause);
@@ -161,7 +170,7 @@ export class BoardRoom extends YServer {
       return false;
     };
     let roots;
-    try { roots = takeApart(this.document); } catch (cause) { return failed(cause); }
+    try { roots = takeApart(this.document, { light }); } catch (cause) { return failed(cause); }
     renew();
     let update;
     const epoch = (kv.get('doc:epoch') || 0) + 1;
@@ -176,10 +185,53 @@ export class BoardRoom extends YServer {
     for (const connection of this.getConnections()) { try { this.turnAway(connection, epoch); } catch (cause) { console.error('Could not turn a tab away:', cause); } }
     const after = memoryEstimate(structCount(this.document), update.length);
     this.fitMemory(update.length);
-    // Only a board the owner was warned about is worth a message; the rest are rebuilt in silence.
-    if (before.bytes >= warnBytes) this.tellOwner({ source: 'notice', kind: 'board_compacted', name: 'Пам’ять дошки', error: `A board’s document was rebuilt without its edit history: about ${megabytes(before.bytes)} → ${megabytes(after)} MiB in memory.`,
+    // Only a board the owner was warned about is worth a message, and a large one that became light, once; the rest are
+    // rebuilt in silence.
+    if (before.bytes >= (lightened ? warnBytes / 2 : warnBytes)) this.tellOwner({ source: 'notice', kind: 'board_compacted', name: 'Пам’ять дошки', error: `A board’s document was rebuilt without its edit history${lightened ? ', with light cards' : ''}: about ${megabytes(before.bytes)} → ${megabytes(after)} MiB in memory.`,
       facts: { records: `${before.structs} → ${structCount(this.document)}`, epoch } });
     return true;
+  }
+
+  // Old runs leave the document for files (cloud/run-archive.mjs). The files are written first: a room that stops in
+  // between still has the runs, and writes them again. Says whether any left.
+  async archiveRuns(now = Date.now()) {
+    try {
+      const moved = runsToMove(this.document, now), files = [];
+      for (let index = 0; index < moved.length; index += perFile) files.push(await writeArchive(this.env.FILES, this.name, moved.slice(index, index + perFile), now + files.length));
+      if (!files.length) return false;
+      this.document.transact(() => {
+        const runs = this.document.getMap('runs'), archive = this.document.getMap('archive');
+        // One that changed meanwhile stays.
+        for (const run of moved) if (runs.get(run.id) === run) runs.delete(run.id);
+        for (const [file, entry] of files) archive.set(file, entry);
+      }, 'archive');
+      return true;
+    } catch (cause) { console.error('Could not move old runs out of the board:', cause); return false; }
+  }
+
+  // Looked at with a save, at most once an hour, and like light cards only when no tab from before has been here for a
+  // day: it would not show these runs.
+  async archiveOld(now = Date.now()) {
+    if (now - (this.archiveLooked || 0) < 60 * 60 * 1000) return false;
+    if (!hasLightCards(this.document) && now - this.oldTabsAt(now) < lightAfter) return false;
+    this.archiveLooked = now;
+    return this.archiveRuns(now);
+  }
+
+  // The runs that have left the document, file by file, the newest first. A file that cannot be read is passed over.
+  async *archivedRuns() {
+    for (const { file } of archiveFiles(this.document).reverse()) {
+      let runs = [];
+      try { runs = await readArchive(this.env.FILES, this.name, file); }
+      catch (cause) { console.error('Could not read old runs:', cause); }
+      yield runs;
+    }
+  }
+
+  // One of them for an agent that asks for it; null while the document has it.
+  async archivedRun(id) {
+    if (!this.document.getMap('runs').has(id)) for await (const runs of this.archivedRuns()) { const run = runs.find(run => run.id === id); if (run) return run; }
+    return null;
   }
 
   // Generations share what the board's own document leaves of the room (room-memory.mjs): less as it grows, the usual
@@ -193,22 +245,34 @@ export class BoardRoom extends YServer {
   }
 
   // A tab that holds the document of an earlier epoch would merge all of its history back (cloud/compact.mjs): nothing
-  // it sends is read, and it is told to open the board anew. A tab from before epochs does not know that message; the
-  // close code it does know keeps it from knocking again while nobody looks at it.
+  // it sends is read, and it is told to open the board anew. A tab from before epochs does not know that message, and one
+  // from before light cards could not read this board however often it opened it; the close code both know keeps them
+  // from knocking while nobody looks at them, and the site asks to reload the page (src/UpdateNotice.jsx).
   turnAway(connection, epoch) {
-    const known = !connection.state?.legacy;
+    const known = !connection.state?.legacy && (connection.state?.cards || !hasLightCards(this.document));
     connection.setState(state => ({ ...state, stale: true, role: 'view' }));
     try { if (known) this.sendCustomMessage(connection, JSON.stringify({ type: 'renewed', epoch })); } catch {}
     try { connection.close(known ? 4410 : 4429, 'Board document renewed'); } catch {}
   }
 
   // When a tab was last on the board, noted at most every five minutes. A room that was stopped abruptly finds no
-  // sockets at its next start; this is how it knows people were working a moment ago.
+  // sockets at its next start; this is how it knows people were working a moment ago. `tabs:old` is the same for tabs of
+  // a release from before light cards (cloud/compact.mjs lightAfter).
   tabSeen(now = Date.now()) {
     if (now - (this.tabsNoted || 0) < 5 * 60 * 1000) return;
     const kv = this.ctx.storage.kv;
     this.tabsNoted = now;
     if (now - (kv.get('tabs:at') || 0) >= 5 * 60 * 1000) kv.put('tabs:at', now);
+    if (this.oldTabHere()) kv.put('tabs:old', now);
+  }
+
+  oldTabHere() { return [...this.getConnections()].some(({ state }) => !state?.cards); }
+
+  // When a tab that cannot read light cards was last here: now, while one is attached, however long it has said nothing.
+  oldTabsAt(now = Date.now()) {
+    const kv = this.ctx.storage.kv;
+    if (!kv.get('tabs:old') || this.oldTabHere()) kv.put('tabs:old', now);
+    return kv.get('tabs:old');
   }
 
   // What the site owner should hear about this board (cloud/alerts.mjs); the message carries only the board's ID.
@@ -284,18 +348,19 @@ export class BoardRoom extends YServer {
   async onStart(props) {
     await super.onStart(props);
     const kv = this.ctx.storage.kv;
+    // Of two values set apart from each other Yjs keeps the one from the higher client ID. Each start of the room takes a
+    // higher one than the last, so what it wrote before it stopped, brought back late by a tab, never replaces what it
+    // has written since.
+    kv.put(writerKey, this.document.clientID = (kv.get(writerKey) ?? Math.floor(Math.random() * 2 ** 31)) + 1);
     for (const name of kv.get('version:editors') || []) this.editedBy.version.add(name);
     // A board stored before versions began gets its first one soon after it opens.
     if (kv.get('doc:count') && !kv.get('version:at') && !await this.ctx.storage.getAlarm()) await this.ctx.storage.setAlarm(Date.now() + 5000);
     // A person's edits arrive with their connection as the origin.
     this.document.on('update', (update, from) => { if (from?.state?.name) this.edited(from.state.name); });
-    // Edits from here on reach connected people. A paid call is never repeated blindly: a site-provider run that this
-    // instance is not running was cut off when the room stopped.
-    for (const run of [...this.document.getMap('runs').values()]) {
-      if (isSiteGenerator(run?.provider) && active(run) && !this.nanoJobs.has(run.id)) this.writeRun(run.id, { status: 'failed', error: 'Generation was interrupted. Run the prompt again.', count: run.outputIds?.length || 0 }, 'interrupted');
-    }
-    // Found from storage rather than the board, which may have been saved before the run began.
-    for (const id of Object.keys(kv.get(variantsKey) || {})) if (!this.nanoJobs.has(id)) this.ctx.waitUntil(this.releaseUnsent(id));
+    // Edits from here on reach connected people. The runs this room was making when it stopped go on, or end here. They are
+    // found from storage rather than the board, which may have been saved before a run began.
+    for (const id of Object.keys(kv.get(variantsKey) || {})) if (!this.nanoJobs.has(id) && !this.restartRun(id)) this.ctx.waitUntil(this.releaseUnsent(id));
+    this.endLostRuns();
     // A board made before custom nodes belonged to boards copies the old team library the first time it opens.
     if (!libraryCopied(this.document)) {
       try { copyLibrary(this.document, await this.directory().libraryFor(this.name), 'library'); }
@@ -311,10 +376,14 @@ export class BoardRoom extends YServer {
     let name = null;
     try { name = decodeURIComponent(ctx.request.headers.get('x-concept-graph-name') || '') || null; } catch {}
     // A tab says which of the board's documents it holds (cloud/compact.mjs); one from before epochs says nothing.
-    const kv = this.ctx.storage.kv, epoch = kv.get('doc:epoch') || 0, given = new URL(ctx.request.url).searchParams.get('epoch');
+    const kv = this.ctx.storage.kv, epoch = kv.get('doc:epoch') || 0, params = new URL(ctx.request.url).searchParams, given = params.get('epoch');
     if (given === null) connection.setState(state => ({ ...state, legacy: true }));
-    if (staleEpoch(given, epoch)) { this.turnAway(connection, epoch); return; }
+    // It also says that it can read light cards (src/board-cards.mjs).
+    const cards = Number(params.get('cards')) >= cardsFormat;
+    if (cards) connection.setState(state => ({ ...state, cards }));
+    if (staleEpoch(given, epoch) || (!cards && hasLightCards(this.document))) { this.turnAway(connection, epoch); return; }
     this.tabSeen();
+    if (!cards) kv.put('tabs:old', Date.now());
     // One person keeps at most maxTabs tabs on a board, so one account cannot fill the room with connections. The newest
     // tab wins: a tab that died without closing never locks its owner out, and the tab that lost its place stops (4429).
     const tabs = [...this.getConnections()].filter(item => item.id !== connection.id && item.state?.email === email).sort((a, b) => (a.state.at || 0) - (b.state.at || 0));
@@ -391,8 +460,9 @@ export class BoardRoom extends YServer {
   recordSizes() {
     const kv = this.ctx.storage.kv, skipped = new Set(kv.get('pixels:skipped') || []), nodes = this.document.getMap('nodes'), missing = [];
     for (const [id, node] of nodes) {
-      const data = node?.get?.('type') === 'image' && node.get('data'), asset = data?.get?.('asset');
-      if (data?.get && !data.get('pixels') && typeof asset === 'string' && assetPattern.test(asset) && !skipped.has(asset)) missing.push([id, asset]);
+      if (!node?.get || cardType(node) !== 'image' || cardDatum(node, 'pixels')) continue;
+      const asset = cardDatum(node, 'asset');
+      if (typeof asset === 'string' && assetPattern.test(asset) && !skipped.has(asset)) missing.push([id, asset]);
     }
     return missing.length ? this.readSizes(missing, skipped) : null;
   }
@@ -410,8 +480,8 @@ export class BoardRoom extends YServer {
     }
     this.document.transact(() => {
       for (const [id, asset] of missing) {
-        const data = nodes.get(id)?.get?.('data');
-        if (sizes.get(asset) && data?.get && !data.get('pixels')) data.set('pixels', sizes.get(asset));
+        const node = nodes.get(id);
+        if (sizes.get(asset) && node?.get && !cardDatum(node, 'pixels')) setCardDatum(node, 'pixels', sizes.get(asset));
       }
     }, 'pixels');
     const failed = assets.filter(asset => !sizes.get(asset));
@@ -434,14 +504,14 @@ export class BoardRoom extends YServer {
     await this.onSave();
   }
 
-  // Worker RPC when a board leaves the trash for good: the stored document and its versions are erased. Daily backups
+  // Worker RPC when a board leaves the trash for good: the stored document, its versions and old runs are erased. Daily backups
   // expire on their own (a bucket lifecycle rule), and nothing can remove them sooner.
   async destroy() {
     this.deleted = true;
     this.sendAway();
     await this.saving;
     await this.ctx.storage.deleteAll();
-    const keys = (await listAll(this.env.FILES, versionPrefixes(this.name)[0])).map(object => object.key);
+    const keys = (await Promise.all([versionPrefixes(this.name)[0], archivePrefix(this.name)].map(prefix => listAll(this.env.FILES, prefix)))).flat().map(object => object.key);
     for (let index = 0; index < keys.length; index += 1000) await this.env.FILES.delete(keys.slice(index, index + 1000));
   }
 
@@ -456,7 +526,13 @@ export class BoardRoom extends YServer {
   }
 
   // The last version is taken once edits stop; a board opened for the first time since versions began gets its first.
-  async onAlarm() { if (!this.deleted) await this.onSave(); }
+  // While something generates the alarm only looks after the runs (watchRuns); the version waits until they are over.
+  async onAlarm() {
+    if (this.deleted) return;
+    this.endLostRuns();
+    if (this.nanoJobs.size) await this.watchRuns();
+    else await this.onSave();
+  }
 
   // A buffer with a little to spare over the last save. The next save takes the same one while it is still there: V8 puts
   // off collecting tens of MiB of old buffers, and a board of 11 MiB leaves one with every save. Saves never overlap, so
@@ -480,6 +556,7 @@ export class BoardRoom extends YServer {
       this.storeUpdate(update);
       kv.put('doc:stats', stats);
       kv.put('version:editors', [...this.editedBy.version]);
+      this.noteCalls();
     });
     this.fitMemory(update.length);
     this.warnOfSize(update.length, stats.nodes);
@@ -487,6 +564,8 @@ export class BoardRoom extends YServer {
       try { await this.writeVersion(before, { reason: 'before-delete', stats: previous, editors: [...this.editedBy.version], by: removers, removed: previous.nodes - stats.nodes }); }
       catch (cause) { console.error('Could not keep the board before a large deletion:', cause); }
     }
+    // The board is stored before old runs leave it, so nothing waits for their files; without them it is stored once more.
+    if (await this.archiveOld()) return this.saveSnapshot();
     const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', update))].map(byte => byte.toString(16).padStart(2, '0')).join('');
     try { await this.keepVersion(update, hash, stats); }
     catch (cause) { console.error('Could not keep a board version:', cause); }
@@ -573,11 +652,15 @@ export class BoardRoom extends YServer {
     try {
       try { applyUpdate(snapshot, await unpack(new Uint8Array(await object.arrayBuffer()))); }
       catch (cause) { console.error('Could not read a board version:', key, cause); return { error: 'This version could not be read.', status: 500 }; }
+      // Runs that have left the document since that version do not come back into it. Their files are read first: what
+      // people change meanwhile is still kept below.
+      const archived = new Set();
+      for await (const runs of this.archivedRuns()) for (const run of runs) archived.add(run.id);
       await this.saving;
       const stats = { nodes: this.document.getMap('nodes').size, ...boardStats(this.document) };
       try { await this.writeVersion(encodeStateAsUpdate(this.document), { reason: 'before-restore', stats, editors: [user.name], by: [user.name] }); }
       catch (cause) { console.error('Could not keep the board before a restore:', cause); return { error: 'Could not keep the current board before restoring. Try again.', status: 503 }; }
-      const changed = restoreDocument(this.document, snapshot, restoreOrigin);
+      const changed = restoreDocument(this.document, snapshot, restoreOrigin, archived);
       this.edited(user.name);
       this.restoring = true;
       try { await this.onSave(); } finally { this.restoring = false; }
@@ -591,7 +674,10 @@ export class BoardRoom extends YServer {
     // After hibernation the room may have no awareness state to remove; tell peers this voice socket is gone anyway.
     if (Number.isSafeInteger(connection.state?.voiceId)) this.broadcastCustomMessage(JSON.stringify({ type: 'voice-left', from: connection.state.voiceId }));
     super.onClose(connection, code, reason, wasClean);
-    if (!connection.state?.stale && !this.deleted) this.ctx.storage.kv.put('tabs:at', Date.now());
+    if (!connection.state?.stale && !this.deleted) {
+      this.ctx.storage.kv.put('tabs:at', Date.now());
+      if (!connection.state?.cards) this.ctx.storage.kv.put('tabs:old', Date.now());
+    }
     for (const ask of [...this.agentAsks.values()]) if (ask.connection === connection.id) ask.done({ error: 'The board in your browser was closed before it answered.' });
     if (this.deleted) return;
     // A tab that was turned away changed nothing, however often it knocks.
@@ -602,23 +688,94 @@ export class BoardRoom extends YServer {
 
   directory() { return this.env.Directory.get(this.env.Directory.idFromName('boards')); }
 
-  // Records a run of variants' reservations and how many of its calls have been sent; null forgets the run.
+  // Records a run's reservations, how many of its calls have been sent and what they gave; null forgets the run.
   trackVariants(id, fields) {
     const kv = this.ctx.storage.kv, open = { ...kv.get(variantsKey) };
-    if (fields) open[id] = { ...open[id], ...fields }; else delete open[id];
+    if (fields) open[id] = { ...open[id], ...fields }; else { delete open[id]; kv.delete(keptRun(id)); }
     if (Object.keys(open).length) kv.put(variantsKey, open); else kv.delete(variantsKey);
   }
 
-  // For a run of variants this room no longer runs: calls it never sent settle at nothing; sent calls keep their estimate,
-  // since the provider may have billed them.
+  // Stored before a call is sent, so a restart never refunds one that was. Two images may get ready in the other order, so
+  // the count only goes up.
+  trackStarted(id, index) {
+    const started = this.ctx.storage.kv.get(variantsKey)?.[id]?.started || 0;
+    if (index >= started) this.trackVariants(id, { started: index + 1 });
+  }
+
+  // Together with the board as it is stored, what its running calls have given: a room that starts again needs both to
+  // agree, or it would make an image twice or leave one out.
+  noteCalls() {
+    for (const { run, results, kept } of this.nanoJobs.values()) if (kept && results) {
+      const finished = finishedCalls(results);
+      if (Object.keys(finished).length) this.trackVariants(run.id, { results: finished });
+    }
+  }
+
+  // What a room that starts again needs to go on with this run. One that cannot be stored just ends as interrupted.
+  keepRun({ controller, next, ...job }) {
+    try { this.ctx.storage.kv.put(keptRun(job.run.id), { version: keptVersion, ...job }); return true; }
+    catch (cause) { console.error('Could not keep a run for a restart:', cause); return false; }
+  }
+
+  // Goes on with a run this room was making when it stopped, or says that it cannot. The attempt is stored before the
+  // work starts, so a run that takes the room down is not made again for ever.
+  restartRun(id) {
+    const kv = this.ctx.storage.kv, tracked = kv.get(variantsKey)?.[id], kept = kv.get(keptRun(id)), restarts = (tracked?.restarts || 0) + 1;
+    if (!tracked || kept?.version !== keptVersion || terminalRun(this.document.getMap('runs').get(id)?.status)) return false;
+    if (restarts > maxRestarts || Date.now() - Date.parse(kept.run.createdAt) > restartWithin) return false;
+    this.trackVariants(id, { restarts });
+    const { version, ...stored } = kept, job = { ...stored, controller: new AbortController(), next: 0, kept: true, answerNote: { restarts } };
+    this.nanoJobs.set(id, job);
+    this.ctx.waitUntil(this.watchRuns());
+    this.ctx.waitUntil(this.goOn(job));
+    return true;
+  }
+
+  async goOn(job) {
+    const { run: { id } } = job, runs = this.document.getMap('runs');
+    await new Promise(resolve => setTimeout(resolve, this.restartDelay));
+    const current = runs.get(id), plan = restartPlan(job, this.ctx.storage.kv.get(variantsKey)?.[id], current?.outputIds);
+    // Calls count as sent anew from here: those lost so far are in `lost`.
+    this.trackVariants(id, { lost: plan.lost, started: 0 });
+    Object.assign(job, plan);
+    // Cancelled while it waited, or finished after all, as a tab knew: what is left is to settle it.
+    if (terminalRun(current?.status)) job.controller.abort();
+    else {
+      const run = { ...(current || job.run) }, finished = plan.results.length - plan.order.length;
+      if (run.variantsStarted !== undefined) run.variantsStarted = finished * (job.request.imageControl ? job.request.count : 1);
+      this.document.transact(() => runs.set(id, run), origin);
+      job.run = run;
+    }
+    await this.runNano(job);
+  }
+
+  // While something generates the room has an alarm close by. Should it be stopped, the alarm starts it again, and the
+  // runs with it, even when nobody has the board open.
+  async watchRuns() {
+    try {
+      const next = Date.now() + watchEvery, at = await this.ctx.storage.getAlarm();
+      if (!at || at > next) await this.ctx.storage.setAlarm(next);
+    } catch (cause) { console.error('Could not set an alarm for a run:', cause); }
+  }
+
+  // Runs the board shows as going while this room is not making them: cut off when it stopped, or brought back by a tab
+  // after the room had already given them up.
+  endLostRuns() {
+    for (const run of [...this.document.getMap('runs').values()]) {
+      if (isSiteGenerator(run?.provider) && active(run) && !this.nanoJobs.has(run.id)) this.writeRun(run.id, { status: 'failed', error: interruptedError, count: run.outputIds?.length || 0 }, 'interrupted');
+    }
+  }
+
+  // For a run this room will not go on with: calls it never sent settle at nothing, finished ones at what they gave; a call
+  // sent and never heard of keeps its estimate, since the provider may have billed it.
   async releaseUnsent(id) {
     const tracked = this.ctx.storage.kv.get(variantsKey)?.[id];
     if (!tracked) return;
     try {
-      const unsent = tracked.sent ? tracked.reservations.filter((_, index) => !tracked.sent.includes(index)) : tracked.reservations.slice(tracked.started || 0);
-      if (unsent.length) await this.directory().settleNanoMany(unsent.map(reservation => ({ id: reservation, images: 0, usd: 0 })));
+      const settled = settledCalls(tracked);
+      if (settled.length) await this.directory().settleNanoMany(settled);
       this.trackVariants(id, null);
-    } catch (cause) { console.error('Could not refund the variants an interrupted run never sent:', cause); }
+    } catch (cause) { console.error('Could not settle the calls of an interrupted run:', cause); }
   }
 
   // Only an active run changes, so a cancellation or failure written by someone else is never undone.
@@ -766,7 +923,12 @@ export class BoardRoom extends YServer {
       this.document.transact(() => this.document.getMap('runs').set(run.id, run), origin);
       const job = { run, email: requester.email, relay: gpt ? relayFor(this.env, this.name, requester.served) : null, payer, reservations, estimates, estimateUsd: estimates[0], request, measure, lanes, siteOrigin, controller: new AbortController(), next: 0 };
       this.nanoJobs.set(run.id, job);
-      if (batched) this.trackVariants(run.id, model3d ? { reservations, sent: [] } : { reservations, started: 0 });
+      if (model3d) this.trackVariants(run.id, { reservations, sent: [] });
+      else if (batched || restartable(request)) {
+        this.trackVariants(run.id, { reservations, estimates, started: 0, ...(request.extract ? { once: true } : {}) });
+        job.kept = this.keepRun(job);
+      }
+      this.ctx.waitUntil(this.watchRuns());
       this.ctx.waitUntil(this.runNano(job));
       return { run: { id: run.id } };
     } finally { this.nanoStarting.delete(key); }
@@ -814,7 +976,7 @@ export class BoardRoom extends YServer {
       if (name === 'cancel_run') return await this.mcpCancel(args.runId, user);
       if (name === 'list_versions') return { value: { versions: (await this.listVersions()).slice(0, args.limit || 50) } };
       if (name === 'restore_version') { const result = await this.restoreVersion({ id: args.versionId, user }); return result.error ? { error: result.error } : { value: result.restored }; }
-      const prepared = given || (await tool.prepare?.(args, this.env)) || {};
+      const prepared = given || (await tool.prepare?.(args, this.env)) || (name === 'get_run' && await this.archivedRun(args.runId)) || {};
       const { result, revision, error } = this.useTool(tool, args, user, prepared);
       if (error) return { error };
       if (tool.access === 'view') return { value: result };
@@ -839,7 +1001,7 @@ export class BoardRoom extends YServer {
   // on Dec 22 2026, when the biggest board lost its room twice, five edits at once took a copy of it past 110 MB.
   useTool(tool, args, user, prepared) {
     const before = this.board(), revision = () => revisionOf(encodeStateVector(this.document));
-    const { result, graph } = runBoardTool(tool, { graph: before, args, user, prepared, revision: revision(), templates: readBoardTemplates(this.document),
+    const { result, graph } = runBoardTool(tool, { graph: before, args, user, prepared, archived: archivedCount(this.document), revision: revision(), templates: readBoardTemplates(this.document),
       saveTemplate: (value, existing) => saveBoardTemplate(this.document, value, existing, mcpOrigin), deleteTemplate: id => deleteBoardTemplate(this.document, id, mcpOrigin) });
     if (graph) {
       // A runaway agent cannot empty a board in one call; whatever it does delete is kept in the board's versions.
@@ -1004,7 +1166,7 @@ export class BoardRoom extends YServer {
     const job = this.nanoJobs.get(runId), run = this.document.getMap('runs').get(runId);
     if (!job) {
       if (!isSiteGenerator(run?.provider)) return { error: 'Generation not found.', status: 404 };
-      if (active(run)) this.writeRun(runId, { status: 'failed', error: 'Generation was interrupted. Run the prompt again.', count: run.outputIds?.length || 0 }, 'interrupted');
+      if (active(run)) this.writeRun(runId, { status: 'failed', error: interruptedError, count: run.outputIds?.length || 0 }, 'interrupted');
       this.ctx.waitUntil(this.releaseUnsent(runId));
       return { ok: true };
     }
@@ -1374,7 +1536,7 @@ export class BoardRoom extends YServer {
     let image;
     if (upscaler === upscalers.nanoBanana) {
       const credentials = { key: this.env.GEMINI_API_KEY, endpoint: nanoSettings(this.env).endpoint };
-      this.startedUpscale(job);
+      this.startedUpscale(job, index);
       let input = reference, padded;
       for (const tier of nanoUpscaleTiers(scale, source)) {
         signal.throwIfAborted();
@@ -1409,7 +1571,7 @@ export class BoardRoom extends YServer {
       }
     } else {
       const settings = upscaleSettings(this.env), input = falInput(upscaler, upscaleFactor(source, scale), `data:${reference.mimeType};base64,${reference.data}`);
-      this.startedUpscale(job);
+      this.startedUpscale(job, index);
       image = await falUpscale({ key: this.env.FAL_KEY, endpoint: settings.endpoint, model: upscaleModels[upscaler], input, signal, onQueued: queued });
     }
     const size = imageSize(image.bytes);
@@ -1435,8 +1597,7 @@ export class BoardRoom extends YServer {
     signal.throwIfAborted();
     const imageSizeTier = request.tiers[index], credentials = { key: this.env.GEMINI_API_KEY, endpoint: nanoSettings(this.env).endpoint };
     const call = nanoRequest(request.prompt, [input], credentials, nanoModel, { task: 'layers', aspectRatio: plan.aspect, imageSize: imageSizeTier, nanoThinking: 'high' });
-    this.startedUpscale(job);
-    this.trackVariants(job.run.id, { started: index + 1 });
+    this.startedUpscale(job, index);
     result.usd = job.estimates[index];
     delete input.data;
     delete reference.bytes;
@@ -1449,6 +1610,9 @@ export class BoardRoom extends YServer {
     const count = images.length;
     const malformed = () => new NanoError('upstream', 'Nano Banana returned incomplete or mismatched layers. Try again.');
     if (count < 3) throw malformed();
+    // Layers of an answer this room had placed before it stopped, brought back by a tab since the call was made again: two
+    // answers never share a stack.
+    if (images.some((_, layer) => this.document.getMap('nodes').has(runOutputId(job.run.id, index * 6 + layer)))) throw new NanoError('interrupted', interruptedError);
     // Drop each original layer as soon as its aligned copy has been placed.
     let dimensions;
     for (let layer = 0; layer < count; layer++) {
@@ -1469,7 +1633,7 @@ export class BoardRoom extends YServer {
   async callExtract(job, index, reference, result) {
     const { request } = job, image = request.images[index], signal = job.controller.signal, settings = upscaleSettings(this.env);
     signal.throwIfAborted();
-    this.startedUpscale(job);
+    this.startedUpscale(job, index);
     // Every image of one run looks for the same thing, so the request is turned into SAM 3's phrase once.
     job.concept ||= extractConcept(request.prompt, { key: this.env.GEMINI_API_KEY, endpoint: nanoSettings(this.env).endpoint, signal });
     const concept = await job.concept;
@@ -1486,10 +1650,11 @@ export class BoardRoom extends YServer {
     };
     const place = async output => {
       if (stopped()) return;
-      const asset = `${crypto.randomUUID()}.${output.format}`, slot = job.next++;
+      const asset = `${crypto.randomUUID()}.${output.format}`, caption = `${request.prompt.slice(0, 80)} ${++number}`;
       await this.env.FILES.put(`assets/${asset}`, output.bytes, { httpMetadata: { contentType: output.contentType } });
-      job.outputLabels.set(slot, { caption:`${request.prompt.slice(0, 80)} ${++number}` });
-      if (this.placeOutput(job, slot, asset, output.pixels)) result.placed++;
+      const slot = this.nextOutput(job);
+      job.outputLabels.set(slot, { caption });
+      if (this.placeOutput(job, slot, asset, output.pixels)) { result.placed++; job.next++; }
     };
     if (!await cutElements(this.env, image.asset, elements, request.mode, { fetchMask, place, signal })) throw none();
   }
@@ -1507,7 +1672,7 @@ export class BoardRoom extends YServer {
       submit: async send => {
         const start = input => {
           signal.throwIfAborted();
-          this.startedUpscale(job);
+          this.startedUpscale(job, index);
           return send(input);
         };
         const weight = vectorizeTransferBytes(prepBytes);
@@ -1566,7 +1731,8 @@ export class BoardRoom extends YServer {
     throw new NanoError('upstream', 'The SVG could not be drawn. Download it from the result.');
   }
 
-  startedUpscale(job, count = 1) {
+  startedUpscale(job, index, count = 1) {
+    this.trackStarted(job.run.id, index);
     const runs = this.document.getMap('runs'), run = runs.get(job.run.id);
     if (run) this.document.transact(() => runs.set(run.id, { ...run, variantsStarted: (run.variantsStarted || 0) + count }), origin);
   }
@@ -1574,15 +1740,16 @@ export class BoardRoom extends YServer {
   async callImageControl(job, index, reference, result) {
     const { request } = job, signal = job.controller.signal;
     signal.throwIfAborted();
-    this.startedUpscale(job, request.count);
+    this.startedUpscale(job, index, request.count);
     result.seed = await falImageControl(request, index, reference, {
       key: this.env.FAL_KEY, endpoint: upscaleSettings(this.env).endpoint, signal,
       onCost: usd => { result.usd = usd; },
       place: async image => {
         signal.throwIfAborted();
         if (job.cancelled || terminalRun(this.document.getMap('runs').get(job.run.id)?.status)) return;
-        const asset = `${crypto.randomUUID()}.${image.format}`, slot = job.next;
+        const asset = `${crypto.randomUUID()}.${image.format}`;
         await this.env.FILES.put(`assets/${asset}`, image.bytes, { httpMetadata: { contentType: image.contentType } });
+        const slot = this.nextOutput(job);
         job.outputLabels.set(slot, { caption: `${request.prompt.slice(0, 80)} ${slot + 1}` });
         if (this.placeOutput(job, slot, asset, image.pixels)) { result.placed++; job.next++; }
       },
@@ -1744,33 +1911,34 @@ export class BoardRoom extends YServer {
   // The primary lane never queues behind other runs: its call is already reserved. Extra lanes acquire before claiming
   // work, and stop waiting when the primary has claimed the last call, otherwise a full budget could deadlock a run.
   async runLanes(job, results, weights, invoke) {
-    const outcomes = results.map(() => ({ status: 'rejected', reason: undefined }));
+    // After a restart only the calls that are missing are made; the others count with what they gave.
+    const outcomes = results.map(callOutcome), order = job.order || results.map((_, index) => index), earlier = results.length - order.length;
     const runs = this.document.getMap('runs'), lanes = job.lanes || variantLanes, stopped = () => job.cancelled || job.controller.signal.aborted || terminalRun(runs.get(job.run.id)?.status);
     const waiting = new AbortController(), stop = () => waiting.abort(), signal = job.controller.signal;
     signal.addEventListener('abort', stop, { once: true });
     let next = 0;
     const lane = async primary => {
-      while (next < results.length && !stopped()) {
+      while (next < order.length && !stopped()) {
         let lease;
         try {
           // For upscales the next image may change while waiting; reserve the largest remaining call, then shrink.
-          if (!primary) lease = await this.memory.acquire(Math.max(...weights.slice(next)), waiting.signal);
-          if (next >= results.length || stopped()) return;
-          const index = next++, run = runs.get(job.run.id);
+          if (!primary) lease = await this.memory.acquire(Math.max(...order.slice(next).map(index => weights[index])), waiting.signal);
+          if (next >= order.length || stopped()) return;
+          const index = order[next++], run = runs.get(job.run.id);
           lease?.resize(weights[index]);
-          if (next === results.length) waiting.abort();
-          // Stored before fetch, so a restart never refunds a call already sent.
-          if (variantRun(job.request) || job.request.imageControl) this.trackVariants(job.run.id, { started: next });
-          if (run && !job.request.upscale && !job.request.extract && !job.request.vectorize && !job.request.imageControl) this.document.transact(() => runs.set(job.run.id, { ...run, variantsStarted: next }), origin);
-          try { await invoke(index, results[index], lease ? { lease, base: weights[index] } : job.hold); outcomes[index] = { status: 'fulfilled' }; }
-          catch (reason) { outcomes[index] = { status: 'rejected', reason }; }
+          if (next === order.length) waiting.abort();
+          // The rest count a call as sent once it is ready to go (startedUpscale).
+          if (variantRun(job.request) || job.request.describe) this.trackStarted(job.run.id, index);
+          if (run && !job.request.upscale && !job.request.extract && !job.request.vectorize && !job.request.imageControl) this.document.transact(() => runs.set(job.run.id, { ...run, variantsStarted: earlier + next }), origin);
+          try { await invoke(index, results[index], lease ? { lease, base: weights[index] } : job.hold); outcomes[index] = { status: 'fulfilled' }; endCall(results[index]); }
+          catch (reason) { outcomes[index] = { status: 'rejected', reason }; endCall(results[index], reason ?? new Error()); }
           // The primary lease lives on: whatever a heavy answer took goes back once that answer is stored.
           finally { if (!lease) job.hold?.lease.resize(job.hold.base); }
         } catch (cause) { if (!waiting.signal.aborted) throw cause; }
         finally { lease?.release(); }
       }
     };
-    try { await Promise.all(Array.from({ length: Math.min(lanes, results.length) }, (_, index) => lane(index === 0))); }
+    try { await Promise.all(Array.from({ length: Math.min(lanes, order.length) }, (_, index) => lane(index === 0))); }
     finally { signal.removeEventListener('abort', stop); waiting.abort(); }
     return outcomes;
   }
@@ -1790,7 +1958,7 @@ export class BoardRoom extends YServer {
       result.usd = job.estimateUsd;
       let { response, body, failure, background, relay } = await this.providerCall(url, init, controller.signal, gpt, { ...this.answerLimits(job, hold), ...(gpt ? { stringLimit: gptAnswerStringLimit } : {}) }, watch);
       // An answer carrying something long the board does not read still lands; the run's record names what was left out.
-      if (answerDropped(body).length) job.answerNote = { dropped: answerDropped(body) };
+      if (answerDropped(body).length) job.answerNote = { ...job.answerNote, dropped: answerDropped(body) };
       // So does how an answer that came the long way round was fetched.
       if (background) job.answerNote = { ...job.answerNote, ...background };
       // A background call that ended without an answer is read with a 200; it counts like any other failed call.
@@ -1808,13 +1976,12 @@ export class BoardRoom extends YServer {
         if (fallback.imageSize === '8K' && image.format !== 'jpg') throw new NanoError('upstream', 'Nano Banana returned a non-JPEG 8K image. Try a smaller size.');
         const asset = `${crypto.randomUUID()}.${image.format}`;
         await this.env.FILES.put(`assets/${asset}`, image.bytes, { httpMetadata: { contentType: image.contentType } });
+        const svgAsset = svg && `${crypto.randomUUID()}.svg`;
+        if (svg) await this.env.FILES.put(`assets/${svgAsset}`, svg, { httpMetadata: { contentType: 'image/svg+xml' } });
         // Calls answer in any order; each image takes the next free output number.
-        if (svg) {
-          const svgAsset = `${crypto.randomUUID()}.svg`;
-          await this.env.FILES.put(`assets/${svgAsset}`, svg, { httpMetadata: { contentType: 'image/svg+xml' } });
-          job.outputLabels.set(job.next, { svg: { asset: svgAsset, bytes: svg.length } });
-        }
-        if (!this.placeOutput(job, job.next, asset, imageSize(image.bytes))) break;
+        const slot = this.nextOutput(job);
+        if (svg) job.outputLabels.set(slot, { svg: { asset: svgAsset, bytes: svg.length } });
+        if (!this.placeOutput(job, slot, asset, imageSize(image.bytes))) break;
         job.next++; result.placed++;
       }
     } catch (cause) {
@@ -1824,6 +1991,16 @@ export class BoardRoom extends YServer {
       if (watch.facts) error.failure = { ...watch.facts };
       throw error;
     } finally { clearTimeout(timer); parent.removeEventListener('abort', stop); }
+  }
+
+  // The number of the run's next image. A tab that comes back late may bring images this room had placed before it
+  // stopped, and their group: they stay, as the run's own, and the next one takes a number that is free.
+  nextOutput(job) {
+    const nodes = this.document.getMap('nodes'), runs = this.document.getMap('runs'), run = runs.get(job.run.id), group = `${job.run.id}-group`;
+    const outputIds = [...(run?.outputIds || [])], listed = outputIds.length;
+    for (let id; outputIds.includes(id = runOutputId(job.run.id, job.next)) || nodes.has(id); job.next++) if (!outputIds.includes(id)) outputIds.push(id);
+    if (run && outputIds.length > listed) this.document.transact(() => runs.set(run.id, { ...run, outputIds, count: outputIds.length, ...(this.document.getMap('groups').has(group) ? { autoGroupId: group } : {}) }), origin);
+    return job.next;
   }
 
   placeOutput(job, index, asset, dimensions, model, video) {
@@ -1912,7 +2089,8 @@ export class BoardRoom extends YServer {
     }
   }
 
-  // One request per variant, a few side by side, never retried automatically: a retry could be billed twice.
+  // One request per variant, a few side by side. A call that failed is not made again by itself, since it could be billed
+  // twice; one lost with its room is (run-restart.mjs), and then `job` carries what the others gave.
   async runNano(job) {
     if (job.request.video) return this.runVideo(job);
     if (job.request.mocap) return this.runMocap(job);
@@ -1921,7 +2099,7 @@ export class BoardRoom extends YServer {
     const variants = variantRun(request);
     let limit = request.model3d ? 14 * 60 * 1000 : request.layers || request.scale === 8 ? Math.min(14, 5 * job.reservations.length + (request.scale === 8 ? 5 : 0)) * 60000 : request.vectorize ? vectorizeTimeout(request.vectorizer, job.reservations.length) : variants || request.imageControl ? variantRunTimeout(job.reservations.length, job.lanes) : nanoTimeout;
     const tooLong = () => `${name} took longer than ${Math.round(limit / 60000)} minutes. Try again.`;
-    const results = job.reservations.map(() => ({ placed: 0, usd: 0 }));
+    const results = job.results ||= job.reservations.map(() => ({ placed: 0, usd: 0 }));
     let outcome = { status: 'completed' }, timer, primary, running = false, problem, began;
     const expire = () => { job.timedOut = true; controller.abort(); };
     const begin = () => {
@@ -1948,7 +2126,8 @@ export class BoardRoom extends YServer {
       if (request.scale === 8 && infos.some(info => info?.alpha)) throw new NanoError('bad_request', generationReasons.opaque8k);
       timer = setTimeout(() => { job.queueTimedOut = true; controller.abort(); }, queueWaitTimeout(limit));
       let calls;
-      if (request.model3d) {
+      if (job.order && !job.order.length) calls = results.map(callOutcome);
+      else if (request.model3d) {
         // All fal jobs can be submitted while up to four waits leave two connections for a download and its R2 write.
         job.model3dWaits = new MemoryBudget(4);
         job.seeds = new Set();
@@ -2051,13 +2230,17 @@ export class BoardRoom extends YServer {
       this.writeRun(run.id, { ...(job.cancelled ? { status: 'cancelled' } : outcome), count: current?.outputIds?.length || 0, ...(request.vectorize ? { usd: results.reduce((sum, result) => sum + result.usd, 0) } : {}), ...(job.report ? { report: job.report } : {}), ...(job.answerNote ? { answer: job.answerNote } : {}) }, problem);
       this.foldRun(run.id);
       // An extract counts one daily image per image it cut something out of, however many things it found there.
-      const settled = job.reservations.map((id, index) => ({ id, images: request.extract || request.tool ? Math.min(1, results[index].placed) : results[index].placed, usd: results[index].usd }));
-      const failed = cause => console.error(`Could not record ${name} usage:`, cause);
-      // If settling fails, the stored reservations let a restarted room still refund the calls that were never sent.
-      if (variants || request.model3d || request.imageControl || request.layers) { try { await this.directory().settleNanoMany(settled); this.trackVariants(run.id, null); } catch (cause) { failed(cause); } }
-      else for (const { id, ...usage } of settled) { try { await this.directory().settleNano(id, usage); } catch (cause) { failed(cause); } }
+      // A call made again after a restart also costs what the lost one may have cost.
+      const settled = job.reservations.map((id, index) => ({ id, images: request.extract || request.tool ? Math.min(1, results[index].placed) : results[index].placed, usd: results[index].usd + (job.lost?.[index] || 0) }));
+      let paid = true, saved = true;
+      const unpaid = cause => { paid = false; console.error(`Could not record ${name} usage:`, cause); };
+      if (variants || request.model3d || request.imageControl || request.layers) { try { await this.directory().settleNanoMany(settled); } catch (cause) { unpaid(cause); } }
+      else for (const { id, ...usage } of settled) { try { await this.directory().settleNano(id, usage); } catch (cause) { unpaid(cause); } }
       // Paid results are saved before the room may sleep, even when nobody is connected to flush them.
-      await this.onSave().catch(cause => console.error(`Could not save the board after ${name}:`, cause));
+      await this.onSave().catch(cause => { saved = false; console.error(`Could not save the board after ${name}:`, cause); });
+      // Forgotten only once both are done: until then a room that starts again can still settle the run, or finish it.
+      if (paid && saved) this.trackVariants(run.id, null);
+      else if (saved && job.kept) this.trackVariants(run.id, { results: finishedCalls(results) });
     }
   }
 }

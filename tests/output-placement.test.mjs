@@ -94,6 +94,17 @@ test('a re-run goes under the prompt’s earlier results in the column beside it
   assert.deepEqual(column.nodes.filter(node => node.type === 'image').map(node => node.position), [0, 1, 2, 3, 4].map(index => ({ x: 390, y: index * 358 })));
 });
 
+test('a re-run goes under results whose own run has left the board for a file', () => {
+  const first = deliver(board([prompt()], { runs: [variants(2)] }), 'run', 2), again = { ...first, runs: [...first.runs, variants(1, { id: 'later', createdAt: '2026-11-26T10:00:00.000Z' })] }, left = { ...again, runs: again.runs.slice(1) };
+  const [under] = positions(shown(again)); assert.ok(under.y > Math.max(...outputs(first, 'run').map(node => node.position.y)));
+  assert.deepEqual(positions(shown(left)), [under]);
+  assert.deepEqual(outputs(deliver(left, 'later', 1), 'later')[0].position, under);
+  // A picture that merely names a run it was not made by, such as a copy, does not count, nor do another prompt's results.
+  const copied = { ...left, nodes: left.nodes.map(node => node.data.runId ? { ...node, id: `copy-${node.id}` } : node), edges: left.edges.map(edge => ({ ...edge, target: `copy-${edge.target}` })) };
+  const apart = { ...left, edges: [] };
+  for (const other of [copied, apart]) assert.notDeepEqual(positions(shown(other)), [under]);
+});
+
 test('a re-run on one of several stacked prompts stays in its row instead of going under the next prompt’s results', () => {
   const rows = gap => {
     const nodes = [], runs = [];

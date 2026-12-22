@@ -12,6 +12,8 @@ import YProvider from 'y-partyserver/provider';
 import * as encoding from 'lib0/encoding';
 import { encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
 import { applyLocalGraph, CloudGraphReader } from './cloud-sync.mjs';
+import { cardsFormat } from './board-cards.mjs';
+import { RunArchive } from './run-archive.mjs';
 import { CloudGeneration } from './cloud-generation.mjs';
 import { CodexSharing, sharingMessage } from './codex-sharing.mjs';
 import { CodexRequests, CodexSharingDetails, TeammateCodex } from './CodexSharing.jsx';
@@ -258,9 +260,10 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
   useEffect(() => {
     const doc = new Y.Doc(), origin = {};
     // The room rebuilds a large board's document now and then, without its edit history (cloud/compact.mjs), and
-    // numbers each one. A tab says which it holds whenever it connects: nothing yet, then the number the room gave it.
+    // numbers each one. A tab says which it holds whenever it connects: nothing yet, then the number the room gave it. It
+    // also says which form of cards it can read (board-cards.mjs).
     let epoch = 'new';
-    const provider = new YProvider(location.host, boardId, doc, { party: 'board-room', disableBc: true, protocol: location.protocol === 'https:' ? 'wss' : 'ws', params: () => ({ epoch }) });
+    const provider = new YProvider(location.host, boardId, doc, { party: 'board-room', disableBc: true, protocol: location.protocol === 'https:' ? 'wss' : 'ws', params: () => ({ epoch, cards: cardsFormat }) });
     // y-partyserver's provider sends every presence change it hears, anyone's, back to the room, so ten people multiply
     // cursor traffic about tenfold. The room relays each update itself: send only this client's own state, renewals included.
     provider.awareness.off('change', provider._awarenessUpdateHandler);
@@ -303,6 +306,8 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
         return () => { doc.off('afterTransaction', listener); cancelAnimationFrame(frame); clearTimeout(timer); };
       },
     };
+    // Old generations come from files of their own, which the board's document lists.
+    next.archive = new RunArchive({ doc, load: file => services.api(`/api/cloud/boards/${encodeURIComponent(boardId)}/history/${file}`), changed: () => next.flush?.() });
     const collaborationSound = kind => {
       const key = soundPreferenceKey(`cloud:${user.name}`);
       if (readSoundPreference(localStorage, key)) { unlockSounds(); playSound(kind, () => readSoundPreference(localStorage, key), { background: true }); }
@@ -497,7 +502,7 @@ function CloudBoard({ boardId, boardName, role, sharing, onSharing, onAccess, on
       next.flush?.(); next.closed = true;
       next.chat.destroy();
       voice.leave(); window.removeEventListener('pagehide', voice.leave);
-      stopAnalyticsRuns(); ownRuns.stop(); next.jobs.stop(); clearInterval(shareTimer); strokePresence.stop(); laserPresence.stop(); clearTimeout(shareSoon); doc.getMap('runs').unobserve(runsChanged); doc.getMap('runs').unobserve(nanoFinished); sharing.destroy(); reader.destroy(); provider.awareness.setLocalState(null); setCall(null);
+      stopAnalyticsRuns(); ownRuns.stop(); next.archive.stop(); next.jobs.stop(); clearInterval(shareTimer); strokePresence.stop(); laserPresence.stop(); clearTimeout(shareSoon); doc.getMap('runs').unobserve(runsChanged); doc.getMap('runs').unobserve(nanoFinished); sharing.destroy(); reader.destroy(); provider.awareness.setLocalState(null); setCall(null);
       document.removeEventListener('visibilitychange', hidden);
       provider.awareness.off('change', presence); provider.awareness.off('change', greet); provider.awareness.off('change', shareLater); provider.awareness.off('update', keepAlive); provider.awareness.off('update', ownPresence); provider.off('status', status); provider.off('sync', sync);
       provider.off('custom-message', accessMessage); provider.off('connection-close', closed);

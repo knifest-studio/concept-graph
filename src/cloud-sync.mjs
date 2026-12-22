@@ -2,7 +2,7 @@ import * as Y from 'yjs';
 import { isMeshyTool, isMocap, isRetopo, isSplit, isLayers, isVectorize, isImageControl, validOrder } from '../graph.mjs';
 import { isAnnotation, canAttachStamp, reconcileStampAttachments } from './annotations.mjs';
 import { boardPages, defaultPages, maxPages, pageResolver, validPageId } from './pages.mjs';
-import { validLayer } from './layers.mjs';
+import { cardDatum, cardType, createCard, hasLightCards, patchCard, readCard, setCardDatum } from './board-cards.mjs';
 import { maxSections, readSection } from './sections.mjs';
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -11,7 +11,7 @@ const keyed = items => new Map((items || []).map(item => [item.id, item]));
 // localeCompare without arguments, minus the per-call setup; every replica sorts IDs the same way.
 const compare = new Intl.Collator().compare;
 const byKey = ([a], [b]) => compare(a, b);
-const byRun = (a, b) => compare(a.startedAt, b.startedAt) || compare(a.id, b.id);
+export const byRun = (a, b) => compare(a.startedAt, b.startedAt) || compare(a.id, b.id);
 const nodeFields = (node, nodes) => {
   const parent = node.type === 'stamp' && nodes.get(node.data.attachedTo);
   return { type: node.type, x: node.position.x, y: node.position.y, page: node.page, z: node.z,
@@ -42,8 +42,20 @@ function patchFields(map, next, before) {
   }
 }
 
-function patchMaps(map, next, before, fields, nested = false) {
+function patchMaps(map, next, before, fields) {
   // An unchanged object has nothing to write, so only edited items are compared field by field.
+  const { removed, pairs } = changes(before, next);
+  for (const id of removed) map.delete(id);
+  for (const [item, old] of pairs) {
+    let entry = map.get(item.id);
+    // Editing a removed nested map must never resurrect its group or section.
+    if (!entry && old) continue;
+    if (!entry) { entry = new Y.Map(); map.set(item.id, entry); }
+    patchFields(entry, fields(item), old ? fields(old) : {});
+  }
+}
+
+function patchCards(map, next, before, light) {
   const { removed, pairs } = changes(before, next);
   if (!removed.length && !pairs.length) return;
   for (const id of removed) map.delete(id);
@@ -51,13 +63,11 @@ function patchMaps(map, next, before, fields, nested = false) {
   const lazy = items => { let map; return { get: id => (map ||= keyed(items)).get(id) }; };
   const previous = lazy(before), incoming = lazy(next);
   for (const [item, old] of pairs) {
-    const id = item.id;
-    let entry = map.get(id);
-    // Editing a removed nested map must never resurrect its node/group.
+    const entry = map.get(item.id);
+    // Editing a removed card must never bring it back.
     if (!entry && old) continue;
-    if (!entry) { entry = new Y.Map(); map.set(id, entry); }
-    const nextFields = fields(item, incoming), oldFields = old ? fields(old, previous) : {};
-    if (nested && item.type === 'stamp') {
+    const nextFields = nodeFields(item, incoming), oldFields = old ? nodeFields(old, previous) : {};
+    if (item.type === 'stamp') {
       const sameAnchor = same(nextFields.stampAttachment, oldFields.stampAttachment);
       if (nextFields.stampAttachment && sameAnchor) {
         // Parent motion is derived at read time and must not overwrite a concurrent drop.
@@ -67,12 +77,8 @@ function patchMaps(map, next, before, fields, nested = false) {
         oldFields.x = undefined; oldFields.y = undefined;
       }
     }
-    patchFields(entry, nextFields, oldFields);
-    if (nested) {
-      let data = entry.get('data');
-      if (!data) { data = new Y.Map(); entry.set('data', data); }
-      patchFields(data, item.data, old?.data || {});
-    }
+    if (entry) patchCard(entry, nextFields, oldFields, item.data, old?.data || {});
+    else createCard(map, item.id, nextFields, item.data, light);
   }
 }
 
@@ -127,12 +133,6 @@ const readPages = doc => [...doc.getMap('pages')].filter(([id, page]) => validPa
 const readSections = doc => [...doc.getMap('sections')].sort(byKey).flatMap(([id, entry]) => { const section = entry instanceof Y.Map && readSection(id, entry.toJSON()); return section ? [section] : []; }).slice(0, maxSections);
 // Raw page IDs are kept; a node whose page was deleted concurrently is shown on the first page.
 const pageTest = pages => { const page = pageResolver(boardPages({ pages })); return (a, b) => page(a.page) === page(b.page); };
-
-// Shared document fields only; editor-only fields (selection, measurements) are added by the caller's local copy.
-const nodeValue = (id, node) => ({ id, type: node.get('type'), position: { x: node.get('x'), y: node.get('y') }, data: node.get('data').toJSON(),
-  ...(node.has('page') ? { page: node.get('page') } : {}),
-  // An out-of-range layer from another replica falls back to the default instead of invalidating the board.
-  ...(validLayer(node.get('z')) ? { z: node.get('z') } : {}) });
 
 // An attached stamp follows its parent's stored position; a stamp whose parent is gone or elsewhere is shown free.
 function stampValue(node, parent, anchor, samePage) {
@@ -206,7 +206,7 @@ const withLocalEdge = (local, id, edge) => { const { order, ...rest } = local ||
 export function readCloudGraph(doc, local = {}, { sharedRuns = false } = {}) {
   const locals = keyed(local.nodes), localGroups = keyed(local.groups), localEdges = keyed(local.edges), localSections = keyed(local.sections), pages = readPages(doc), samePage = pageTest(pages);
   const map = doc.getMap('nodes');
-  const merged = [...map].sort(byKey).map(([id, node]) => withLocalNode(locals.get(id), nodeValue(id, node)));
+  const merged = [...map].sort(byKey).map(([id, node]) => withLocalNode(locals.get(id), readCard(id, node)));
   const byId = keyed(merged);
   const nodes = merged.map(node => node.type !== 'stamp' || node.data.attachedTo === undefined ? node
     : stampValue(node, byId.get(node.data.attachedTo), map.get(node.id).get('stampAttachment'), samePage));
@@ -221,10 +221,10 @@ export function readCloudGraph(doc, local = {}, { sharedRuns = false } = {}) {
 export function readCloudNode(doc, id) {
   const map = doc.getMap('nodes'), entry = map.get(id);
   if (!entry) return undefined;
-  const node = nodeValue(id, entry), parentId = node.data.attachedTo;
+  const node = readCard(id, entry), parentId = node.data.attachedTo;
   if (node.type !== 'stamp' || parentId === undefined) return node;
   const parent = map.get(parentId);
-  return stampValue(node, parent && nodeValue(parentId, parent), entry.get('stampAttachment'), pageTest(readPages(doc)));
+  return stampValue(node, parent && readCard(parentId, parent), entry.get('stampAttachment'), pageTest(readPages(doc)));
 }
 
 // Keys kept in sorted order across reads, so a move never re-sorts and an addition is one binary insert.
@@ -288,7 +288,7 @@ export class CloudGraphReader {
           if (old) { this.values.delete(id); this.anchors.delete(id); this.stamps.delete(id); removed.add(id); this.structural = true; }
           continue;
         }
-        const value = nodeValue(id, node);
+        const value = readCard(id, node);
         if (!old) { added.add(id); this.structural = true; }
         else if (old.type !== value.type || old.page !== value.page || old.data.runId !== value.data.runId || isRetopo(old) !== isRetopo(value) || isMocap(old) !== isMocap(value) || isMeshyTool(old) !== isMeshyTool(value)) this.structural = true;
         this.values.set(id, value); this.anchors.set(id, node.get('stampAttachment'));
@@ -405,12 +405,12 @@ export function applyLocalGraph(doc, graph, previous, origin, stampIds) {
     // Relative anchors preserve concurrent parent moves and direct stamp edits.
     const map = doc.getMap('nodes');
     for (const node of stampIds ? [...stampIds].map(id => map.get(id)) : map.values()) {
-      const data = node instanceof Y.Map && node.get('data');
-      if (!(data instanceof Y.Map) || node.get('type') !== 'stamp' || data.get('attachedTo') === undefined) continue;
-      const parent = map.get(data.get('attachedTo'));
-      if (!(parent instanceof Y.Map) || !canAttachStamp({ type: parent.get('type') })) { data.delete('attachedTo'); node.delete('stampAttachment'); }
+      const attachedTo = node instanceof Y.Map && cardType(node) === 'stamp' ? cardDatum(node, 'attachedTo') : undefined;
+      if (attachedTo === undefined) continue;
+      const parent = map.get(attachedTo);
+      if (!(parent instanceof Y.Map) || !canAttachStamp({ type: cardType(parent) })) { setCardDatum(node, 'attachedTo', undefined); node.delete('stampAttachment'); }
     }
-    patchMaps(map, nodes, previous.nodes, nodeFields, true);
+    patchCards(map, nodes, previous.nodes, hasLightCards(doc));
     patchEdges(doc.getMap('edges'), graph.edges, previous.edges);
     patchMaps(doc.getMap('groups'), (graph.groups || []).map(group => group.nodeIds.every(id => ids.has(id)) ? group : { ...group, nodeIds: group.nodeIds.filter(id => ids.has(id)) }).filter(group => group.nodeIds.length), previous.groups, groupFields);
     // A caller that leaves sections out keeps them as they are.

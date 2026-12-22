@@ -4,6 +4,7 @@ import * as nodeModule from 'node:module';
 import * as Y from 'yjs';
 import { expiredVersions, keyOf, pack, removedMany, restoreDocument, shownVersion, unpack, versionEvery, versionMetadata } from '../cloud/versions.mjs';
 import { applyLocalGraph, readCloudGraph } from '../src/cloud-sync.mjs';
+import { cardDatum, setCardDatum } from '../src/board-cards.mjs';
 
 // Only the Cloudflare base class is replaced; the room, Yjs and SQL run for real against an in-memory R2.
 let DatabaseSync, BoardRoom, Directory, purgeTrash;
@@ -92,7 +93,7 @@ runtimeTest('the room keeps versions while the board changes, before a large del
   const [first] = await room.listVersions();
   assert.deepEqual({ ...first, at: 0, id: first.id.split('-')[1] }, { id: 'auto', at: 0, reason: 'auto', nodes: 30, images: 0, covers: [], editors: ['Alice'] });
   // Within ten minutes another change waits for an alarm, which takes the version once edits stop.
-  room.document.transact(() => room.document.getMap('nodes').get('n0').get('data').set('text', 'renamed'), { state: { name: 'Bob' } });
+  room.document.transact(() => setCardDatum(room.document.getMap('nodes').get('n0'), 'text', 'renamed'), { state: { name: 'Bob' } });
   await room.onSave();
   assert.equal(versions().length, 1);
   assert.ok(alarms.at(-1) > Date.now() + versionEvery - 60000);
@@ -112,7 +113,7 @@ runtimeTest('the room keeps versions while the board changes, before a large del
   const restored = await room.restoreVersion({ id: deletion.id, user: { name: 'Carol', email: 'carol@studio.example' } });
   assert.equal(restored.restored.id, deletion.id); assert.ok(restored.restored.changed >= 25);
   assert.equal(room.document.getMap('nodes').size, 30);
-  assert.equal(room.document.getMap('nodes').get('n0').get('data').get('text'), 'renamed');
+  assert.equal(cardDatum(room.document.getMap('nodes').get('n0'), 'text'), 'renamed');
   const listed = await room.listVersions();
   assert.equal(listed.filter(version => version.reason === 'before-restore').length, 1);
   assert.equal(listed.filter(version => version.reason === 'before-delete').length, 1);

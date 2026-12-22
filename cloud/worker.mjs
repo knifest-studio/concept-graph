@@ -24,6 +24,7 @@ import { agentsRoute } from './agents.mjs';
 import { agentScopes, authorize } from './oauth.mjs';
 import { purgeTrash } from './trash.mjs';
 import { voiceIce } from './voice.mjs';
+import { archiveKey } from './run-archive.mjs';
 import { analyticsRoute, purgeAnalytics } from './analytics.mjs';
 import { templateCopy } from './template-copy.mjs';
 import { alertQuiet, telegramSender } from './alerts.mjs';
@@ -173,6 +174,18 @@ async function versionRoute(request, env, user, url, boardId, versionId) {
   if (!canEdit(board.role)) return error('You can only view this board.', 403);
   const result = await room.restoreVersion({ id: versionId, user: { name: user.name, email: user.email } });
   return result.error ? error(result.error, result.status) : json(result);
+}
+
+// One file of a board's old generations, which its document lists (run-archive.mjs). Files never change once written, so
+// a browser keeps them.
+async function historyRoute(request, env, user, boardId, file) {
+  if (request.method !== 'GET') return error('Method not allowed.', 405);
+  const board = boardPattern.test(boardId) && await directory(env).boardFor(boardId, user.email);
+  if (!board) return error('Board not found.', 404);
+  if (!board.role) return error('You don’t have access to this board.', 403);
+  const key = archiveKey(boardId, file), object = key && await env.FILES.get(key);
+  if (!object) return error('History not found.', 404);
+  return new Response(object.body, { encodeBody: 'manual', headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip', 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' } });
 }
 
 // A file a signed link names, whole or by byte range (MP4 only): only a request that asks for a range gets one (206);
@@ -401,6 +414,8 @@ async function route(request, env) {
   }
   const versionMatch = path.match(/^\/api\/cloud\/boards\/([^/]+)\/versions(?:\/([^/]+)\/restore)?$/);
   if (versionMatch) return versionRoute(request, env, user, url, versionMatch[1], versionMatch[2]);
+  const historyMatch = path.match(/^\/api\/cloud\/boards\/([^/]+)\/history\/([^/]+)$/);
+  if (historyMatch) return historyRoute(request, env, user, historyMatch[1], historyMatch[2]);
   const boardMatch = path.match(/^\/api\/cloud\/boards\/([^/]+)(\/sharing|\/access-request)?$/);
   if (boardMatch) {
     const id = boardMatch[1], store = directory(env);
