@@ -11,7 +11,8 @@
       { "name": "BoardRoom", "class_name": "BoardRoom" },
       { "name": "Directory", "class_name": "Directory" },
       { "name": "Relay", "class_name": "Relay" }
-    ]
+    ],
+    "code_update_strategy": { "mode": "immediate" }
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["BoardRoom", "Directory"] },

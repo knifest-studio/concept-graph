@@ -58,7 +58,7 @@ For local browser verification without Google credentials, add `DEV_LOGIN="1"` t
 1. Create a free Cloudflare account and enable R2 in the dashboard (it asks for a payment method; 10 GB/month is free).
 2. `npx wrangler login`
 3. `npx wrangler r2 bucket create concept-graph-files`, then add its backup lock and lifecycle rules (see [Version history, deleted boards and backups](#version-history-deleted-boards-and-backups)).
-4. `npm run cloud:deploy` — prints the site URL. To include helper downloads on the site, deploy again with `CONCEPT_GRAPH_NODE_ARCHIVES` (folder with the Node.js archives listed in `scripts/helper-build.mjs`) and `CONCEPT_GRAPH_HELPER_SITE=<site URL>`; the launchers then point at your site.
+4. `npm run cloud:deploy` — prints the site URL. To include helper downloads on the site, deploy again with `CONCEPT_GRAPH_NODE_ARCHIVES` (folder with the Node.js archives listed in `scripts/helper-build.mjs`) and `CONCEPT_GRAPH_HELPER_SITE=<site URL>`; the launchers then point at your site. On a site in use, deploy when no generation is running: every open board restarts at once, and a generation it was making is lost. That is `code_update_strategy` in `cloud/wrangler.jsonc`; by default Cloudflare lets a busy board run on for [up to five minutes](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/) and then restarts it in the middle of whatever has started since.
 5. Configure the secrets, then verify **Sign in with Google** at the deployed URL. `SITE_OWNER_EMAIL` is your own Google email: you become the owner of the boards created before sharing (see [Sharing boards](#sharing-boards)).
 
    ```sh
@@ -153,7 +153,7 @@ Available models are separate buttons below the prompt, with independent progres
 
 Cloud image prompts also offer **GPT Image** (`gpt-image-2.5-flare`) beside Codex and Nano Banana. Allowed people need neither a ChatGPT subscription nor a helper. It runs entirely in the board's Durable Object on the company key, which never reaches the browser, board export or MCP response. **Describe image** nodes offer Codex, Gemini or **GPT** (`gpt-6.1-terra` through `/v1/responses` on the same OpenAI key); upscaling is unchanged. The local app has no GPT Image option.
 
-Store the key as a Worker secret, then deploy the updated Worker and cloud UI:
+Take `OPENAI_RELAY` out of `cloud/wrangler.jsonc` first, unless everyone who will use GPT on your site works where OpenAI serves people (see below). Then store the key as a Worker secret and deploy the updated Worker and cloud UI:
 
 ```sh
 npx wrangler secret put OPENAI_API_KEY -c cloud/wrangler.jsonc
