@@ -109,7 +109,7 @@ test('a rebuild waits for real history, a day since the last, an empty and quiet
   assert.equal(due({ last: now - compactEvery + 1 }).wait, 'rebuilt recently');
   assert.equal(due({ hold: now + 1 }).wait, 'rebuilt recently');
   assert.equal(weighed, 0);
-  assert.equal(due({}, () => ({ structs: 1000, dead: 249, bytes: 200 * mb })).wait, 'little history');
+  assert.equal(due({}, () => ({ structs: 1000, dead: 249, bytes: 20 * mb })).wait, 'little history');
   assert.ok(due({}, () => ({ structs: 1000, dead: 250, bytes: 20 * mb })).weight);
   assert.equal(due({ sockets: 1 }).wait, 'tabs are attached');
   assert.equal(due({ tabsAt: now - quietFor + 1 }).wait, 'tabs were here a moment ago');
@@ -117,9 +117,9 @@ test('a rebuild waits for real history, a day since the last, an empty and quiet
   assert.equal(due({ first: undefined }).wait, 'old tabs may return');
   // A board close to the room's limit waits for none of them, only for a day since the last attempt.
   const urgent = () => ({ structs: 1000, dead: 600, bytes: urgentBytes });
-  assert.deepEqual(due({ sockets: 3, tabsAt: now, first: now }, urgent), { weight: urgent(), light: false, urgent: true });
+  assert.deepEqual(due({ light: true, sockets: 3, tabsAt: now, first: now }, urgent), { weight: urgent(), light: true, urgent: true });
   assert.equal(due({ last: now - hour }, urgent).wait, 'rebuilt recently');
-  assert.equal(due({}, () => ({ structs: 1000, dead: 200, bytes: urgentBytes })).wait, 'little history');
+  assert.equal(due({ light: true }, () => ({ structs: 1000, dead: 200, bytes: urgentBytes })).wait, 'little history');
   assert.ok(warnBytes < urgentBytes && urgentBytes < 128 * mb && diedWait > compactEvery);
 
   // Light cards are reason enough by themselves, however little history there is, but only when no tab from before them has
@@ -130,7 +130,10 @@ test('a rebuild waits for real history, a day since the last, an empty and quiet
   assert.deepEqual(due({ oldTabsAt: now - lightAfter }, calm), { weight: calm(), light: true });
   // It waits for the same quiet as any other rebuild, except on a board close to the limit.
   assert.equal(due({ oldTabsAt: now - day, sockets: 1 }, calm).wait, 'tabs are attached'); assert.equal(due({ oldTabsAt: now - day, tabsAt: now }, calm).wait, 'tabs were here a moment ago');
-  assert.deepEqual(due({ oldTabsAt: now - day, sockets: 1 }, () => ({ ...calm(), bytes: urgentBytes })), { weight: { ...calm(), bytes: urgentBytes }, light: true, urgent: true });
+  // That one does not wait for the last old tab either: one forgotten in the background would keep it at the limit.
+  const pressed = () => ({ ...calm(), bytes: urgentBytes });
+  for (const oldTabsAt of [now - day, now, undefined]) assert.deepEqual(due({ oldTabsAt, sockets: 1 }, pressed), { weight: pressed(), light: true, urgent: true });
+  assert.equal(due({ oldTabsAt: now, last: now - hour }, pressed).wait, 'rebuilt recently');
   // A light board is rebuilt for its history only, and stays light.
   assert.equal(due({ light: true, oldTabsAt: now - day }, calm).wait, 'little history'); assert.deepEqual(due({ light: true }), { weight: heavy(), light: true });
 });
@@ -434,23 +437,26 @@ runtimeTest('a heavy board leaves generations less of the room, and a rebuilt on
   assert.equal(room.memory.limit, 6 * mb);
 });
 
-runtimeTest('the owner hears once a day of a board that takes half of a room’s memory', async t => {
-  const { told, open } = board(t);
-  const room = await open(), now = Date.now();
-  room.document.getMap('nodes').set('n', 1);
-  room.warnOfSize(warnBytes / 4 - 1000, 1, now); await null;
-  assert.equal(told.length, 0);
-  room.warnOfSize(20 * mb, 4935, now); room.warnOfSize(21 * mb, 4935, now + day - 1);
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.deepEqual(told, [{ source: 'warning', kind: 'board_size', name: 'Пам’ять дошки', error: 'A board takes about 80 MiB of the 128 MiB a room has. Little of that is edit history, so a rebuild will not help.',
-    facts: { nodes: 4935, records: structCount(room.document), history: '0%', storedMiB: 20 }, board: 'board-1' }]);
-  // A day on it is said again; by then most of the board is leftovers of edits.
+runtimeTest('the owner hears once a day of a board that takes half of a room’s memory and will not get smaller by itself', async t => {
+  const { values, told, open } = board(t);
+  const room = await open(), now = Date.now(), said = async (storedBytes, at) => { const from = told.length; room.warnOfSize(storedBytes, 4935, at); await new Promise(resolve => setTimeout(resolve, 0)); return told.slice(from).map(({ error }) => error); };
+  // A light board with little history: nothing the site does by itself will help.
+  room.document.getMap('meta').set('cards', cardsFormat); room.document.getMap('nodes').set('n', 1);
+  assert.deepEqual(await said(warnBytes / 4 - 1000, now), []);
+  assert.equal((await said(17 * mb, now)).length, 1); assert.deepEqual(await said(18 * mb, now + day - 1), []);
+  assert.deepEqual(told, [{ source: 'warning', kind: 'board_size', name: 'Пам’ять дошки', error: 'A board takes about 68 MiB of the 128 MiB a room has. The site cannot make it smaller: start a new board for new work, or delete what is no longer needed.',
+    facts: { nodes: 4935, records: structCount(room.document), history: '0%', storedMiB: 17 }, board: 'board-1' }]);
+  // Later most of it is leftovers of edits: the next quiet hour takes them away, so it is no news below the limit.
   for (let move = 0; move < 6; move++) room.document.getMap('nodes').set('n', move);
-  room.warnOfSize(21 * mb, 4935, now + day);
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(told.length, 2);
-  assert.equal(told[1].error, 'A board takes about 84 MiB of the 128 MiB a room has. It will be rebuilt without its edit history when its room next starts.');
-  assert.ok(/^\d+%$/.test(told[1].facts.history) && parseInt(told[1].facts.history) >= 25);
+  assert.deepEqual(await said(17 * mb, now + day), []); assert.equal(values.get('size:warned'), now);
+  assert.deepEqual(await said(21 * mb, now + day), ['A board takes about 84 MiB of the 128 MiB a room has. It will be rebuilt without its edit history when its room next starts.']);
+  assert.ok(parseInt(told[1].facts.history) >= 25);
+  // The same goes for a board whose cards are still to become light, unless its last rebuild did not finish.
+  room.document.getMap('meta').delete('cards');
+  assert.deepEqual(await said(17 * mb, now + 2 * day), []);
+  assert.deepEqual(await said(21 * mb, now + 2 * day), ['A board takes about 84 MiB of the 128 MiB a room has. It will be rebuilt with light cards and without its edit history when its room next starts.']);
+  values.set('compact:hold', now + 4 * day);
+  assert.match((await said(17 * mb, now + 3 * day))[0], /about 68 MiB .* The site cannot make it smaller/);
 });
 
 // Images as the site places them, with nothing edited since: no history, but a dozen records each.
@@ -495,24 +501,25 @@ runtimeTest('a tab from before light cards keeps its board as it is, and so it d
   const old = connect(first, 'new'); assert.ok(since() < hour); state.sockets = [old, mine];
   ago(3 * day); first.tabsNoted = 0; first.onMessage(mine, syncUpdate(new Y.Doc())); assert.ok(since() < hour);
   ago(3 * day); await first.onClose(old, 1000, '', true); assert.ok(since() < hour);
-  // One asleep on the board for days, with nobody saying a word, counts when the room starts again, however heavy the
-  // board is by then; a sleeping tab of this release does not.
+  // One asleep on the board for days, with nobody saying a word, counts when the room starts again; a sleeping tab of
+  // this release does not. Neither holds a board that is close to the limit.
   state.sockets = [mine]; ago(3 * day); const woken = await open(); assert.ok(since() >= 3 * day); assert.equal(woken.rebuildDue(urgentBytes).light, true);
-  state.sockets = [old, mine]; await open(); assert.ok(since() < hour); ago(3 * day); assert.notEqual(woken.rebuildDue(urgentBytes).light, true); state.sockets = [];
+  state.sockets = [old, mine]; await open(); assert.ok(since() < hour); assert.equal(woken.rebuildDue(urgentBytes).light, true); state.sockets = [];
   // It left yesterday evening and is back in the morning: the first quiet hour of the night changed nothing for it.
   settle(); ago(15 * hour); const morning = await open(); assert.equal(values.get('doc:epoch'), undefined); assert.equal(connect(morning, 0).closed, null);
   settle(); ago(lightAfter); await open(); assert.equal(values.get('doc:epoch'), 1);
 });
 
-runtimeTest('a board close to the limit becomes light under open tabs, and each is told what it can follow', async t => {
-  const { values, told, state, open, connect, storedBytes, settle } = board(t), first = await open(); calmBoard(first.document); await first.onSave();
-  settle(); values.set('tabs:old', Date.now() - lightAfter); values.set('tabs:at', Date.now());
-  const [reads, old, older] = [connect(first, 'new', cardsFormat), connect(first, 'new'), connect(first)]; state.sockets = [reads, old, older]; for (const socket of state.sockets) socket.sent = [];
-  const weight = { ...weigh(first.document, storedBytes()), bytes: urgentBytes };
-  assert.equal(first.compact(weight, true), true); assert.equal(hasLightCards(first.document), true);
-  assert.deepEqual([reads, old, older].map(socket => [socket.closed[0], custom(socket).map(message => message.type)]), [[4410, ['renewed']], [4429, []], [4429, []]]);
-  await Promise.resolve();
-  assert.deepEqual(told.map(({ kind }) => kind), ['board_compacted']); assert.match(told[0].error, /without its edit history, with light cards: about 80 → \d+ MiB/);
+runtimeTest('a board close to the limit becomes light under open tabs, old ones included, and each is told what it can follow', async t => {
+  const { values, told, state, open, connect } = board(t), first = await open(); calmBoard(first.document);
+  first.document.getMap('meta').set('ballast', 'x'.repeat(20 * mb));
+  const [reads, old, older] = [connect(first, 'new', cardsFormat), connect(first, 'new'), connect(first)]; state.sockets = [reads, old, older];
+  await first.onSave(); const before = readCloudGraph(first.document); for (const socket of state.sockets) socket.sent = [];
+  // People are at work, and tabs from before light cards are among theirs: the next start of the room waits for nobody.
+  const room = await open(); assert.equal(values.get('doc:epoch'), 1); assert.equal(hasLightCards(room.document), true); assert.deepEqual(readCloudGraph(room.document), before);
+  assert.deepEqual([reads, old, older].map(socket => [socket.closed?.[0], custom(socket).map(message => message.type)]), [[4410, ['renewed']], [4429, []], [4429, []]]);
+  assert.deepEqual(told.map(({ kind }) => kind), ['board_size', 'board_compacted']); assert.match(told[0].error, /will be rebuilt with light cards and without its edit history when its room next starts/);
+  assert.match(told[1].error, /without its edit history, with light cards: about \d+ → \d+ MiB/);
 });
 
 runtimeTest('a light board keeps its cards light: sizes read by the room, new cards, and a restored version', async t => {

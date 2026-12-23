@@ -299,13 +299,16 @@ export class BoardRoom extends YServer {
     this.tellOnce('relay:told', { kind: 'relayed_call_finished', name: 'Відмова за регіоном', error: 'A generation OpenAI refused for the region it was sent from was sent again by the site itself and finished.', facts: { colo, loc } });
   }
 
-  // The owner hears when a board takes half of what a room can hold, at most once a day, and whether a rebuild will help.
+  // The owner hears, at most once a day, of a board that takes half of what a room can hold and will not get smaller by
+  // itself. One that the next quiet hour will rebuild is no news, unless it comes close to the limit first or its last
+  // rebuild did not finish.
   warnOfSize(storedBytes, nodes, now = Date.now()) {
     const kv = this.ctx.storage.kv;
     if (memoryEstimate(structCount(this.document), storedBytes) < warnBytes || now - (kv.get('size:warned') || 0) < 24 * 60 * 60 * 1000) return;
+    const weight = weigh(this.document, storedBytes), light = hasLightCards(this.document), helps = (!light || worthRebuilding(weight)) && now >= (kv.get('compact:hold') || 0);
+    if (helps && weight.bytes < urgentBytes) return;
     kv.put('size:warned', now);
-    const weight = weigh(this.document, storedBytes), helps = worthRebuilding(weight);
-    this.tellOwner({ source: 'warning', kind: 'board_size', name: 'Пам’ять дошки', error: `A board takes about ${megabytes(weight.bytes)} MiB of the 128 MiB a room has. ${helps ? `It will be rebuilt without its edit history ${weight.bytes >= urgentBytes ? 'when its room next starts' : 'once nobody is on it'}.` : 'Little of that is edit history, so a rebuild will not help.'}`,
+    this.tellOwner({ source: 'warning', kind: 'board_size', name: 'Пам’ять дошки', error: `A board takes about ${megabytes(weight.bytes)} MiB of the 128 MiB a room has. ${helps ? `It will be rebuilt ${light ? '' : 'with light cards and '}without its edit history when its room next starts.` : 'The site cannot make it smaller: start a new board for new work, or delete what is no longer needed.'}`,
       facts: { nodes, records: weight.structs, history: `${Math.round(100 * weight.dead / Math.max(1, weight.structs))}%`, storedMiB: megabytes(storedBytes) } });
   }
 

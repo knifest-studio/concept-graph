@@ -19,9 +19,10 @@ export const structBytes = 175, contentFactor = 4;
 // quarter of its records left over from edits: a rebuild would free too little to be worth turning tabs away.
 export const compactFrom = mb;
 export const worthRebuilding = ({ structs, dead }) => dead * 4 >= structs;
-// The owner hears of a board at half the room's memory. Past 80 MiB the document leaves generations less than half of
-// their usual memory (room-memory.mjs memoryBudgetFor), and a rebuild waits for nothing and nobody: on Dec 21 2026 a
-// board at about 86 MiB lost its room, and everybody's running generations, to one call with many references.
+// The owner hears of a board at half the room's memory that will not get smaller by itself. Past 80 MiB the document
+// leaves generations less than half of their usual memory (room-memory.mjs memoryBudgetFor), and a rebuild waits for
+// nothing and nobody: on Dec 21 2026 a board at about 86 MiB lost its room, and everybody's running generations, to
+// one call with many references.
 export const warnBytes = 64 * mb, urgentBytes = 80 * mb;
 // At most one rebuild a day, and a week's pause after one that did not finish. Until a board is close to the limit, a
 // rebuild also waits for three days after this code first opened it, while tabs from before epochs may still be about,
@@ -29,7 +30,8 @@ export const warnBytes = 64 * mb, urgentBytes = 80 * mb;
 export const compactEvery = 24 * hour, diedWait = 7 * 24 * hour, legacyWait = 72 * hour, quietFor = hour;
 // A release from before light cards cannot read them, nor show the runs a board keeps in files (run-archive.mjs). Both
 // wait until none of its tabs has been on the board for a day, so a tab left open overnight still works in the morning,
-// where the site asks to reload it. Until then this release can also be taken back.
+// where the site asks to reload it. Until then this release can also be taken back. A board close to the limit does not
+// wait for such tabs: one forgotten in the background, coming back every morning, would keep it there.
 export const lightAfter = 24 * hour;
 // Every map a board keeps. A document with anything else at its root is never rebuilt.
 export const rootMaps = ['nodes', 'edges', 'groups', 'pages', 'sections', 'templates', 'runs', 'archive', 'meta'];
@@ -54,9 +56,9 @@ export function weigh(doc, storedBytes) {
 export function compactionDue({ storedBytes, sockets, light = false, last = 0, hold = 0, first, oldTabsAt, tabsAt = 0, now }, weight) {
   if (storedBytes < compactFrom) return { wait: 'small' };
   if (now < hold || now - last < compactEvery) return { wait: 'rebuilt recently' };
-  const lighten = !light && now - (oldTabsAt ?? now) >= lightAfter, measured = weight(), due = { weight: measured, light: light || lighten };
+  const measured = weight(), urgent = measured.bytes >= urgentBytes, lighten = !light && (urgent || now - (oldTabsAt ?? now) >= lightAfter), due = { weight: measured, light: light || lighten };
   if (!lighten && !worthRebuilding(measured)) return { wait: 'little history' };
-  if (measured.bytes >= urgentBytes) return { ...due, urgent: true };
+  if (urgent) return { ...due, urgent: true };
   if (sockets) return { wait: 'tabs are attached' };
   if (now - tabsAt < quietFor) return { wait: 'tabs were here a moment ago' };
   if (now - (first ?? now) < legacyWait) return { wait: 'old tabs may return' };
