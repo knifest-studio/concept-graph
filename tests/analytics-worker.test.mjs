@@ -198,3 +198,14 @@ test('playing a recording writes no rate-limit rows', async t => {
   await call(`/sessions/${id}`, { method: 'GET', admin: true });
   assert.notDeepEqual({ ...rows() }, { ...before });
 });
+
+test('a request that ends before the tables are set up does not block the requests after it', async t => {
+  const { env, call, send } = setup(t), { prepare } = env.DB;
+  // The first request's setup never finishes, as when Cloudflare drops a request whose tab closed.
+  env.DB.prepare = query => query.startsWith('CREATE') ? { run: () => new Promise(() => {}) } : prepare(query);
+  call('/batch', { data: send() }).catch(() => {});
+  await new Promise(resolve => setImmediate(resolve));
+  env.DB.prepare = prepare;
+  const answer = await Promise.race([call('/batch', { data: send() }), new Promise(resolve => setTimeout(resolve, 1000, null))]);
+  assert.equal(answer?.status, 204);
+});

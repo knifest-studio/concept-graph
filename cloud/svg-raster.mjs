@@ -4,9 +4,10 @@ let compiledModule;
 export const svgPreviewSide = 2048;
 
 export async function rasterSvg(svg, source, { maxSide = svgPreviewSide, module } = {}) {
-  // Only the compiled module is shared. Each render owns its instance and linear memory.
-  compiledModule ||= module ? Promise.resolve(module) : import('@resvg/resvg-wasm/index_bg.wasm').then(wasm => wasm.default);
-  const Resvg = await createResvg(await compiledModule);
+  // Only the compiled module is shared, and only once it is loaded: a load still running belongs to the request that began
+  // it and is lost with it (analyticsSchema in analytics.mjs says how). Each render owns its instance and linear memory.
+  compiledModule ||= module || (await import('@resvg/resvg-wasm/index_bg.wasm')).default;
+  const Resvg = await createResvg(compiledModule);
   const font = { loadSystemFonts: false }, options = { font };
   let renderer = new Resvg(svg, JSON.stringify(options)), image;
   try {

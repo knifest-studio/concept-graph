@@ -1,23 +1,26 @@
 import { readBody } from './assets.mjs';
 import { eventBytes, replayBytes, sessionReplayBytes, sessionPattern, validateBatch, replaySequence, replayKey, retentionCutoffs } from '../src/analytics-core.mjs';
 
-const initialized = new WeakMap();
+const initialized = new WeakSet();
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
 const json = value => Response.json(value, { headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
 const empty = () => new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
-export function analyticsSchema(db) {
-  if (!initialized.has(db)) initialized.set(db, (async () => {
-    for (const query of [
-      `CREATE TABLE IF NOT EXISTS analytics_sessions (id TEXT PRIMARY KEY, user TEXT NOT NULL, started INTEGER NOT NULL, last_seen INTEGER NOT NULL, day TEXT NOT NULL, event_count INTEGER NOT NULL DEFAULT 0, replay_chunks INTEGER NOT NULL DEFAULT 0, replay_bytes INTEGER NOT NULL DEFAULT 0, duration INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 0, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0, platform TEXT NOT NULL DEFAULT '', metadata TEXT NOT NULL DEFAULT '{}')`,
-      `CREATE TABLE IF NOT EXISTS analytics_events (session TEXT NOT NULL, seq INTEGER NOT NULL, time INTEGER NOT NULL, user TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, area TEXT NOT NULL, board TEXT NOT NULL, details TEXT NOT NULL, PRIMARY KEY(session, seq))`,
-      'CREATE INDEX IF NOT EXISTS analytics_events_time ON analytics_events(time)',
-      'CREATE INDEX IF NOT EXISTS analytics_sessions_time ON analytics_sessions(started)',
-      `CREATE TABLE IF NOT EXISTS analytics_replays (session TEXT NOT NULL, seq INTEGER NOT NULL, key TEXT NOT NULL, bytes INTEGER NOT NULL, created INTEGER NOT NULL, encoding TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session, seq))`,
-      'CREATE INDEX IF NOT EXISTS analytics_replays_time ON analytics_replays(created)',
-      'CREATE TABLE IF NOT EXISTS analytics_limits (user TEXT NOT NULL, minute INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(user, minute))'
-    ]) await db.prepare(query).run();
-  })().catch(cause => { initialized.delete(db); throw cause; }));
-  return initialized.get(db);
+// Only a finished setup is remembered, never one still running. A running one belongs to the request that began it, and
+// Cloudflare never settles it once that request ends early (a tab closing on its last batch): on Dec 24 every analytics
+// request that waited for such a setup failed until the Worker instance was replaced. Its queries change nothing when
+// run again, so requests that arrive together each run them.
+export async function analyticsSchema(db) {
+  if (initialized.has(db)) return;
+  for (const query of [
+    `CREATE TABLE IF NOT EXISTS analytics_sessions (id TEXT PRIMARY KEY, user TEXT NOT NULL, started INTEGER NOT NULL, last_seen INTEGER NOT NULL, day TEXT NOT NULL, event_count INTEGER NOT NULL DEFAULT 0, replay_chunks INTEGER NOT NULL DEFAULT 0, replay_bytes INTEGER NOT NULL DEFAULT 0, duration INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 0, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0, platform TEXT NOT NULL DEFAULT '', metadata TEXT NOT NULL DEFAULT '{}')`,
+    `CREATE TABLE IF NOT EXISTS analytics_events (session TEXT NOT NULL, seq INTEGER NOT NULL, time INTEGER NOT NULL, user TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, area TEXT NOT NULL, board TEXT NOT NULL, details TEXT NOT NULL, PRIMARY KEY(session, seq))`,
+    'CREATE INDEX IF NOT EXISTS analytics_events_time ON analytics_events(time)',
+    'CREATE INDEX IF NOT EXISTS analytics_sessions_time ON analytics_sessions(started)',
+    `CREATE TABLE IF NOT EXISTS analytics_replays (session TEXT NOT NULL, seq INTEGER NOT NULL, key TEXT NOT NULL, bytes INTEGER NOT NULL, created INTEGER NOT NULL, encoding TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session, seq))`,
+    'CREATE INDEX IF NOT EXISTS analytics_replays_time ON analytics_replays(created)',
+    'CREATE TABLE IF NOT EXISTS analytics_limits (user TEXT NOT NULL, minute INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(user, minute))'
+  ]) await db.prepare(query).run();
+  initialized.add(db);
 }
 // One counter per account and 10 minutes, stored under the window's first minute. Each request writes one row either way,
 // but a new counter row writes one more and its deletion by the daily purge another: with a counter per minute that was
