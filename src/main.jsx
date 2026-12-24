@@ -811,18 +811,18 @@ function GenerationControl({ status, version, readiness, required = true, helper
 }
 
 
-// Nano Banana and GPT Image draw on one allowance (images per person per day, the team's monthly budget), so it shows
+// Nano Banana and GPT Image draw on one allowance (money per person per day, the team's monthly budget), so it shows
 // once, as bars like Codex's limits; a model that isn't set up or open to this person says so on its own line.
 function SiteLimits({ status }) {
   const models = [[generators.nanoBanana, 'Nano Banana', status], [generators.gptImage, 'GPT Image', status.gptImage]].filter(([, , provider]) => provider);
   const usable = models.filter(([, , provider]) => provider.configured && provider.allowed), shown = usable[0]?.[2];
   // The team's budget comes only to site admins; everyone else sees their own day, and a line once the month's budget is used up.
-  const left = shown ? Math.max(0, shown.dailyImages - shown.usedToday) : 0, team = typeof shown?.monthlyUsd === 'number', money = team ? Math.max(0, shown.monthlyUsd - shown.teamSpentUsd) : 0;
+  const left = shown ? Math.max(0, shown.dailyUsd - shown.spentTodayUsd) : 0, team = typeof shown?.monthlyUsd === 'number', money = team ? Math.max(0, shown.monthlyUsd - shown.teamSpentUsd) : 0;
   return <section className="generation-providers">
     {shown && <>
       <div className="usage-heading"><strong>{usable.map(([, name]) => name).join(' · ')}</strong>{usable.length > 1 && <span className="shared-limit">{t('shared limit')}</span>}</div>
-      <div className="usage-window"><div><span>{t('Today')}</span><strong>{t('{left} of {limit} left', { left, limit: shown.dailyImages })}</strong></div>
-        <progress max={shown.dailyImages} value={left} aria-label={t('Images left today')}/></div>
+      <div className="usage-window"><div><span>{t('Today')}</span><strong>{t('{left} of {limit} left', { left: dollars(left), limit: dollars(shown.dailyUsd) })}</strong></div>
+        <progress max={shown.dailyUsd} value={left} aria-label={t('Daily limit left')}/></div>
       {team && <div className="usage-window"><div><span>{t('Team this month')}</span><strong>{t('{left} of {limit} left', { left: dollars(money), limit: dollars(shown.monthlyUsd) })}</strong></div>
         <progress max={shown.monthlyUsd} value={money} aria-label={t('Team budget left this month')}/></div>}
       {shown.budgetUsedUp && <p><span>{t('Team budget for this month is used up')}</span></p>}

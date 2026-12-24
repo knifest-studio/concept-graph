@@ -135,7 +135,7 @@ export function SpendingDialog({ services, onClose }) {
               </div>
               <div className="spending-share" aria-hidden="true"><i style={{ width: `${share * 100}%` }}/></div>
               <div className="spending-kinds">{person.kinds.map(item => <span key={item.kind} title={item.kind === 'earlier' ? t('Made before the site recorded what each generation was.') : undefined}>{kindLabel(item, data.splitSince)}<em>{money(item.usd)}</em></span>)}</div>
-              {!picked && current && (person.todayImages > 0 || person.todayUsd > 0) && <small className="spending-today">{t('Today: {images} of {limit} images, {spent}', { images: person.todayImages, limit: data.dailyImages, spent: money(person.todayUsd) })}</small>}
+              {!picked && current && (person.todayImages > 0 || person.todayUsd > 0) && <small className="spending-today">{t('Today: {spent} of {limit}, images: {images}', { images: person.todayImages, limit: money(data.dailyUsd), spent: money(person.todayUsd) })}</small>}
             </li>;
           })}
           {!listed.length && <li className="share-muted">{t('No spending in this month.')}</li>}

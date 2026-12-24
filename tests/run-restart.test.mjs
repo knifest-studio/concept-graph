@@ -50,7 +50,7 @@ function site(t, answer) {
   t.after(() => database.close());
   const sql = { exec(query, ...bindings) { const rows = database.prepare(query).all(...bindings).map(row => ({ ...row })); return { toArray: () => rows }; } };
   let directory;
-  const env = { SESSION_SECRET: 'test', GEMINI_API_KEY: 'gemini', OPENAI_API_KEY: 'openai', FAL_KEY: 'fal', NANO_BANANA_ALLOWED: '@studio.example', NANO_BANANA_DAILY_IMAGES: '100', NANO_BANANA_MONTHLY_USD: '100', SITE_OWNER_EMAIL: lead.email,
+  const env = { SESSION_SECRET: 'test', GEMINI_API_KEY: 'gemini', OPENAI_API_KEY: 'openai', FAL_KEY: 'fal', NANO_BANANA_ALLOWED: '@studio.example', NANO_BANANA_DAILY_USD: '100', NANO_BANANA_MONTHLY_USD: '100', SITE_OWNER_EMAIL: lead.email,
     Directory: { idFromName: name => name, get: () => directory },
     FILES: {
       async put(key, bytes, metadata) { files.set(key, { bytes: new Uint8Array(bytes), ...metadata }); },

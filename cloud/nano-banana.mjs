@@ -78,11 +78,11 @@ export const localEndpoint = value => {
 };
 
 // Production sets the same numbers in wrangler.jsonc; these apply when a variable is missing or unreadable.
-export const defaultDailyImages = 300, defaultMonthlyUsd = 800;
+export const defaultDailyUsd = 30, defaultMonthlyUsd = 800;
 export function nanoSettings(env) {
   return {
     configured: typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim() !== '', provider: 'google',
-    dailyImages: Math.floor(limit(env.NANO_BANANA_DAILY_IMAGES, defaultDailyImages)), monthlyUsd: limit(env.NANO_BANANA_MONTHLY_USD, defaultMonthlyUsd),
+    dailyUsd: limit(env.NANO_BANANA_DAILY_USD, defaultDailyUsd), monthlyUsd: limit(env.NANO_BANANA_MONTHLY_USD, defaultMonthlyUsd),
     endpoint: (env.NANO_BANANA_ENDPOINT && localEndpoint(env.NANO_BANANA_ENDPOINT)) || googleEndpoint,
   };
 }
@@ -202,15 +202,16 @@ export async function nanoBinaryMask(base, mask, binary = false) {
   return bytes ? { mimeType: 'image/png', data: base64(bytes) } : null;
 }
 
+export const cents = usd => Math.round(usd * 100) / 100;
 // Usage figures are shown only to people who may use the site's API keys.
 export async function nanoStatus(user, env, directory, settings = nanoSettings(env)) {
   const allowed = await directory.nanoAllowed(user.email);
   if (!settings.configured || !allowed) return { configured: settings.configured, allowed };
-  const { usedToday, teamSpentUsd, paused } = await directory.nanoUsage(user.email), pause = paused?.[settings.provider];
-  return { configured: true, allowed: true, dailyImages: settings.dailyImages, usedToday, monthlyUsd: settings.monthlyUsd, teamSpentUsd: Math.round(teamSpentUsd * 100) / 100, ...(pause ? { paused: pause } : {}) };
+  const { spentTodayUsd, teamSpentUsd, paused } = await directory.nanoUsage(user.email), pause = paused?.[settings.provider];
+  return { configured: true, allowed: true, dailyUsd: settings.dailyUsd, spentTodayUsd: cents(spentTodayUsd), monthlyUsd: settings.monthlyUsd, teamSpentUsd: cents(teamSpentUsd), ...(pause ? { paused: pause } : {}) };
 }
 
-// The team's monthly budget and spend are for site admins. Everyone else sees only their own daily images, and that the
+// The team's monthly budget and spend are for site admins. Everyone else sees only their own day's money, and that the
 // month's budget is used up when it is, so a disabled Generate still says why.
 export function personalStatus(status, siteRole) {
   if (siteRole || !status || typeof status !== 'object' || !('monthlyUsd' in status)) return status;

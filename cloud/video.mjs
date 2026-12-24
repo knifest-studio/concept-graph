@@ -2,14 +2,14 @@ import { promptText, runInputs } from '../graph.mjs';
 import { resolveVideo } from '../src/video-generation.mjs';
 import { maxVideoBytes, validateMp4Header } from '../src/video-assets.mjs';
 import { falHost, falQueue, falResultUrl, safeFalEndpoint } from './fal-queue.mjs';
-import { NanoError, nanoSettings } from './nano-banana.mjs';
+import { NanoError, nanoSettings, cents } from './nano-banana.mjs';
 import { upscaleSettings } from './upscale.mjs';
 
 export async function videoStatus(user, env, directory) {
   const configured = upscaleSettings(env).fal, allowed = await directory.videoAllowed(user.email);
   if (!configured || !allowed) return { configured, allowed };
-  const { dailyImages, monthlyUsd } = nanoSettings(env), { usedToday, teamSpentUsd, paused } = await directory.nanoUsage(user.email);
-  return { configured, allowed, dailyImages, usedToday, monthlyUsd, teamSpentUsd: Math.round(teamSpentUsd * 100) / 100, ...(paused?.fal ? { paused: paused.fal } : {}) };
+  const { dailyUsd, monthlyUsd } = nanoSettings(env), { spentTodayUsd, teamSpentUsd, paused } = await directory.nanoUsage(user.email);
+  return { configured, allowed, dailyUsd, spentTodayUsd: cents(spentTodayUsd), monthlyUsd, teamSpentUsd: cents(teamSpentUsd), ...(paused?.fal ? { paused: paused.fal } : {}) };
 }
 export function videoRequest(graph, nodeId) {
   const { target, images, context } = runInputs(graph, nodeId), generation = resolveVideo(target, images);

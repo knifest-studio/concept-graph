@@ -864,7 +864,7 @@ export class BoardRoom extends YServer {
         request.inputOrigin = vectorizeInputOrigin(siteOrigin, upscaleSettings(this.env).endpoint);
         if (!request.inputOrigin || !this.env.SESSION_SECRET) return { error: 'The Ideogram image link could not be created. Open the HTTPS site and try again.', status: 503 };
       }
-      // A describe node gets one written description; it costs the team's budget but no daily images. An upscale makes one
+      // A describe node gets one written description; it costs money but makes no image. An upscale makes one
       // image per connected image, each reserved at the largest size it could come out.
       const describe = !!request.describe, variants = variantRun(request), batched = variants || model3d || control || layers;
       // A prompt's settings, as this provider uses them. A page opened before settings existed would start a run it cannot
@@ -899,14 +899,14 @@ export class BoardRoom extends YServer {
       };
       // Image variants, Layers, 3D and image control reserve the whole run in one directory RPC.
       if (batched) {
-        const reserved = await this.directory().reserveNanoMany(requester.email, { dailyImages: settings.dailyImages, monthlyUsd: settings.monthlyUsd, estimates, images: layers ? 6 : control ? request.count : 1, kind, via, provider: payer });
+        const reserved = await this.directory().reserveNanoMany(requester.email, { dailyUsd: settings.dailyUsd, monthlyUsd: settings.monthlyUsd, estimates, images: layers ? 6 : control ? request.count : 1, kind, via, provider: payer });
         if (reserved.error) {
           const fit = control || layers ? `Only ${reserved.fit} of ${calls} input images fit. Connect fewer or lower the image count.` : `Only ${reserved.fit} of ${calls} ${model3d ? 'models' : 'variants'} fit; choose fewer.`;
           return { error: reserved.fit ? `${reserved.error} ${fit}` : reserved.error, status: reserved.status };
         }
         reservations.push(...reserved.reservations);
       } else for (let index = 0; index < calls; index++) {
-        const reserved = await this.directory().reserveNano(requester.email, { dailyImages: settings.dailyImages, monthlyUsd: settings.monthlyUsd, estimateUsd: estimates[index], images: describe ? 0 : 1, kind, via, provider: payer });
+        const reserved = await this.directory().reserveNano(requester.email, { dailyUsd: settings.dailyUsd, monthlyUsd: settings.monthlyUsd, estimateUsd: estimates[index], images: describe ? 0 : 1, kind, via, provider: payer });
         if (reserved.error) {
           await release();
           return index ? { ...reserved, error: `${reserved.error} Only ${index} of ${calls} images fit; connect fewer.` } : reserved;
@@ -2236,7 +2236,7 @@ export class BoardRoom extends YServer {
       const current = this.document.getMap('runs').get(run.id);
       this.writeRun(run.id, { ...(job.cancelled ? { status: 'cancelled' } : outcome), count: current?.outputIds?.length || 0, ...(request.vectorize ? { usd: results.reduce((sum, result) => sum + result.usd, 0) } : {}), ...(job.report ? { report: job.report } : {}), ...(job.answerNote ? { answer: job.answerNote } : {}) }, problem);
       this.foldRun(run.id);
-      // An extract counts one daily image per image it cut something out of, however many things it found there.
+      // An extract records one image per image it cut something out of, however many things it found there.
       // A call made again after a restart also costs what the lost one may have cost.
       const settled = job.reservations.map((id, index) => ({ id, images: request.extract || request.tool ? Math.min(1, results[index].placed) : results[index].placed, usd: results[index].usd + (job.lost?.[index] || 0) }));
       let paid = true, saved = true;

@@ -99,9 +99,9 @@ test('mentions use reference-list indices, independent of frame/input numbers an
 });
 
 test('video access uses its own per-person list and shares team usage', async()=>{
-  const calls=[],dir={videoAllowed:async email=>{calls.push(email);return email==='yes@test';},nanoUsage:async()=>({usedToday:2,teamSpentUsd:1.123})};
+  const calls=[],dir={videoAllowed:async email=>{calls.push(email);return email==='yes@test';},nanoUsage:async()=>({usedToday: 2, spentTodayUsd: 1.123, teamSpentUsd: 1.123})};
   const env={FAL_KEY:'secret'};assert.equal((await videoStatus({email:'no@test'},env,dir)).allowed,false);
-  const status=await videoStatus({email:'yes@test'},env,dir);assert.equal(status.usedToday,2);assert.equal(status.teamSpentUsd,1.12);assert.equal(calls.length,2);
+  const status=await videoStatus({email:'yes@test'},env,dir);assert.equal(status.spentTodayUsd,1.12);assert.equal(status.teamSpentUsd,1.12);assert.equal(calls.length,2);
 });
 
 test('signed input links are scoped, expire, reject tampering, and are not sessions',async()=>{

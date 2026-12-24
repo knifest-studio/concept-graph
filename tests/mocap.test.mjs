@@ -241,7 +241,7 @@ async function setup(t, { env: extra = {}, handler = fakeAimocapHandler({ delay:
   const files = bucket(), waits = [], rooms = new Map(), aimocap = fakeFetch(handler);
   let directory;
   const env = {
-    SESSION_SECRET: 'session-test', NANO_BANANA_ALLOWED: '@studio.example', NANO_BANANA_DAILY_IMAGES: '100', NANO_BANANA_MONTHLY_USD: '100', SITE_OWNER_EMAIL: lead,
+    SESSION_SECRET: 'session-test', NANO_BANANA_ALLOWED: '@studio.example', NANO_BANANA_DAILY_USD: '100', NANO_BANANA_MONTHLY_USD: '100', SITE_OWNER_EMAIL: lead,
     AIMOCAP_API_KEY: 'test-aimocap', AIMOCAP_ENDPOINT: endpoint, Directory: { idFromName: name => name, get: () => directory }, BoardRoom: { idFromName: name => name, get: name => rooms.get(name) },
     FILES: files, ASSETS: { fetch: async () => new Response('static') }, ...extra,
   };
@@ -291,7 +291,7 @@ runtimeTest('a clip goes through AIMoCap end to end: streamed upload, admission,
   assert.deepEqual(new Uint8Array(upload.body), mp4(12.4)); assert.equal(upload.headers.authorization, undefined);
   assert.match(complete.url, /\/complete-upload$/);
   for (const call of app.aimocap.calls) assert.equal(call.headers.authorization === 'Bearer test-aimocap', call.url.startsWith(`${endpoint}/api/`), call.url);
-  assert.deepEqual(app.directory.nanoUsage(lead), { usedToday: 1, teamSpentUsd: .2167 });
+  assert.deepEqual(app.directory.nanoUsage(lead), { usedToday: 1, spentTodayUsd: .2167, teamSpentUsd: .2167 });
   assert.deepEqual(app.directory.spending(lead).daily.map(({ kind, provider, outputs, usd }) => ({ kind, provider, outputs, usd })), [{ kind: 'mocap', provider: 'aimocap', outputs: 1, usd: .2167 }]);
   assert.ok(spendKinds.includes('mocap') && spendProviders.includes('aimocap'));
   // Nothing about the upload link reaches the shared record.
@@ -302,7 +302,7 @@ runtimeTest('Mocap checks its limits before reserving: 50 MB files, 30-second cl
   const app = await setup(t);
   app.files.files.set(`assets/${clip}`, { bytes: mp4(), size: maxMocapBytes + 1 });
   assert.deepEqual(await app.start(), { error: 'Mocap takes videos up to 50 MB.', status: 400 });
-  assert.equal(app.aimocap.calls.length, 0); assert.deepEqual(app.directory.nanoUsage(lead), { usedToday: 0, teamSpentUsd: 0 });
+  assert.equal(app.aimocap.calls.length, 0); assert.deepEqual(app.directory.nanoUsage(lead), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
   // The card never learned this clip's length: the room reads it from the moov box, prices it and tells AIMoCap.
   app.files.files.set(`assets/${clip}`, { bytes: mp4(8.5), size: mp4(8.5).length });
   set(app.room, graph => { delete graph.nodes.find(node => node.id === 'v').data.duration; return graph; });
@@ -355,7 +355,7 @@ runtimeTest('refusals at create or admission cost nothing; credit and key errors
     const started = await app.start(); await app.settle();
     const run = runOf(app.room, started.run.id);
     assert.deepEqual([run.status, run.count, run.usd], ['failed', 0, 0]); assert.match(run.error, /couldn’t track/);
-    assert.deepEqual(app.directory.nanoUsage(lead), { usedToday: 0, teamSpentUsd: 0 });
+    assert.deepEqual(app.directory.nanoUsage(lead), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
   });
   await t.test('cancel after admission', async t => {
     let polled;
@@ -367,7 +367,7 @@ runtimeTest('refusals at create or admission cost nothing; credit and key errors
     await app.settle();
     const run = runOf(app.room, started.run.id);
     assert.deepEqual([run.status, run.count, run.usd], ['cancelled', 0, .2167]);
-    assert.deepEqual(app.directory.nanoUsage(lead), { usedToday: 0, teamSpentUsd: .2167 });
+    assert.deepEqual(app.directory.nanoUsage(lead), { usedToday: 0, spentTodayUsd: .2167, teamSpentUsd: .2167 });
     assert.equal(readCloudGraph(app.room.document).nodes.filter(node => node.type === 'model').length, 0);
   });
 });
@@ -380,7 +380,7 @@ runtimeTest('Mocap needs the site key and the person’s 3D access; status repor
   assert.deepEqual(status.mocap, { configured: true, allowed: false });
   app.directory.changeTeamAccess(lead, { model3d: { email: other, allowed: true } });
   status = await (await app.request('/api/nano', { cookie: await app.cookie(other, 'Artist') })).json();
-  assert.deepEqual(status.mocap, { configured: true, allowed: true, dailyImages: 100, usedToday: 0 });
+  assert.deepEqual(status.mocap, { configured: true, allowed: true, dailyUsd: 100, spentTodayUsd: 0, dailyImages: 100, usedToday: 0 });
   assert.equal((await (await app.request('/api/nano', { cookie: await app.cookie(lead) })).json()).mocap.monthlyUsd, 100);
   delete app.env.AIMOCAP_API_KEY;
   assert.deepEqual(await app.start(), { error: 'Mocap isn’t set up on this site. Ask the site owner to add an AIMoCap key.', status: 503 });

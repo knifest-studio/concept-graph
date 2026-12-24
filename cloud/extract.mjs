@@ -1,4 +1,4 @@
-// Extract, run by the board's room like an upscale and paid the same way (the person's daily images, the team's month).
+// Extract, run by the board's room like an upscale and paid the same way (the person's day, the team's month).
 // SAM 3 on fal.ai (https://fal.ai/models/fal-ai/sam-3/image/llms.txt, read 2026-11-27) finds every instance of what the
 // node's text names in an image and returns a mask, a box ([cx, cy, w, h] as shares of the image) and a score for each,
 // $0.005 a request. Each found thing is then cut out of the original's own pixels: by its mask onto transparency, or as

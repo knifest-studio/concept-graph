@@ -140,10 +140,10 @@ test('estimates grow with Nano Banana’s size and thinking and GPT Image’s qu
   close(nanoCost({ total_input_tokens: 100, total_output_tokens: 3800 }, { images: 1, imageSize: '4K' }), (100 * 1.5 + 3780 * 30 + 20 * 7.5) / 1e6);
   assert.equal(nanoCost(undefined, { ...measure, imageSize: '4K' }), nanoEstimate({ ...measure, imageSize: '4K' }));
   const base = gptImageEstimate(measure);
-  assert.equal(base, .25 + (100 * 5 + 16000 * 8) / 1e6);
+  assert.equal(base, .1 + (100 * 5 + 16000 * 8) / 1e6);
   assert.equal(gptImageEstimate({ ...measure, quality: 'medium', megapixels: 1024 * 1024 / 1e6 }), base);
   assert.ok(gptImageEstimate({ ...measure, quality: 'low' }) < base && base < gptImageEstimate({ ...measure, quality: 'high' }));
-  close(gptImageEstimate({ ...measure, quality: 'high', megapixels: 8.2944 }) - base, .25 * 4 * 8.2944 / (1536 * 1024 / 1e6) - .25);
+  close(gptImageEstimate({ ...measure, quality: 'high', megapixels: 8.2944 }) - base, .1 * 4 * 8.2944 / (1536 * 1024 / 1e6) - .1);
 });
 
 test('pending cards take the shape the run asked for and its generator uses', () => {

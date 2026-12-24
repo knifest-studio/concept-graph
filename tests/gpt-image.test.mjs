@@ -143,13 +143,13 @@ runtimeTest('stale and multiple masks fail before quota reservation or a paid re
   double.nodes.push({ ...structuredClone(image), id: 'second' }); double.edges.push({ id: 'second-p', source: 'second', target: 'p' });
   applyLocalGraph(app.room.document, double, current, 'test');
   response = await app.start(); assert.equal(response.status, 400); assert.match((await response.json()).error, /Only one masked image/);
-  assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0 }); assert.equal(calls.length, 0);
+  assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 }); assert.equal(calls.length, 0);
 });
 
 test('settings use the company key, the existing limits and only a loopback endpoint override', () => {
-  assert.deepEqual(gptImageSettings({}), { configured: false, provider: 'openai', dailyImages: 300, monthlyUsd: 800, endpoint: 'https://api.openai.com' });
-  assert.deepEqual(gptImageSettings({ OPENAI_API_KEY: 'key', NANO_BANANA_DAILY_IMAGES: '2', NANO_BANANA_MONTHLY_USD: '1.25', GPT_IMAGE_ENDPOINT: 'http://127.0.0.1:8789/path' }),
-    { configured: true, provider: 'openai', dailyImages: 2, monthlyUsd: 1.25, endpoint: 'http://127.0.0.1:8789' });
+  assert.deepEqual(gptImageSettings({}), { configured: false, provider: 'openai', dailyUsd: 30, monthlyUsd: 800, endpoint: 'https://api.openai.com' });
+  assert.deepEqual(gptImageSettings({ OPENAI_API_KEY: 'key', NANO_BANANA_DAILY_USD: '2', NANO_BANANA_MONTHLY_USD: '1.25', GPT_IMAGE_ENDPOINT: 'http://127.0.0.1:8789/path' }),
+    { configured: true, provider: 'openai', dailyUsd: 2, monthlyUsd: 1.25, endpoint: 'http://127.0.0.1:8789' });
   assert.equal(gptImageSettings({ OPENAI_API_KEY: '  ', GEMINI_API_KEY: 'key' }).configured, false);
   for (const endpoint of ['https://evil.example', 'http://localhost.evil.example', 'file:///tmp/key', 'nonsense']) assert.equal(gptImageSettings({ GPT_IMAGE_ENDPOINT: endpoint }).endpoint, 'https://api.openai.com');
   assert.equal(gptImageSettings({ GPT_IMAGE_ENDPOINT: 'http://[::1]:8789' }).endpoint, 'http://[::1]:8789');
@@ -213,7 +213,7 @@ test('result decoding rejects missing or corrupt images; costs follow text and i
   assert.equal(gptImageCost({ input_tokens: 100, output_tokens: 200 }), (100 * 5 + 200 * 30) / 1e6);
   assert.equal(gptImageCost({ input_tokens: 100, output_tokens: 200 }, { references: 1 }), (100 * 8 + 200 * 30) / 1e6);
   const fallback = { promptLength: 3000, references: 2, images: 4 };
-  assert.equal(gptImageEstimate(fallback), 1 + (1000 * 5 + 32000 * 8) / 1e6);
+  assert.equal(gptImageEstimate(fallback), .4 + (1000 * 5 + 32000 * 8) / 1e6);
   for (const missing of [undefined, {}, { input_tokens: 1 }]) assert.equal(gptImageCost(missing, fallback), gptImageEstimate(fallback));
   assert.ok(gptImageEstimate() > gptImageCost(usage));
 });
@@ -227,13 +227,13 @@ test('OpenAI failures distinguish busy, billing, moderation, key and organizatio
 });
 
 test('GPT Image is a site generator with shared quotas and four placeholders; describe and upscale remain separate', () => {
-  const graph = boardGraph(), state = { configured: true, allowed: true, dailyImages: 3, usedToday: 2, monthlyUsd: 50, teamSpentUsd: 2 };
+  const graph = boardGraph(), state = { configured: true, allowed: true, dailyUsd: 3, spentTodayUsd: 2, monthlyUsd: 50, teamSpentUsd: 2 };
   validateGraph(graph); assert.equal(modelNames[gptImageModel], 'GPT Image');
   assert.equal(usesSiteGenerator(graph.nodes[0].data), true); assert.equal(usesSiteGenerator({}), false);
   assert.equal(nanoState({ configured: false }, generators.gptImage).selectable, false);
   assert.equal(nanoState({ configured: false }, generators.gptImage).note, 'GPT Image isn’t set up on this site');
-  assert.equal(nanoState(state, generators.gptImage).note, '1 of 3 left today');
-  assert.equal(nanoState({ ...state, usedToday: 3 }, generators.gptImage).ready, false);
+  assert.equal(nanoState(state, generators.gptImage).note, '$1 of $3 left today');
+  assert.equal(nanoState({ ...state, spentTodayUsd: 3 }, generators.gptImage).ready, false);
   assert.equal(nanoState({ ...state, teamSpentUsd: 50 }, generators.gptImage).ready, false);
   assert.equal(nanoState({ configured: true, allowed: false }, generators.gptImage).selectable, false);
   const run = { id: 'r', nodeId: 'p', provider: generators.gptImage, variants: 4, status: 'running' };
@@ -248,15 +248,15 @@ test('changed JSX compiles and the real buttons render independent models, limit
   const compiled = await transformWithEsbuild(source, 'GeneratorPicker.jsx', { loader: 'jsx', format: 'cjs' });
   const module = { exports: {} };
   new Function('module', 'exports', 'React', 'generators', 'maxVariants', 'variantPresets', 'clampVariants', 't', compiled.code)(module, module.exports, React, generators, maxVariants, variantPresets, clampVariants, translate);
-  const ready = nanoState({ configured: true, allowed: true, dailyImages: 100, usedToday: 2, monthlyUsd: 100, teamSpentUsd: 0 }), spent = nanoState({ configured: true, allowed: true, dailyImages: 100, usedToday: 100, monthlyUsd: 100, teamSpentUsd: 0 });
+  const ready = nanoState({ configured: true, allowed: true, dailyUsd: 100, spentTodayUsd: 2, monthlyUsd: 100, teamSpentUsd: 0 }), spent = nanoState({ configured: true, allowed: true, dailyUsd: 100, spentTodayUsd: 100, monthlyUsd: 100, teamSpentUsd: 0 });
   const props = { id: 'p', cloud: true, canRun: true, nano: ready, gpt: spent, run() {}, cancel() {}, fix() {}, ...promptGenerators({ cloud: true, known: true, codexReady: true, nano: ready, gpt: spent }) };
   const markup = renderToStaticMarkup(React.createElement(module.exports.GeneratorButtons, props));
   assert.match(markup, />Codex<\/span>/); assert.match(markup, />Nano Banana<\/span>/); assert.match(markup, /aria-label="Generate with GPT Image"[^>]*disabled=""/);
   assert.match(markup, /Daily limit reached/);
   // A teammate gets no team figures, only that the month's budget is used up.
-  const member = nanoState({ configured: true, allowed: true, dailyImages: 100, usedToday: 2, budgetUsedUp: true });
+  const member = nanoState({ configured: true, allowed: true, dailyUsd: 100, spentTodayUsd: 2, budgetUsedUp: true });
   assert.deepEqual([member.ready, member.budget, member.note], [false, '', 'Team budget for this month is used up']);
-  assert.equal(nanoState({ configured: true, allowed: true, dailyImages: 100, usedToday: 2 }).budget, '');
+  assert.equal(nanoState({ configured: true, allowed: true, dailyUsd: 100, spentTodayUsd: 2 }).budget, '');
   const describe = { ...props, describe: true, ...promptGenerators({ cloud: true, describe: true, known: true, codexReady: true, nano: ready, gpt: spent }) };
   const described = renderToStaticMarkup(React.createElement(module.exports.GeneratorButtons, describe));
   assert.match(described, /aria-label="Describe with GPT"/); assert.match(described, />Gemini<\/span>/);
@@ -313,7 +313,7 @@ function setup(t, extra = {}, data, refs) {
   t.after(() => database.close());
   const sql = { exec(query, ...args) { const rows = database.prepare(query).all(...args).map(row => ({ ...row })); return { toArray: () => rows }; } };
   let directory, room;
-  const env = { SESSION_SECRET: 'test', OPENAI_API_KEY: 'company-key', GEMINI_API_KEY: 'gemini-key', NANO_BANANA_ALLOWED: '@studio.example', NANO_BANANA_DAILY_IMAGES: '100', NANO_BANANA_MONTHLY_USD: '100',
+  const env = { SESSION_SECRET: 'test', OPENAI_API_KEY: 'company-key', GEMINI_API_KEY: 'gemini-key', NANO_BANANA_ALLOWED: '@studio.example', NANO_BANANA_DAILY_USD: '100', NANO_BANANA_MONTHLY_USD: '100',
     Directory: { idFromName: name => name, get: () => directory }, BoardRoom: { idFromName: name => name, get: () => room },
     FILES: { get: async key => files.has(key) ? { size: files.get(key).length, arrayBuffer: async () => files.get(key).slice().buffer } : null, put: async (key, bytes) => files.set(key, new Uint8Array(bytes)) }, ...extra };
   directory = new Directory({ storage: { sql } }, env);
@@ -343,7 +343,8 @@ function fake(t, respond = () => Response.json(answer())) {
 runtimeTest('Worker and room enforce setup, shared Team access, origin and board edit access without calling OpenAI', async t => {
   const app = setup(t), calls = fake(t), path = `/api/boards/${app.board.id}/nano`;
   const status = await (await app.request('/api/nano')).json();
-  assert.deepEqual(status.gptImage, { configured: true, allowed: true, dailyImages: 100, usedToday: 0 });
+  // Tabs from before the limit was money still read the last two names.
+  assert.deepEqual(status.gptImage, { configured: true, allowed: true, dailyUsd: 100, spentTodayUsd: 0, dailyImages: 100, usedToday: 0 });
   assert.equal((await app.request(path, { method: 'POST', email: null, data: { nodeId: 'p' } })).status, 401);
   assert.equal((await app.request(path, { method: 'POST', data: { nodeId: 'p' }, headers: { Origin: 'https://evil.example' } })).status, 403);
   assert.equal((await app.request(path, { method: 'POST', email: 'outsider@example.com', data: { nodeId: 'p' } })).status, 403);
@@ -371,20 +372,20 @@ runtimeTest('four edit variants run on the company key, become one slideshow and
   assert.deepEqual([run.provider, run.model, run.status, run.count, run.variants], [generators.gptImage, gptImageModel, 'completed', 4, 4]);
   assert.equal(graph.groups.length, 1); assert.equal(graph.groups[0].slideshow, true); assert.equal(graph.groups[0].nodeIds.length, 4);
   assert.equal(graph.nodes.filter(node => node.data.runId === id).length, 4); validateGraph(graph);
-  assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 4, teamSpentUsd: 4 * gptImageCost(usage) });
+  assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 4, spentTodayUsd: 4 * gptImageCost(usage), teamSpentUsd: 4 * gptImageCost(usage) });
   const status = await (await app.request('/api/nano')).json(); assert.equal(status.usedToday, status.gptImage.usedToday); assert.equal(status.teamSpentUsd, status.gptImage.teamSpentUsd);
 });
 
 runtimeTest('plain prompts use generations without Gemini, and both providers consume the same daily allowance and monthly budget', async t => {
-  const app = setup(t, { NANO_BANANA_DAILY_IMAGES: '2' }, {}, false), calls = fake(t);
-  const existing = app.directory.reserveNano(user.email, { dailyImages: 2, monthlyUsd: 50, estimateUsd: .1 });
+  const app = setup(t, { NANO_BANANA_DAILY_USD: '.21' }, {}, false), calls = fake(t);
+  const existing = app.directory.reserveNano(user.email, { dailyUsd: .21, monthlyUsd: 50, estimateUsd: .1 });
   app.directory.settleNano(existing.reservation, { images: 1, usd: .1 });
   delete app.env.GEMINI_API_KEY;
   assert.equal((await app.start()).status, 202); await app.settle();
   assert.equal(calls[0].url, 'https://api.openai.com/v1/images/generations');
   app.update({ generator: generators.nanoBanana }); app.env.GEMINI_API_KEY = 'gemini';
   const limited = await app.start(); assert.equal(limited.status, 429); assert.match((await limited.json()).error, /Daily limit/);
-  app.env.NANO_BANANA_DAILY_IMAGES = '10'; app.env.NANO_BANANA_MONTHLY_USD = '.17';
+  app.env.NANO_BANANA_DAILY_USD = '10'; app.env.NANO_BANANA_MONTHLY_USD = '.17';
   for (const generator of Object.values(generators)) { app.update({ generator }); const budget = await app.start(); assert.equal(budget.status, 429); assert.match((await budget.json()).error, /Team budget/); }
   assert.equal(calls.length, 1); assert.equal(app.directory.nanoUsage(user.email).usedToday, 2);
 });
@@ -400,9 +401,9 @@ runtimeTest('an answer carrying something long besides the image still lands, an
 });
 
 runtimeTest('variants that cannot all fit release every reservation and make no paid calls', async t => {
-  const app = setup(t, { NANO_BANANA_DAILY_IMAGES: '2' }, { variants: 3 }), calls = fake(t);
+  const app = setup(t, { NANO_BANANA_DAILY_USD: String(2.5 * gptImageEstimate({ references: 1 })) }, { variants: 3 }), calls = fake(t);
   const response = await app.start(); assert.equal(response.status, 429); assert.match((await response.json()).error, /Only 2 of 3 variants fit/);
-  assert.equal(calls.length, 0); assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0 });
+  assert.equal(calls.length, 0); assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
 });
 
 runtimeTest('provider errors refund, partial variants stay, and failed calls are never retried', async t => {
@@ -410,7 +411,7 @@ runtimeTest('provider errors refund, partial variants stay, and failed calls are
   const { run: { id } } = await (await app.start()).json(); await app.settle();
   const run = app.room.document.getMap('runs').get(id);
   assert.deepEqual([run.status, run.count], ['completed', 1]); assert.match(run.error, /2 of 3 variants failed: GPT Image declined/);
-  assert.equal(calls.length, 3); assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 1, teamSpentUsd: gptImageCost(usage) });
+  assert.equal(calls.length, 3); assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 1, spentTodayUsd: gptImageCost(usage), teamSpentUsd: gptImageCost(usage) });
   // A balance that ends halfway: the variants made stay, the board counts the others, and only the owner hears why.
   const broke = setup(t, {}, { variants: 3 }), told = hear(t, broke); t.mock.method(console, 'error', () => {});
   fake(t, (_, index) => index === 1 ? Response.json(answer()) : Response.json({ error: { code: 'insufficient_quota' } }, { status: 429 }));
@@ -458,7 +459,7 @@ runtimeTest('the room sends a region-refused GPT call again, and records the las
   // `loc` would be the country of whoever last touched the board, so nobody gets it.
   assert.deepEqual(failed.failure, { status: 403, code: region.error.code, type: 'request_forbidden', json: true, colo: 'WAW' });
   assert.deepEqual(told.map(({ kind, facts }) => [kind, facts]), [['region', { ...failed.failure, attempts: 4, relay: false }]]);
-  assert.deepEqual(refused.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0 });
+  assert.deepEqual(refused.directory.nanoUsage(user.email), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
   // A verification 403 is not a passing refusal: one call, and only the owner hears what to do about it.
   calls.length = 0;
   const verify = setup(t), heard = hear(t, verify);
@@ -538,7 +539,7 @@ runtimeTest('a GPT call refused for its region goes out again at once from the s
   // Nor does the board learn of it. The Worker's log has the place of the call, and nobody's.
   assert.deepEqual([run.answer, run.failure, calls.said], [undefined, undefined, ['Relay call: 200 FRA US']]);
   assert.doesNotMatch(JSON.stringify(run), /relay|served|regionCode|"46"/i);
-  assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 1, teamSpentUsd: gptImageCost(usage) });
+  assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 1, spentTodayUsd: gptImageCost(usage), teamSpentUsd: gptImageCost(usage) });
   assert.deepEqual(told.map(({ source, kind, board, facts }) => [source, kind, board, facts]), [['notice', 'relayed_call_finished', app.board.id, { colo: 'FRA', loc: 'US' }]]);
   // One object for each call, which neither the runtime nor an alarm that comes twice may repeat, and none keeps anything.
   assert.equal((await runGpt(app, lviv)).status, 'completed');
@@ -565,7 +566,7 @@ runtimeTest('refused every time, a run leaves the same record whatever the place
   ]) {
     const Relay = relaySpace(), app = setup(t, { Relay, ...extra }), told = hear(t, app), calls = openai(t, misplaced), run = await runGpt(app, cf), name = JSON.stringify([cf, extra]);
     assert.deepEqual([ways(calls), Relay.made.length], [sent, relays], name);
-    assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0 });
+    assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
     assert.deepEqual(told.map(problem => problem.facts), [{ ...run.failure, ray: '8f00aa11bb22cc33-WAW', ...facts }], name);
     const { id, groupId, startedAt, finishedAt, createdAt, ...record } = run; records.push(record);
   }
@@ -671,7 +672,7 @@ runtimeTest('a relay that cannot start has sent nothing: the run goes on without
     const never = relaySpace({ starts }), refused = setup(t, { Relay: never }), heard = hear(t, refused), tries = openai(t, misplaced), failed = await runGpt(refused, lviv);
     assert.deepEqual([failed.status, ways(tries), never.made.length], ['failed', 'room room room room', 1], String(starts));
     assert.deepEqual([heard.map(({ facts }) => [facts.attempts, facts.relay]), failed.failure.relay], [[[4, 'not started']], undefined]);
-    assert.deepEqual(refused.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0 });
+    assert.deepEqual(refused.directory.nanoUsage(user.email), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
     // So it does when the run fails for something else.
     const busy = setup(t, { Relay: relaySpace({ starts }), OPENAI_RELAY: 'all' }), warned = hear(t, busy); openai(t, refusal(429, { code: 'rate_limit_exceeded' })); await runGpt(busy, lviv);
     assert.deepEqual(warned.map(({ facts }) => [facts.status, facts.attempts, facts.relay]), [[429, 1, 'not started']], String(starts));
@@ -707,7 +708,7 @@ runtimeTest('a billing error pauses the OpenAI key for everyone and tells only t
   assert.equal(state.ready, false); assert.match(state.note, /^Unavailable right now\. Try again at \d.*\.$/);
   // The next Generate is refused at once; nothing is sent, reserved or told again.
   const second = await app.start(); assert.equal(second.status, 503); assert.equal((await second.json()).error, unavailable);
-  assert.equal(calls.length, 1); assert.equal(told.length, 1); assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0, paused: app.directory.pausedKeys() });
+  assert.equal(calls.length, 1); assert.equal(told.length, 1); assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0, paused: app.directory.pausedKeys() });
   // After the pause the next run tries again; a renewed pause keeps when it began.
   const { since, until } = app.directory.pausedKeys().openai;
   // A Directory that was evicted and woke again still knows the pause.
@@ -715,7 +716,7 @@ runtimeTest('a billing error pauses the OpenAI key for everyone and tells only t
   // The failed run may pause the key twice, a moment apart; the pause then ends that moment later.
   assert.ok(until - since >= keyPause && until - since < keyPause + 1000, String(until - since));
   assert.deepEqual(app.directory.pausedKeys(until + 1), {});
-  assert.deepEqual(app.directory.reserveNano(user.email, { dailyImages: 9, monthlyUsd: 9, estimateUsd: 0.01, provider: 'openai' }, until + 1).reservation ? 'reserved' : 'refused', 'reserved');
+  assert.deepEqual(app.directory.reserveNano(user.email, { dailyUsd: 9, monthlyUsd: 9, estimateUsd: 0.01, provider: 'openai' }, until + 1).reservation ? 'reserved' : 'refused', 'reserved');
   app.directory.pauseKey('openai', unavailable, until + 1000);
   assert.equal(app.directory.pausedKeys(until + 1000).openai.since, since);
   // A key error pauses too; other failures and unknown providers do not.
@@ -731,7 +732,7 @@ runtimeTest('cancelling aborts without helper use or late output, retaining the 
   held.open(); await app.settle();
   assert.equal(app.room.document.getMap('runs').get(id).status, 'cancelled'); assert.equal(calls.length, 1);
   assert.equal(readCloudGraph(app.room.document).nodes.some(node => node.data.runId === id), false);
-  assert.equal(app.directory.nanoUsage(user.email).usedToday, 0); assert.ok(app.directory.nanoUsage(user.email).teamSpentUsd >= .25);
+  assert.equal(app.directory.nanoUsage(user.email).usedToday, 0); assert.ok(app.directory.nanoUsage(user.email).teamSpentUsd >= .1);
 });
 
 runtimeTest('lost responses and the five-minute timeout retain estimates without retrying paid requests', async t => {
@@ -739,7 +740,7 @@ runtimeTest('lost responses and the five-minute timeout retain estimates without
   const { run: { id } } = await (await app.start()).json(); await app.settle();
   assert.match(app.room.document.getMap('runs').get(id).error, /Could not reach GPT Image/);
   const spent = app.directory.nanoUsage(user.email).teamSpentUsd;
-  assert.ok(spent >= .25); assert.equal(calls.length, 1);
+  assert.ok(spent >= .1); assert.equal(calls.length, 1);
   t.mock.restoreAll();
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const timed = fake(t, init => cutOff(init.signal));
@@ -754,7 +755,7 @@ runtimeTest('missing references fail before paid calls and refund the entire res
   const app = setup(t), calls = fake(t); app.files.clear();
   const { run: { id } } = await (await app.start()).json(); await app.settle();
   assert.match(app.room.document.getMap('runs').get(id).error, /reference image is missing/); assert.equal(calls.length, 0);
-  assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0 });
+  assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
 });
 
 runtimeTest('MCP starts GPT on the server without a tab, reports it in whoami, and interrupted runs never restart paid calls', async t => {
@@ -857,7 +858,7 @@ runtimeTest('the room sends GPT Image the chosen size, quality and background, a
   // A page from before settings would start a run it cannot show, so it is asked to reload; nothing is reserved or sent.
   const stale = await app.start();
   assert.equal(stale.status, 409); assert.match((await stale.json()).error, /^Reload the page to use generation settings\. /);
-  assert.equal(calls.length, 0); assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: 0 });
+  assert.equal(calls.length, 0); assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
   assert.equal((await app.request(path, { method: 'POST', data: { nodeId: 'p', settings: 1 } })).status, 202); await app.settle();
   assert.deepEqual([calls[0].body.size, calls[0].body.quality, calls[0].body.background, calls[0].body.output_format], ['2736x1536', 'high', 'transparent', 'png']);
   let run = readCloudGraph(app.room.document).runs[0];
@@ -899,8 +900,8 @@ runtimeTest('large GPT Image variants go one (4K) or two (2K) at a time, so a ro
   }
 });
 
-runtimeTest('GPT descriptions run on the OpenAI key without Gemini, spend zero daily images, and place one text output', async t => {
-  const app = setup(t, { GEMINI_API_KEY: '', NANO_BANANA_DAILY_IMAGES: '0' }, { task: 'describe', variants: 4 });
+runtimeTest('GPT descriptions run on the OpenAI key without Gemini, count as money but not as images, and place one text output', async t => {
+  const app = setup(t, { GEMINI_API_KEY: '' }, { task: 'describe', variants: 4 });
   const usage = { input_tokens: 1000, output_tokens: 500, output_tokens_details: { reasoning_tokens: 100 } };
   const calls = fake(t, () => Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Only the lighting.' }] }], usage }));
   assert.equal((await app.start()).status, 202); await app.settle();
@@ -914,7 +915,7 @@ runtimeTest('GPT descriptions run on the OpenAI key without Gemini, spend zero d
   assert.deepEqual([run.status, run.task, run.model, run.provider, run.outputIds.length], ['completed', 'describe', gptDescribeModel, generators.gptImage, 1]);
   assert.deepEqual([output.type, output.data.text, output.data.runId], ['text', 'Only the lighting.', run.id]);
   assert.ok(graph.edges.some(edge => edge.source === 'p' && edge.target === output.id));
-  const spent = app.directory.nanoUsage(user.email); assert.equal(spent.usedToday, 0); assert.equal(spent.teamSpentUsd, gptDescribeCost(usage));
+  const spent = app.directory.nanoUsage(user.email); assert.equal(spent.usedToday, 0); assert.equal(spent.teamSpentUsd, gptDescribeCost(usage)); assert.equal(spent.spentTodayUsd, gptDescribeCost(usage));
 });
 
 runtimeTest('GPT descriptions enforce setup, access and monthly budget before paid calls', async t => {
@@ -966,7 +967,7 @@ runtimeTest('cancelled GPT descriptions keep the billed estimate and discard lat
   held.open(); await app.settle();
   assert.equal(app.room.document.getMap('runs').get(id).status, 'cancelled'); assert.equal(calls.length, 1);
   assert.equal(readCloudGraph(app.room.document).nodes.length, 2);
-  assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, teamSpentUsd: gptDescribeEstimate({ promptLength: calls[0].body.input[0].content[0].text.length, references: 1 }) });
+  assert.deepEqual(app.directory.nanoUsage(user.email), { usedToday: 0, spentTodayUsd: gptDescribeEstimate({ promptLength: calls[0].body.input[0].content[0].text.length, references: 1 }), teamSpentUsd: gptDescribeEstimate({ promptLength: calls[0].body.input[0].content[0].text.length, references: 1 }) });
 });
 
 runtimeTest('a failure that is the site’s doing reaches the owner’s Telegram once; a declined prompt does not', async t => {
@@ -990,7 +991,7 @@ runtimeTest('a failure that is the site’s doing reaches the owner’s Telegram
   await app.directory.alerts.flush(Date.now() + alertQuiet);
   assert.match(sent[1].text, /^🔴 gpt-image-2\.5-flare · та сама помилка ще 1× за \d+ хв\n/);
   // A spent team budget is told once, whoever runs into it; the setup command's test goes the same way.
-  for (const email of [user.email, 'second@studio.example']) assert.equal(app.directory.reserveNano(email, { dailyImages: 9, monthlyUsd: 0, estimateUsd: 1 }).error, 'Team budget for this month is used up.');
+  for (const email of [user.email, 'second@studio.example']) assert.equal(app.directory.reserveNano(email, { dailyUsd: 9, monthlyUsd: 0, estimateUsd: 1 }).error, 'Team budget for this month is used up.');
   await Promise.all(pending);
   assert.deepEqual(sent.slice(2).map(message => message.text), ['⛔ Бюджет команди · генерації зупинено\nTeam budget for this month is used up ($0).']);
   assert.equal((await app.request('/api/alerts/test', { method: 'POST', headers: { Authorization: 'Bearer 123:wrong' } })).status, 404);

@@ -1,7 +1,7 @@
 import { runInputs } from '../graph.mjs';
 import { mp4Info } from '../src/video-assets.mjs';
 import { maxMocapBytes, mocapInput, mocapReasons, resolveMocap } from '../src/mocap-generation.mjs';
-import { NanoError, nanoSettings } from './nano-banana.mjs';
+import { NanoError, nanoSettings, cents } from './nano-banana.mjs';
 
 // AIMoCap's API, read 2026-12-04 from https://aimocap.net/docs/api-reference: Bearer key, every JSON answer wraps its
 // payload in { data }. A job is created, its clip PUT to the returned presigned uploadUrl, then complete-upload admits it
@@ -28,8 +28,8 @@ const fileUrl = (value, endpoint) => {
 export async function mocapStatus(user, env, directory) {
   const configured = typeof env.AIMOCAP_API_KEY === 'string' && !!env.AIMOCAP_API_KEY.trim(), allowed = await directory.model3dAllowed(user.email);
   if (!configured || !allowed) return { configured, allowed };
-  const { dailyImages, monthlyUsd } = nanoSettings(env), { usedToday, teamSpentUsd, paused } = await directory.nanoUsage(user.email);
-  return { configured, allowed, dailyImages, usedToday, monthlyUsd, teamSpentUsd: Math.round(teamSpentUsd * 100) / 100, ...(paused?.aimocap ? { paused: paused.aimocap } : {}) };
+  const { dailyUsd, monthlyUsd } = nanoSettings(env), { spentTodayUsd, teamSpentUsd, paused } = await directory.nanoUsage(user.email);
+  return { configured, allowed, dailyUsd, spentTodayUsd: cents(spentTodayUsd), monthlyUsd, teamSpentUsd: cents(teamSpentUsd), ...(paused?.aimocap ? { paused: paused.aimocap } : {}) };
 }
 
 export function mocapRequest(graph, nodeId) {

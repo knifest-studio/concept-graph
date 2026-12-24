@@ -69,8 +69,8 @@ export async function selectObject(env, store, user, { asset, x, y }, { via = 'b
     if (!copy) throw fail(segmentMessages.file);
   } catch (cause) { throw cause.expected && cause.status ? cause : fail(segmentMessages.file); }
   timing.prep = Date.now() - started;
-  const { dailyImages, monthlyUsd } = nanoSettings(env);
-  const { reservation, error, status } = await store.reserveNano(user.email, { dailyImages, monthlyUsd, estimateUsd: extractUsd, images: 0, kind: 'select', via, provider: 'fal' });
+  const { dailyUsd, monthlyUsd } = nanoSettings(env);
+  const { reservation, error, status } = await store.reserveNano(user.email, { dailyUsd, monthlyUsd, estimateUsd: extractUsd, images: 0, kind: 'select', via, provider: 'fal' });
   if (error) throw fail(error, status);
   let usd = 0;
   try {

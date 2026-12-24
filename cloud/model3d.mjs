@@ -4,7 +4,7 @@ import { glbLength, isFbx, modelHeaderBytes, maxModelBytes } from '../src/model-
 import { falHost, falQueue, falResultUrl, safeFalEndpoint } from './fal-queue.mjs';
 import { assetTypes, imageFormat, readBody } from './assets.mjs';
 import { upscaleSettings } from './upscale.mjs';
-import { NanoError, nanoSettings } from './nano-banana.mjs';
+import { NanoError, nanoSettings, cents } from './nano-banana.mjs';
 
 // fal model schemas and prices read 2026-11-14:
 // https://fal.ai/models/fal-ai/hunyuan-3d/v3.1/pro/image-to-3d/api (Normal, no PBR/extra views/custom face count)
@@ -13,10 +13,10 @@ import { NanoError, nanoSettings } from './nano-banana.mjs';
 export async function model3dStatus(user, env, directory) {
   const fal = upscaleSettings(env).fal, tripo = !!env.TRIPO_API_KEY, meshy = !!env.MESHY_API_KEY, configured = fal || tripo || meshy, allowed = await directory.model3dAllowed(user.email);
   if (!configured || !allowed) return { configured, allowed, tripo, meshy };
-  const { dailyImages, monthlyUsd } = nanoSettings(env), { usedToday, teamSpentUsd, paused } = await directory.nanoUsage(user.email);
+  const { dailyUsd, monthlyUsd } = nanoSettings(env), { spentTodayUsd, teamSpentUsd, paused } = await directory.nanoUsage(user.email);
   // A pause stops 3D for everyone only when its key is the site's only 3D key.
   const keys = [fal && 'fal', tripo && 'tripo', meshy && 'meshy'].filter(Boolean), pause = keys.length === 1 ? paused?.[keys[0]] : undefined;
-  return { configured, allowed, tripo, meshy, dailyImages, usedToday, monthlyUsd, teamSpentUsd: Math.round(teamSpentUsd * 100) / 100,
+  return { configured, allowed, tripo, meshy, dailyUsd, spentTodayUsd: cents(spentTodayUsd), monthlyUsd, teamSpentUsd: cents(teamSpentUsd),
     ...(pause ? { paused: pause } : {}), ...(fal && paused?.fal ? { falPaused: paused.fal } : {}), ...(tripo && paused?.tripo ? { tripoPaused: paused.tripo } : {}), ...(meshy && paused?.meshy ? { meshyPaused: paused.meshy } : {}) };
 }
 export function model3dRequest(graph, nodeId, { tripoApi = false, meshyApi = false } = {}) {

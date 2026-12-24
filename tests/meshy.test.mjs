@@ -220,7 +220,7 @@ test('MCP adds and edits Meshy 3D and Remesh nodes with the new settings, and re
   assert.deepEqual(retopoInput(faces.result.generation, 'link', { taskId: 'task-1' }), { input_task_id: 'task-1', topology: 'triangle', target_polycount: 120000, target_formats: ['glb'] });
   assert.deepEqual(run('add_retopo_node', { modelIds: ['m'], provider: 'meshy' }, { ...keys, meshy: false }).result.generation.issues.map(issue => issue.reason), [retopoReasons.meshyKey]);
   // whoami reports the Meshy key apart from fal and Tripo, and a Meshy pause only stops 3D when it is the only key.
-  const directory = { model3dAllowed: async () => true, nanoUsage: async () => ({ usedToday: 0, teamSpentUsd: 0, paused: { meshy: { reason: meshyMessages.credits, until: Date.now() + 1000 } } }) };
+  const directory = { model3dAllowed: async () => true, nanoUsage: async () => ({ usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0, paused: { meshy: { reason: meshyMessages.credits, until: Date.now() + 1000 } } }) };
   const only = await model3dStatus({ email: 'a@studio.example' }, { MESHY_API_KEY: 'k' }, directory);
   assert.equal(only.meshy, true); assert.equal(only.configured, true); assert.equal(only.paused.reason, meshyMessages.credits); assert.equal(only.meshyPaused.reason, meshyMessages.credits);
   const both = await model3dStatus({ email: 'a@studio.example' }, { MESHY_API_KEY: 'k', FAL_KEY: 'f' }, directory);

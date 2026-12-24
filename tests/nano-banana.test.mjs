@@ -4,7 +4,7 @@ import * as nodeModule from 'node:module';
 import * as Y from 'yjs';
 import { signSession, userColor } from '../cloud/auth.mjs';
 import { readFile } from 'node:fs/promises';
-import { answerDropped, defaultDailyImages, defaultMonthlyUsd, NanoError, nanoBackground, nanoAllowed, nanoCost, nanoEstimate, nanoLayerSize, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, personalStatus, readImageResponse, staleSettings, staleSettingsError, unavailable, variantLanes, variantLanesFor, variantRunTimeout } from '../cloud/nano-banana.mjs';
+import { answerDropped, defaultDailyUsd, defaultMonthlyUsd, NanoError, nanoBackground, nanoAllowed, nanoCost, nanoEstimate, nanoLayerSize, nanoPrompt, nanoRequest, nanoResult, nanoSettings, nanoTimeout, personalStatus, readImageResponse, staleSettings, staleSettingsError, unavailable, variantLanes, variantLanesFor, variantRunTimeout } from '../cloud/nano-banana.mjs';
 import { gptImageResult } from '../cloud/gpt-image.mjs';
 import { answerMemoryFactor, callMemoryBytes, expectedOutputBytes, MemoryBudget, memoryBudgetFor, queueWaitTimeout, roomBusy, roomMemoryBudget, vectorizeRenderBytes, vectorizeTransferBytes } from '../cloud/room-memory.mjs';
 import { setLanguage, t as translate } from '../src/i18n.mjs';
@@ -105,29 +105,29 @@ test('the allowed list matches whole emails and whole @domains in any case', () 
 
 test('settings come from the Worker environment with safe defaults, and the endpoint override stays on this machine', () => {
   const google = 'https://generativelanguage.googleapis.com';
-  assert.deepEqual(nanoSettings({}), { configured: false, provider: 'google', dailyImages: 300, monthlyUsd: 800, endpoint: google });
-  assert.deepEqual(nanoSettings({ GEMINI_API_KEY: 'k', NANO_BANANA_DAILY_IMAGES: '20', NANO_BANANA_MONTHLY_USD: '12.5', NANO_BANANA_ENDPOINT: 'http://127.0.0.1:8788/' }),
-    { configured: true, provider: 'google', dailyImages: 20, monthlyUsd: 12.5, endpoint: 'http://127.0.0.1:8788' });
+  assert.deepEqual(nanoSettings({}), { configured: false, provider: 'google', dailyUsd: 30, monthlyUsd: 800, endpoint: google });
+  assert.deepEqual(nanoSettings({ GEMINI_API_KEY: 'k', NANO_BANANA_DAILY_USD: '20', NANO_BANANA_MONTHLY_USD: '12.5', NANO_BANANA_ENDPOINT: 'http://127.0.0.1:8788/' }),
+    { configured: true, provider: 'google', dailyUsd: 20, monthlyUsd: 12.5, endpoint: 'http://127.0.0.1:8788' });
   assert.equal(nanoSettings({ GEMINI_API_KEY: '  ' }).configured, false);
-  assert.deepEqual(nanoSettings({ NANO_BANANA_DAILY_IMAGES: 'many', NANO_BANANA_MONTHLY_USD: '-1' }), { configured: false, provider: 'google', dailyImages: 300, monthlyUsd: 800, endpoint: google });
-  assert.equal(nanoSettings({ NANO_BANANA_DAILY_IMAGES: 0 }).dailyImages, 0);
+  assert.deepEqual(nanoSettings({ NANO_BANANA_DAILY_USD: 'many', NANO_BANANA_MONTHLY_USD: '-1' }), { configured: false, provider: 'google', dailyUsd: 30, monthlyUsd: 800, endpoint: google });
+  assert.equal(nanoSettings({ NANO_BANANA_DAILY_USD: 0 }).dailyUsd, 0);
   for (const endpoint of ['https://attacker.example', 'http://localhost.attacker.example', 'file:///etc/passwd', 'not a url']) assert.equal(nanoSettings({ NANO_BANANA_ENDPOINT: endpoint }).endpoint, google, endpoint);
   assert.equal(nanoSettings({ NANO_BANANA_ENDPOINT: 'http://localhost:9000' }).endpoint, 'http://localhost:9000');
 });
 
 test('only site admins get the team budget and spend; others learn only that it is used up', () => {
-  const status = { configured: true, allowed: true, dailyImages: 300, usedToday: 4, monthlyUsd: 600, teamSpentUsd: 251.54 };
+  const status = { configured: true, allowed: true, dailyUsd: 300, spentTodayUsd: 4, monthlyUsd: 600, teamSpentUsd: 251.54 };
   assert.deepEqual(personalStatus(status, 'owner'), status); assert.deepEqual(personalStatus(status, 'admin'), status);
-  assert.deepEqual(personalStatus(status, null), { configured: true, allowed: true, dailyImages: 300, usedToday: 4 });
-  assert.deepEqual(personalStatus({ ...status, teamSpentUsd: 600 }, null), { configured: true, allowed: true, dailyImages: 300, usedToday: 4, budgetUsedUp: true });
+  assert.deepEqual(personalStatus(status, null), { configured: true, allowed: true, dailyUsd: 300, spentTodayUsd: 4 });
+  assert.deepEqual(personalStatus({ ...status, teamSpentUsd: 600 }, null), { configured: true, allowed: true, dailyUsd: 300, spentTodayUsd: 4, budgetUsedUp: true });
   assert.deepEqual(personalStatus({ configured: true, allowed: false }, null), { configured: true, allowed: false });
 });
 
-test('the deployed limits are 300 images per person a day and $800 a team month, the same as the code falls back to', async () => {
+test('the deployed limits are $30 per person a day and $800 a team month, the same as the code falls back to', async () => {
   const { vars } = JSON.parse(await readFile(new URL('../cloud/wrangler.jsonc', import.meta.url), 'utf8'));
-  assert.deepEqual([defaultDailyImages, defaultMonthlyUsd], [300, 800]);
+  assert.deepEqual([defaultDailyUsd, defaultMonthlyUsd], [30, 800]);
   const deployed = nanoSettings(vars), fallback = nanoSettings({});
-  assert.deepEqual([deployed.dailyImages, deployed.monthlyUsd], [fallback.dailyImages, fallback.monthlyUsd]);
+  assert.deepEqual([deployed.dailyUsd, deployed.monthlyUsd], [fallback.dailyUsd, fallback.monthlyUsd]);
 });
 
 test('variant counts: presets up to 16, any whole number up to 32, and a run limit that grows by waves under 15 minutes', () => {
@@ -321,11 +321,11 @@ test('the generator menu says what Nano Banana can do for this person', () => {
   assert.deepEqual(nanoState(undefined), { selectable: true, ready: true, note: 'Uses the site’s Gemini key', budget: '', fal: true });
   assert.deepEqual(nanoState({ configured: false, allowed: true }), { selectable: false, ready: false, short: 'not set up', note: 'Nano Banana isn’t set up on this site', budget: '', fal: true });
   assert.deepEqual(nanoState({ configured: true, allowed: false }), { selectable: false, ready: false, short: 'no access', requestable: true, requested: false, note: 'Not available for your account. Ask a site admin for access.', budget: '', fal: true });
-  const status = { configured: true, allowed: true, dailyImages: 50, usedToday: 12, monthlyUsd: 50, teamSpentUsd: 3.2 };
-  assert.deepEqual(nanoState(status), { selectable: true, ready: true, note: '38 of 50 left today', budget: 'Team: $3.20 of $50 this month', fal: true });
+  const status = { configured: true, allowed: true, dailyUsd: 50, spentTodayUsd: 12, monthlyUsd: 50, teamSpentUsd: 3.2 };
+  assert.deepEqual(nanoState(status), { selectable: true, ready: true, note: '$38 of $50 left today', budget: 'Team: $3.20 of $50 this month', fal: true });
   // Topaz and SeedVR2 need the site's fal.ai key; the status says when it is missing.
   assert.equal(nanoState({ ...status, fal: false }).fal, false);
-  assert.deepEqual(nanoState({ ...status, usedToday: 51 }), { selectable: true, ready: false, note: 'Daily limit reached (50/50)', budget: 'Team: $3.20 of $50 this month', fal: true });
+  assert.deepEqual(nanoState({ ...status, spentTodayUsd: 51 }), { selectable: true, ready: false, note: 'Daily limit reached ($50/$50)', budget: 'Team: $3.20 of $50 this month', fal: true });
   assert.equal(nanoState({ ...status, teamSpentUsd: 50 }).note, 'Team budget for this month is used up');
   assert.equal(nanoState({ ...status, teamSpentUsd: 50 }).ready, false);
 });
@@ -401,7 +401,7 @@ function cloudSetup(t, extra = {}) {
   const files = new Map(), waits = [], rooms = new Map();
   let directory;
   const env = {
-    SESSION_SECRET: 'session-test', GEMINI_API_KEY: 'test-gemini-key', NANO_BANANA_ALLOWED: '@studio.example, solo@mail.example', NANO_BANANA_DAILY_IMAGES: '100', NANO_BANANA_MONTHLY_USD: '100',
+    SESSION_SECRET: 'session-test', GEMINI_API_KEY: 'test-gemini-key', NANO_BANANA_ALLOWED: '@studio.example, solo@mail.example', NANO_BANANA_DAILY_USD: '100', NANO_BANANA_MONTHLY_USD: '100',
     Directory: { idFromName: name => name, get: () => directory },
     BoardRoom: { idFromName: name => name, get: name => rooms.get(name) || room(name) },
     FILES: {
@@ -451,41 +451,42 @@ runtimeTest('Directory reserves Nano Banana usage per person per UTC day and for
   const database = new DatabaseSync(':memory:');
   t.after(() => database.close());
   const sql = { exec(query, ...bindings) { const rows = database.prepare(query).all(...bindings).map(row => ({ ...row })); return { toArray: () => rows }; } };
-  const directory = new Directory({ storage: { sql } }, {}), now = Date.UTC(2026, 10, 4, 12), limits = { dailyImages: 2, monthlyUsd: 1, estimateUsd: 0.4 };
+  const directory = new Directory({ storage: { sql } }, {}), now = Date.UTC(2026, 10, 4, 12), limits = { dailyUsd: 0.9, monthlyUsd: 1, estimateUsd: 0.4 };
   const a1 = directory.reserveNano('a@studio.example', limits, now), a2 = directory.reserveNano('a@studio.example', limits, now);
   assert.ok(a1.reservation && a2.reservation && a1.reservation !== a2.reservation);
   // Open reservations count, so a third Generate today and a teammate past the team's budget are refused.
-  assert.deepEqual(directory.reserveNano('a@studio.example', limits, now), { error: 'Daily limit reached (2/2).', status: 429 });
+  assert.deepEqual(directory.reserveNano('a@studio.example', limits, now), { error: 'Daily limit reached ($0.80/$0.90).', status: 429 });
   assert.deepEqual(directory.reserveNano('b@studio.example', limits, now), { error: 'Team budget for this month is used up.', status: 429 });
-  assert.deepEqual(directory.nanoUsage('a@studio.example', now), { usedToday: 2, teamSpentUsd: 0.8 });
+  assert.deepEqual(directory.nanoUsage('a@studio.example', now), { usedToday: 2, spentTodayUsd: 0.8, teamSpentUsd: 0.8 });
   directory.settleNano(a1.reservation, { images: 0, usd: 0 });
-  assert.deepEqual(directory.nanoUsage('a@studio.example', now), { usedToday: 1, teamSpentUsd: 0.4 });
+  assert.deepEqual(directory.nanoUsage('a@studio.example', now), { usedToday: 1, spentTodayUsd: 0.4, teamSpentUsd: 0.4 });
   const b1 = directory.reserveNano('b@studio.example', limits, now);
   assert.ok(b1.reservation);
   directory.settleNano(a2.reservation, { images: 3, usd: 0.1 });
-  assert.deepEqual(directory.nanoUsage('a@studio.example', now), { usedToday: 3, teamSpentUsd: 0.5 });
-  assert.equal(directory.reserveNano('a@studio.example', limits, now).error, 'Daily limit reached (2/2).');
-  // A new UTC day resets the person's images, not the team's month.
+  // Many images are fine while the money lasts.
+  assert.deepEqual(directory.nanoUsage('a@studio.example', now), { usedToday: 3, spentTodayUsd: 0.1, teamSpentUsd: 0.5 });
+  assert.equal(directory.reserveNano('a@studio.example', { ...limits, dailyUsd: 0.45 }, now).error, 'Daily limit reached ($0.10/$0.45).');
+  // A new UTC day resets the person's day, not the team's month.
   const tomorrow = Date.UTC(2026, 10, 5, 0, 0, 1);
-  assert.deepEqual(directory.nanoUsage('a@studio.example', tomorrow), { usedToday: 0, teamSpentUsd: 0.5 });
-  // A reservation its room never settled stops holding the person's images after 15 minutes but keeps its estimate in the month.
-  assert.deepEqual(directory.nanoUsage('b@studio.example', now + 14 * 60 * 1000), { usedToday: 1, teamSpentUsd: 0.5 });
-  assert.deepEqual(directory.nanoUsage('b@studio.example', now + 16 * 60 * 1000), { usedToday: 0, teamSpentUsd: 0.5 });
-  assert.deepEqual(directory.nanoUsage('a@studio.example', Date.UTC(2026, 11, 1)), { usedToday: 0, teamSpentUsd: 0 });
-  assert.equal(directory.reserveNano('c@studio.example', { ...limits, dailyImages: 0 }, now).status, 429);
+  assert.deepEqual(directory.nanoUsage('a@studio.example', tomorrow), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0.5 });
+  // A reservation its room never settled stops holding the person's images after 15 minutes but keeps its estimate in their day and the month.
+  assert.deepEqual(directory.nanoUsage('b@studio.example', now + 14 * 60 * 1000), { usedToday: 1, spentTodayUsd: 0.4, teamSpentUsd: 0.5 });
+  assert.deepEqual(directory.nanoUsage('b@studio.example', now + 16 * 60 * 1000), { usedToday: 0, spentTodayUsd: 0.4, teamSpentUsd: 0.5 });
+  assert.deepEqual(directory.nanoUsage('a@studio.example', Date.UTC(2026, 11, 1)), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
+  assert.equal(directory.reserveNano('c@studio.example', { ...limits, dailyUsd: 0 }, now).status, 429);
   // Existing directories gain the table without losing boards.
   assert.ok(new Directory(directory.ctx, {}).nanoUsage('a@studio.example', now));
 });
 
 runtimeTest('Nano Banana routes check sign-in, origin, board, setup, the allowed list and both limits', async t => {
-  const { env, request, cookie, board, settle, directory } = cloudSetup(t, { NANO_BANANA_DAILY_IMAGES: '1' });
+  const { env, request, cookie, board, settle, directory } = cloudSetup(t, { NANO_BANANA_DAILY_USD: '.1' });
   const held = gate();
   fakeGemini(t, async () => { await held.promise; return Response.json(interaction([png(64, 64)])); });
   const lead = await cookie('lead@studio.example'), outsider = await cookie('guest@gmail.example', 'Guest'), path = `/api/boards/${board.id}/nano`;
   assert.equal((await request('/api/nano')).status, 401);
   assert.equal((await request(path, { method: 'POST', data: { nodeId: 'p' } })).status, 401);
   // A teammate sees their own day only; the team's budget and spend are for site admins.
-  assert.deepEqual(await (await request('/api/nano', { cookie: lead })).json(), { configured: true, allowed: true, dailyImages: 1, usedToday: 0, gptImage: { configured: false, allowed: true }, fal: false, model3d: { configured: false, allowed: false, tripo: false, meshy: false }, video: { configured: false, allowed: false }, mocap: { configured: false, allowed: false } });
+  assert.deepEqual(await (await request('/api/nano', { cookie: lead })).json(), { configured: true, allowed: true, dailyUsd: .1, spentTodayUsd: 0, dailyImages: .1, usedToday: 0, gptImage: { configured: false, allowed: true }, fal: false, model3d: { configured: false, allowed: false, tripo: false, meshy: false }, video: { configured: false, allowed: false }, mocap: { configured: false, allowed: false } });
   assert.deepEqual(await (await request('/api/nano', { cookie: outsider })).json(), { configured: true, allowed: false, gptImage: { configured: false, allowed: false }, fal: false, model3d: { configured: false, allowed: false, tripo: false, meshy: false }, video: { configured: false, allowed: false }, mocap: { configured: false, allowed: false }, admins: [], requested: false });
   assert.equal((await request('/api/nano', { method: 'POST', cookie: lead })).status, 405);
   assert.equal((await request(path, { cookie: lead })).status, 405);
@@ -503,7 +504,7 @@ runtimeTest('Nano Banana routes check sign-in, origin, board, setup, the allowed
   held.open();
   await settle();
   const limited = await request(path, { method: 'POST', cookie: lead, data: { nodeId: 'p' } });
-  assert.equal(limited.status, 429); assert.deepEqual(await limited.json(), { error: 'Daily limit reached (1/1).' });
+  assert.equal(limited.status, 429); assert.match((await limited.json()).error, /^Daily limit reached \(\$0\.0\d\/\$0\.10\)\.$/);
   // Another allowed teammate still has their own day, until the team's month is spent.
   env.NANO_BANANA_MONTHLY_USD = '0.05';
   const budget = await request(path, { method: 'POST', cookie: await cookie('solo@mail.example', 'Solo'), data: { nodeId: 'p' } });
@@ -570,7 +571,7 @@ runtimeTest('refusals and failures end the run with a clear message, refunding c
   answer = () => Response.json({ error: { code: 'safety', message: 'Request blocked due to safety violations.' } }, { status: 400 });
   let run = await start();
   assert.equal(run.status, 'failed'); assert.match(run.error, /declined this prompt/); assert.equal(run.count, 0); assert.ok(run.finishedAt);
-  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, teamSpentUsd: 0 });
+  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
   // A text-only answer was billed for what it used.
   answer = () => Response.json(interaction([], { steps: [{ type: 'model_output', content: [{ type: 'text', text: 'I cannot draw that.' }] }], usage: { total_input_tokens: 1000, total_output_tokens: 20 } }));
   run = await start();
@@ -651,7 +652,7 @@ runtimeTest('a call Google will not run in the background is sent once more as i
   run = await start();
   assert.deepEqual([run.status, run.error, calls.length], ['failed', 'Nano Banana failed (524). Try again.', 3]);
   assert.deepEqual(run.failure, { status: 524, json: false, ray: '8f00aa11bb22cc33-WAW', attempts: 2, background: 'refused', created: 400 });
-  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 1, teamSpentUsd: spent });
+  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 1, spentTodayUsd: spent, teamSpentUsd: spent });
   // Another failure after the one resend is told as it is.
   answers = [gaveUp, () => new Response('offline', { status: 503 })]; calls.length = 0;
   run = await start();
@@ -671,7 +672,7 @@ runtimeTest('a background call that fails or is lost ends the run with what happ
   assert.match(run.error, /declined this prompt/);
   assert.deepEqual({ ...run.failure, waited: 0 }, { status: 200, background: 'failed', polls: 1, waited: 0, code: 'image_safety' });
   assert.deepEqual(sent(calls), ['POST /', 'POST / background', 'GET /v1_abc', 'DELETE /v1_abc']);
-  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, teamSpentUsd: 0 });
+  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
   // A look that fails is asked again; after four in a row the call counts as lost, and is stopped before it is removed.
   calls.length = 0;
   looks.push(...Array.from({ length: 4 }, () => () => new Response('offline', { status: 503 })), () => Response.json(interaction([png(200, 100)])));
@@ -870,9 +871,10 @@ runtimeTest('variants start that many calls at once into one run and slideshow, 
 });
 
 runtimeTest('variants that do not all fit the daily limit start nothing and hold nothing back', async t => {
-  const { request, cookie, board, boardRoom, directory } = cloudSetup(t, { NANO_BANANA_DAILY_IMAGES: '2' });
+  const { request, cookie, board, boardRoom, directory } = cloudSetup(t, {});
   const before = readCloudGraph(boardRoom.document), next = structuredClone(before);
   next.nodes.find(node => node.id === 'p').data.variants = 3; applyLocalGraph(boardRoom.document, next, before, 'edit');
+  boardRoom.env.NANO_BANANA_DAILY_USD = String(2.5 * variantEstimate(boardRoom));
   const calls = fakeGemini(t, async () => Response.json(interaction([png(100, 100)])));
   const response = await request(`/api/boards/${board.id}/nano`, { method: 'POST', cookie: await cookie('lead@studio.example'), data: { nodeId: 'p' } });
   assert.equal(response.status, 429);
@@ -1021,7 +1023,7 @@ runtimeTest('cancelling a queued run sends nothing, removes its wait and refunds
   boardRoom.cancelNano({ runId: id, email: 'lead@studio.example' }); await settle();
   assert.equal(calls.length, 0); assert.equal(boardRoom.memory.queue.length, 0);
   assert.equal(boardRoom.document.getMap('runs').get(id).status, 'cancelled');
-  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, teamSpentUsd: 0 });
+  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
   held.release(); assert.equal(boardRoom.memory.used, 0);
 });
 
@@ -1036,7 +1038,7 @@ runtimeTest('a queue wait past its own limit fails with a translated busy messag
   t.mock.timers.tick(queueWaitTimeout(nanoTimeout)); await settle();
   assert.deepEqual([boardRoom.document.getMap('runs').get(id).status, boardRoom.document.getMap('runs').get(id).error], ['failed', roomBusy]);
   assert.equal(calls.length, 0); assert.equal(boardRoom.memory.queue.length, 0);
-  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, teamSpentUsd: 0 });
+  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
   setLanguage('uk');
   try { assert.equal(translate(roomBusy), 'На дошці зараз виконуються інші генерації. Запустіть промпт знову за хвилину.'); }
   finally { setLanguage('en'); }
@@ -1081,7 +1083,7 @@ runtimeTest('Nano, GPT, describe, both upscalers and 3D all wait on the same roo
   for (const { run: { id } } of started) boardRoom.cancelNano({ runId: id, email: 'lead@studio.example' });
   await settle();
   assert.equal(prepare.mock.callCount(), 0); assert.equal(calls.length, 0); assert.equal(boardRoom.memory.queue.length, 0);
-  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, teamSpentUsd: 0 });
+  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
 });
 
 runtimeTest('cancelling a 3D run waiting for the room lane uses no memory and starts no call', async t => {
@@ -1097,7 +1099,7 @@ runtimeTest('cancelling a 3D run waiting for the room lane uses no memory and st
   assert.equal(boardRoom.memory.used, 0);
   boardRoom.cancelNano({ runId: id, email: 'lead@studio.example' }); await settle();
   assert.equal(boardRoom.memory.used, 0); assert.equal(calls.length, 0);
-  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, teamSpentUsd: 0 });
+  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
 });
 
 runtimeTest('cancelling many variants sends no further calls and refunds the ones that never started', async t => {
@@ -1172,31 +1174,31 @@ runtimeTest('a run of variants reserves all its calls in one step or none, and s
   const sql = { exec(query, ...bindings) { const rows = database.prepare(query).all(...bindings).map(row => ({ ...row })); return { toArray: () => rows }; } };
   const directory = new Directory({ storage: { sql } }, {}), now = Date.UTC(2026, 10, 16, 12), usage = email => directory.nanoUsage(email, now);
   const cents = value => Math.round(value * 100);
-  const first = directory.reserveNanoMany('a@studio.example', { dailyImages: 5, monthlyUsd: 2, estimates: [.1, .1, .1] }, now);
+  const first = directory.reserveNanoMany('a@studio.example', { dailyUsd: 5, monthlyUsd: 2, estimates: [.1, .1, .1] }, now);
   assert.equal(new Set(first.reservations).size, 3);
   assert.deepEqual([usage('a@studio.example').usedToday, cents(usage('a@studio.example').teamSpentUsd)], [3, 30]);
-  // Three more do not fit five a day: nothing is reserved, and the answer says two would have.
-  assert.deepEqual(directory.reserveNanoMany('a@studio.example', { dailyImages: 5, monthlyUsd: 2, estimates: [.1, .1, .1] }, now), { error: 'Daily limit reached (5/5).', status: 429, fit: 2 });
+  // Three more do not fit half a dollar a day: nothing is reserved, and the answer says two would have.
+  assert.deepEqual(directory.reserveNanoMany('a@studio.example', { dailyUsd: .5, monthlyUsd: 2, estimates: [.1, .1, .1] }, now), { error: 'Daily limit reached ($0.30/$0.50).', status: 429, fit: 2 });
   assert.equal(usage('a@studio.example').usedToday, 3);
-  assert.deepEqual(directory.reserveNanoMany('b@studio.example', { dailyImages: 10, monthlyUsd: 1, estimates: [.3, .3, .3] }, now), { error: 'Team budget for this month is used up.', status: 429, fit: 2 });
+  assert.deepEqual(directory.reserveNanoMany('b@studio.example', { dailyUsd: 10, monthlyUsd: 1, estimates: [.3, .3, .3] }, now), { error: 'Team budget for this month is used up.', status: 429, fit: 2 });
   assert.equal(usage('b@studio.example').usedToday, 0);
   // 32 rows go in as one JSON value, past the 100 values one Durable Object query may bind.
-  const many = directory.reserveNanoMany('c@studio.example', { dailyImages: 32, monthlyUsd: 2, estimates: Array(32).fill(.01) }, now);
+  const many = directory.reserveNanoMany('c@studio.example', { dailyUsd: 32, monthlyUsd: 2, estimates: Array(32).fill(.01) }, now);
   assert.equal(many.reservations.length, 32); assert.equal(usage('c@studio.example').usedToday, 32);
   directory.settleNanoMany(first.reservations.map((id, index) => ({ id, images: index ? 0 : 1, usd: index ? 0 : .05 })));
   assert.deepEqual([usage('a@studio.example').usedToday, cents(usage('a@studio.example').teamSpentUsd)], [1, 5 + 32]);
-  const exact = directory.reserveNanoMany('d@studio.example', { dailyImages: 16, monthlyUsd: 3.57, estimates: Array(16).fill(.20), kind: 'model3d', provider: 'fal' }, now);
+  const exact = directory.reserveNanoMany('d@studio.example', { dailyUsd: 16, monthlyUsd: 3.57, estimates: Array(16).fill(.20), kind: 'model3d', provider: 'fal' }, now);
   assert.equal(exact.reservations.length, 16); assert.equal(cents(usage('d@studio.example').teamSpentUsd), 357);
 });
 
-runtimeTest('a describe node can use Gemini on the site key: one text call, a description prompt, no daily images', async t => {
-  const { request, cookie, board, boardRoom, settle, directory } = cloudSetup(t, { NANO_BANANA_DAILY_IMAGES: '1' });
+runtimeTest('a describe node can use Gemini on the site key: one text call, a description prompt, no images counted', async t => {
+  const { request, cookie, board, boardRoom, settle, directory } = cloudSetup(t, { NANO_BANANA_DAILY_USD: '1' });
   const before = readCloudGraph(boardRoom.document), next = structuredClone(before);
   next.nodes.push({ id: 'd', type: 'text', position: { x: 80, y: 400 }, data: { text: 'Only the lighting', task: 'describe', generator: 'nano-banana' } });
   next.edges.push({ id: 'e4', source: 'i', target: 'd' });
   applyLocalGraph(boardRoom.document, next, before, 'edit');
-  // A day's image already used must not stop a description.
-  directory.settleNano(directory.reserveNano('lead@studio.example', { dailyImages: 1, monthlyUsd: 50, estimateUsd: .03 }).reservation, { images: 1, usd: .03 });
+  // A description counts toward the same day's money.
+  directory.settleNano(directory.reserveNano('lead@studio.example', { dailyUsd: 1, monthlyUsd: 50, estimateUsd: .03 }).reservation, { images: 1, usd: .03 });
   const calls = fakeGemini(t, async () => Response.json({ ...interaction([]), model: 'gemini-3.5-flash-lite', steps: [{ type: 'model_output', content: [{ type: 'text', text: 'A small courier robot lit from the left.' }] }],
     usage: { total_input_tokens: 2000, total_output_tokens: 400, total_thought_tokens: 600 } }));
   const response = await request(`/api/boards/${board.id}/nano`, { method: 'POST', cookie: await cookie('lead@studio.example'), data: { nodeId: 'd' } });
@@ -1287,7 +1289,7 @@ runtimeTest('Topaz upscales through fal.ai’s queue with the site key, and the 
   assert.equal(output.data.caption, 'Front view upscaled');
   assert.ok(files.has(`assets/${output.data.asset}`));
   assert.ok(graph.edges.some(edge => edge.source === 'u' && edge.target === output.id));
-  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 1, teamSpentUsd: .08 });
+  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 1, spentTodayUsd: .08, teamSpentUsd: .08 });
   // The Spending chart knows the upscale ran on the fal.ai key, not Gemini's.
   assert.deepEqual(directory.ctx.storage.sql.exec('SELECT kind, provider FROM nano_usage').toArray().map(row => ({ ...row })), [{ kind: 'upscale', provider: 'fal' }]);
 });
@@ -1356,7 +1358,7 @@ runtimeTest('Extract cuts every thing SAM 3 finds out of the original pixels, ea
   assert.deepEqual(pixel(bar, 100, 15), [30, 60, 200, 255]);
   assert.ok(outputs.every(node => /\.png$/.test(node.data.asset) && files.get(`assets/${node.data.asset}`).httpMetadata.contentType === 'image/png'));
   // One request: one daily image and $0.005 on the fal.ai key, shown as Extract in Spending.
-  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 1, teamSpentUsd: .005 });
+  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 1, spentTodayUsd: .005, teamSpentUsd: .005 });
   assert.deepEqual(directory.ctx.storage.sql.exec('SELECT kind, provider FROM nano_usage').toArray().map(row => ({ ...row })), [{ kind: 'extract', provider: 'fal' }]);
 });
 
@@ -1384,7 +1386,7 @@ runtimeTest('Extract as rectangles keeps what is behind each thing; masks withou
   assert.equal(failed.status, 'failed');
   assert.match(failed.error, /Found no “shape” \(from “shapes”\)/);
   // The empty answer was still a paid request, but it uses no daily image.
-  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 1, teamSpentUsd: .01 });
+  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 1, spentTodayUsd: .01, teamSpentUsd: .01 });
   // Without text there is nothing to run.
   addExtract(boardRoom, { text: '' });
   assert.match((await boardRoom.startNano({ nodeId: 'x', requester: { name: 'Lead', email: 'lead@studio.example', color: user.color } })).error, /what to extract/);
@@ -1610,13 +1612,13 @@ runtimeTest('Preprocessor runs only in the browser, including on legacy boards, 
       assert.equal((await mcp('start_run',{nodeId:node.nodeId})).error, started.error);
     }
     assert.equal(readCloudGraph(boardRoom.document).runs.length, 0);
-    assert.deepEqual(directory.nanoUsage(requester.email), {usedToday:0,teamSpentUsd:0});
+    assert.deepEqual(directory.nanoUsage(requester.email), {usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0});
   }
 });
 
 runtimeTest('ControlNet accepts an existing Pose output and a photo with real megapixel settlement and durable links', async t => {
   const email = 'lead@studio.example', requester = { ...user, email };
-  const { boardRoom, board, cookie, request, directory, files, settle } = cloudSetup(t, { FAL_KEY: 'fal-test-key', GEMINI_API_KEY: '', NANO_BANANA_DAILY_IMAGES: '4' });
+  const { boardRoom, board, cookie, request, directory, files, settle } = cloudSetup(t, { FAL_KEY: 'fal-test-key', GEMINI_API_KEY: '', NANO_BANANA_DAILY_USD: '4' });
   await boardRoom.setName(board.id);
   const status = await (await request('/api/nano', { cookie: await cookie(email) })).json();
   assert.equal(status.configured, false);
@@ -1709,7 +1711,7 @@ runtimeTest('ControlNet accepts an existing Pose output and a photo with real me
 
 runtimeTest('combined pose and depth freeze both weights and reserve, request and settle one image', async t => {
   const email = 'lead@studio.example', requester = {...user, email};
-  const {boardRoom, board, directory, settle} = cloudSetup(t, {FAL_KEY:'test-key', NANO_BANANA_DAILY_IMAGES:'1'});
+  const {boardRoom, board, directory, settle} = cloudSetup(t, {FAL_KEY:'test-key', NANO_BANANA_DAILY_USD:'1'});
   await boardRoom.setName(board.id);
   const before = readCloudGraph(boardRoom.document), position = {x:0, y:0};
   const inputs = [
@@ -1738,7 +1740,7 @@ runtimeTest('combined pose and depth freeze both weights and reserve, request an
   assert.equal(run.outputCount,1); assert.equal(expectedOutputs(graph, run).length,1);
   assert.deepEqual(run.controlWeights,controlWeights);
   assert.deepEqual(run.controlRoles,controlRoles);
-  assert.deepEqual(directory.nanoUsage(email),{usedToday:1,teamSpentUsd:.075});
+  assert.deepEqual(directory.nanoUsage(email),{usedToday: 1, spentTodayUsd: .075, teamSpentUsd: .075});
   gateResult.open(); await settle();
   assert.equal(posts.length,1);
   assert.equal(posts[0].num_images,1);
@@ -1747,7 +1749,7 @@ runtimeTest('combined pose and depth freeze both weights and reserve, request an
   assert.deepEqual(union.controls.map(c=>[c.control_mode,c.conditioning_scale,c.end_percentage]),[['pose',0,.65],['depth',.62,.8]]);
   const finished = readCloudGraph(boardRoom.document).runs.find(r=>r.id===run.id);
   assert.deepEqual([finished.status,finished.outputIds.length],['completed',1]);
-  assert.deepEqual(directory.nanoUsage(email),{usedToday:1,teamSpentUsd:.075});
+  assert.deepEqual(directory.nanoUsage(email),{usedToday: 1, spentTodayUsd: .075, teamSpentUsd: .075});
 });
 
 test('fake fal serves control maps and distinct sized FLUX PNGs and logs preprocessing without opening a socket', async t => {
@@ -1801,7 +1803,7 @@ runtimeTest('a fal.ai answer pointing elsewhere is refused, and Topaz without th
   assert.deepEqual(calls, ['https://queue.fal.run/fal-ai/seedvr/upscale/image']);
   const run = boardRoom.document.getMap('runs').get(result.run.id);
   assert.deepEqual([run.status, run.error], ['failed', 'The upscaler returned an unreadable response. Try again.']);
-  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, teamSpentUsd: 0 });
+  assert.deepEqual(directory.nanoUsage('lead@studio.example'), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
   delete boardRoom.env.FAL_KEY;
   assert.deepEqual(await boardRoom.startNano({ nodeId: 'u', requester: { name: 'Lead', email: 'lead@studio.example', color: user.color } }), { error: 'Topaz and SeedVR2 aren’t set up on this site yet. Choose Nano Banana, or ask the site owner to add a fal.ai key.', status: 503 });
 });
@@ -1962,7 +1964,7 @@ runtimeTest('3D runs use each fal model and its exact budget, place GLBs/posters
 
 runtimeTest('3D rejects invalid files after billing, keeps successful partial outputs, and enforces access/daily/monthly limits', async t => {
   const { cubeGlb } = await import('./fixtures/cube-glb.mjs');
-  const app = cloudSetup(t, { SITE_OWNER_EMAIL: 'lead@studio.example', FAL_KEY: 'key', NANO_BANANA_DAILY_IMAGES: '2', NANO_BANANA_MONTHLY_USD: '1' }); await app.boardRoom.setName(app.board.id);
+  const app = cloudSetup(t, { SITE_OWNER_EMAIL: 'lead@studio.example', FAL_KEY: 'key', NANO_BANANA_DAILY_USD: '2', NANO_BANANA_MONTHLY_USD: '1' }); await app.boardRoom.setName(app.board.id);
   const before = readCloudGraph(app.boardRoom.document), generator = { id: '3d', type: 'text', position: { x: 0, y: 0 }, data: { text: '', task: 'model3d' } };
   const second = { id: 'i2', type: 'image', position: { x: 0, y: 500 }, data: { asset: reference, caption: 'Side view' } };
   applyLocalGraph(app.boardRoom.document, { ...before, nodes: [...before.nodes, generator, second], edges: [...before.edges, { id: '3di', source: 'i', target: '3d' }, { id: '3di2', source: 'i2', target: '3d' }] }, before, 'seed');
@@ -1979,14 +1981,14 @@ runtimeTest('3D rejects invalid files after billing, keeps successful partial ou
   assert.equal(app.directory.nanoAllowed(requester.email), true);
   const denied = await app.boardRoom.startNano({ nodeId: '3d', requester });
   assert.equal(denied.status, 403); assert.equal(denied.error, '3D generation isn’t available for your account. Ask a site admin for access.');
-  assert.equal(submissions, 0); assert.deepEqual(app.directory.nanoUsage(requester.email), { usedToday: 0, teamSpentUsd: 0 });
+  assert.equal(submissions, 0); assert.deepEqual(app.directory.nanoUsage(requester.email), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
   app.directory.changeTeamAccess(requester.email, { model3d: { email: requester.email, allowed: true } });
   app.directory.changeTeamAccess(requester.email, { nano: { entry: '@studio.example', allowed: false } });
   assert.equal(app.directory.nanoAllowed(requester.email), false);
   const run = await app.boardRoom.startNano({ nodeId: '3d', requester }); assert.ok(run.run); await app.settle();
   const saved = app.boardRoom.document.getMap('runs').get(run.run.id);
   assert.equal(saved.status, 'completed'); assert.equal(saved.count, 1); assert.match(saved.error, /1 of 2 models failed/);
-  assert.deepEqual(app.directory.nanoUsage(requester.email), { usedToday: 1, teamSpentUsd: .75 });
+  assert.deepEqual(app.directory.nanoUsage(requester.email), { usedToday: 1, spentTodayUsd: .75, teamSpentUsd: .75 });
   const rejected = await app.boardRoom.startNano({ nodeId: '3d', requester }); assert.equal(rejected.status, 429); assert.match(rejected.error, /budget|limit/); assert.equal(submissions, 2);
 });
 
@@ -2021,11 +2023,11 @@ runtimeTest('concurrent 3D runs share one room lane; cancelling a queued run sta
   const second = await app.boardRoom.startNano({ nodeId: '3db', requester }); assert.equal(submissions, 1);
   await app.boardRoom.cancelNano({ runId: second.run.id, email: requester.email }); release.open(); await app.settle();
   assert.equal(submissions, 1); assert.equal(app.boardRoom.document.getMap('runs').get(first.run.id).status, 'completed'); assert.equal(app.boardRoom.document.getMap('runs').get(second.run.id).status, 'cancelled');
-  assert.deepEqual(app.directory.nanoUsage(requester.email), { usedToday: 1, teamSpentUsd: .375 });
+  assert.deepEqual(app.directory.nanoUsage(requester.email), { usedToday: 1, spentTodayUsd: .375, teamSpentUsd: .375 });
 });
 
 runtimeTest('sixteen 3D jobs submit before any completes, bound status waits and downloads, and place one model per call', { timeout: 3000 }, async t => {
-  const { cubeGlb } = await import('./fixtures/cube-glb.mjs'), app = cloudSetup(t, { SITE_OWNER_EMAIL: 'lead@studio.example', FAL_KEY: 'key', NANO_BANANA_DAILY_IMAGES: '16', NANO_BANANA_MONTHLY_USD: '4.80' });
+  const { cubeGlb } = await import('./fixtures/cube-glb.mjs'), app = cloudSetup(t, { SITE_OWNER_EMAIL: 'lead@studio.example', FAL_KEY: 'key', NANO_BANANA_DAILY_USD: '16', NANO_BANANA_MONTHLY_USD: '4.80' });
   const { boardRoom, board, directory } = app; await boardRoom.setName(board.id);
   const before = readCloudGraph(boardRoom.document), generator = { id: '3d', type: 'text', position: { x: 0, y: 500 }, data: { text: '', task: 'model3d', modeler: 'trellis', meshCount: 4 } };
   const others = ['Side', 'Back', 'Top'].map(name => ({ id: name, type: 'image', position: { x: 0, y: 300 }, data: { asset: reference, caption: name } }));
@@ -2102,7 +2104,7 @@ runtimeTest('3D timeout cancels paid jobs including ones still waiting for a sta
 });
 
 runtimeTest('Tripo multiview blocks unsupported models before spending and puts each FBX beside the front view source', async t => {
-  const app = cloudSetup(t, { SITE_OWNER_EMAIL: 'lead@studio.example', FAL_KEY: 'key', NANO_BANANA_DAILY_IMAGES: '2', NANO_BANANA_MONTHLY_USD: '.50' });
+  const app = cloudSetup(t, { SITE_OWNER_EMAIL: 'lead@studio.example', FAL_KEY: 'key', NANO_BANANA_DAILY_USD: '2', NANO_BANANA_MONTHLY_USD: '.50' });
   const { boardRoom, board, directory, files } = app; await boardRoom.setName(board.id);
   const before = readCloudGraph(boardRoom.document), front = { id: 'front', type: 'image', position: { x: 0, y: 400 }, data: { asset: '77777777-7777-7777-7777-777777777777.png', caption: 'New front' } };
   const generator = { id: '3d', type: 'text', position: { x: 0, y: 0 }, data: { text: '', task: 'model3d', modeler: 'tripoSmart', meshInputs: 'views', meshViews: { i: 'back', front: 'front' }, meshCount: 2, meshQuad: true, meshTexture: 'none', meshFaces: 500 } };
@@ -2120,7 +2122,7 @@ runtimeTest('Tripo multiview blocks unsupported models before spending and puts 
   });
   const blocked = await boardRoom.startNano({ nodeId: '3d', requester });
   assert.equal(blocked.status, 400); assert.match(blocked.error, /no Tripo API key/);
-  assert.equal(calls.length, 0); assert.deepEqual(directory.nanoUsage(requester.email), { usedToday: 0, teamSpentUsd: 0 });
+  assert.equal(calls.length, 0); assert.deepEqual(directory.nanoUsage(requester.email), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
   applyLocalGraph(boardRoom.document, { ...seed, nodes: seed.nodes.map(node => node.id === '3d' ? { ...node, data: { ...node.data, modeler: 'tripo' } } : node) }, seed, 'tripo');
   const started = await boardRoom.startNano({ nodeId: '3d', requester }); assert.ok(started.run); await app.settle();
   assert.equal(calls.length, 2);
@@ -2141,13 +2143,13 @@ runtimeTest('Tripo multiview blocks unsupported models before spending and puts 
     assert.equal(model.data.meshSettings.views, 2); assert.equal(model.data.meshSettings.faces, 1000);
     assert.equal(files.get('assets/' + model.data.asset).httpMetadata.contentType, 'application/octet-stream');
   }
-  assert.deepEqual(directory.nanoUsage(requester.email), { usedToday: 2, teamSpentUsd: .50 });
+  assert.deepEqual(directory.nanoUsage(requester.email), { usedToday: 2, spentTodayUsd: .50, teamSpentUsd: .50 });
 });
 
 runtimeTest('fal-only sites report the separate 3D access and shared allowance without requiring Gemini configuration', async t => {
   const app = cloudSetup(t, { SITE_OWNER_EMAIL: 'lead@studio.example', FAL_KEY: 'key', GEMINI_API_KEY: '' }), cookie = await app.cookie('lead@studio.example');
   const status = await (await app.request('/api/nano', { cookie })).json();
-  assert.equal(status.configured, false); assert.equal(status.model3d.configured, true); assert.equal(status.model3d.allowed, true); assert.equal(status.model3d.dailyImages, 100); assert.equal(status.model3d.tripo, false);
+  assert.equal(status.configured, false); assert.equal(status.model3d.configured, true); assert.equal(status.model3d.allowed, true); assert.equal(status.model3d.dailyUsd, 100); assert.equal(status.model3d.tripo, false);
 });
 
 runtimeTest('Smart Mesh uses direct Tripo with two uploads, overlapping tasks, actual credits and an isolated key pause', { timeout: 3000 }, async t => {
@@ -2163,7 +2165,7 @@ runtimeTest('Smart Mesh uses direct Tripo with two uploads, overlapping tasks, a
   applyLocalGraph(boardRoom.document, { ...before, nodes: [...before.nodes, back, generator], edges: [...before.edges, { id: 'back3d', source: 'back', target: '3d' }, { id: 'front3d', source: 'i', target: '3d' }] }, before, 'seed');
   const start = () => boardRoom.startNano({ nodeId: '3d', requester: { ...user, email } });
   assert.match((await start()).error, /needs PNG or JPEG/);
-  assert.deepEqual(directory.nanoUsage(email), { usedToday: 0, teamSpentUsd: 0 });
+  assert.deepEqual(directory.nanoUsage(email), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0 });
   let converted = 0;
   env.IMAGES = { input: () => ({ transform: () => ({ output: ({ format }) => {
     assert.equal(format, 'image/jpeg'); converted++;
@@ -2208,7 +2210,7 @@ runtimeTest('Smart Mesh uses direct Tripo with two uploads, overlapping tasks, a
     assert.match(data.asset, /\.fbx$/); assert.notEqual(data.poster, reference);
     assert.equal(files.get('assets/' + data.poster).httpMetadata.contentType, 'image/png');
   }
-  assert.deepEqual(directory.nanoUsage(email), { usedToday: 2, teamSpentUsd: 1.64 });
+  assert.deepEqual(directory.nanoUsage(email), { usedToday: 2, spentTodayUsd: 1.64, teamSpentUsd: 1.64 });
   assert.deepEqual(directory.spending(email).daily.map(({ provider, usd }) => [provider, usd]), [['tripo', 1.64]]);
   stopWaiting = true;
   const cancelled = await start(); await waiting.promise; await new Promise(resolve => setImmediate(resolve));
@@ -2220,7 +2222,7 @@ runtimeTest('Smart Mesh uses direct Tripo with two uploads, overlapping tasks, a
   const pause = directory.keyPaused('tripo');
   assert.equal(pause.reason, unavailable); assert.equal(directory.keyPaused('fal'), undefined);
   assert.equal((await start()).status, 503); assert.equal((await status()).tripoPaused.reason, pause.reason);
-  assert.equal((await status()).usedToday, 2); assert.equal((await status()).teamSpentUsd, 3.64);
+  assert.equal((await status()).spentTodayUsd, 3.64); assert.equal((await status()).teamSpentUsd, 3.64);
 });
 
 runtimeTest('Tripo lighting removal uploads each separate photo once and sends its token for each variant', async t => {
@@ -2701,7 +2703,7 @@ runtimeTest('MCP Vectorize runs Baidu one input at a time, settles tokens and ke
     transforms.push(shape);
     return { async output() { return { response: () => new Response(png(343, 257)) }; } };
   } }) };
-  const { env, boardRoom, board, cookie, request, directory, files, settle } = cloudSetup(t, { GEMINI_API_KEY: '', NANO_BANANA_DAILY_IMAGES: '2', IMAGES });
+  const { env, boardRoom, board, cookie, request, directory, files, settle } = cloudSetup(t, { GEMINI_API_KEY: '', NANO_BANANA_DAILY_USD: '100', IMAGES });
   await boardRoom.setName(board.id);
   const existing = readCloudGraph(boardRoom.document), small = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.png';
   files.set('assets/' + small, { bytes: png(256, 192), size: 33 });
@@ -2737,7 +2739,7 @@ runtimeTest('MCP Vectorize runs Baidu one input at a time, settles tokens and ke
   });
   const started = (await mcp('start_run', { nodeId: added.nodeId })).value;
   assert.equal(started.generator, 'fal');
-  assert.deepEqual(directory.nanoUsage(email), { usedToday: 2, teamSpentUsd: 6.144 });
+  assert.deepEqual(directory.nanoUsage(email), { usedToday: 2, spentTodayUsd: 6.144, teamSpentUsd: 6.144 });
   const real = readCloudGraph(boardRoom.document);
   assert.equal(expectedOutputs(real, real.runs.find(run => run.id === started.runId)).length, 2);
   await queued.promise;
@@ -2750,7 +2752,7 @@ runtimeTest('MCP Vectorize runs Baidu one input at a time, settles tokens and ke
   await settle();
   assert.deepEqual(submits, [png(640, 480), png(343, 257)].map(bytes => ({ image_url: 'data:image/png;base64,' + b64(bytes), max_tokens: 30720 })));
   assert.deepEqual(transforms, [{ width: 343, height: 343, fit: 'contain' }]);
-  assert.deepEqual(directory.nanoUsage(email), { usedToday: 2, teamSpentUsd: .20 });
+  assert.deepEqual(directory.nanoUsage(email), { usedToday: 2, spentTodayUsd: .20, teamSpentUsd: .20 });
   assert.deepEqual(directory.ctx.storage.sql.exec('SELECT kind, provider, images FROM nano_usage ORDER BY rowid').toArray(),
     [{ kind: 'vectorize', provider: 'fal', images: 1 }, { kind: 'vectorize', provider: 'fal', images: 1 }]);
 
@@ -2856,7 +2858,7 @@ runtimeTest('Vectorize retries preview sizes and keeps the paid SVG attached if 
     assert.deepEqual(files.get('assets/' + output.data.svg.asset).bytes, svgBytes);
     assert.equal(current.error, pixels === size ? 'The SVG could not be drawn. Download it from the result.' : undefined);
     assert.deepEqual([current.status, current.count, current.usd], ['completed', 1, .04]);
-    assert.deepEqual(directory.nanoUsage(requester.email), { usedToday: 1, teamSpentUsd: .04 });
+    assert.deepEqual(directory.nanoUsage(requester.email), { usedToday: 1, spentTodayUsd: .04, teamSpentUsd: .04 });
   });
 });
 

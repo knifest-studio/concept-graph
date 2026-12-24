@@ -1,3 +1,4 @@
+import { dollars } from '../src/dollars.mjs';
 import { DurableObject } from 'cloudflare:workers';
 import { accessModes, boardRole, canEdit, shareRoles } from './access.mjs';
 import { normalizeEmail } from './auth.mjs';
@@ -6,6 +7,9 @@ import { ProblemAlerts, telegramSender } from './alerts.mjs';
 
 // A key paused by a billing or key error is tried again after this long (cloud/nano-banana.mjs stopsKey).
 export const keyPause = 3 * 60 * 1000;
+// Decimal per-model prices can accumulate just above an exact limit in binary arithmetic.
+const over = (usd, limit, steps = 1) => usd - limit > Number.EPSILON * Math.max(1, limit, usd) * steps;
+const dailyLimitReached = (spent, limit) => `Daily limit reached (${dollars(Math.min(spent, limit))}/${dollars(limit)}).`;
 const nanoReservationTtl = 15 * 60 * 1000, usageTotalsAge = 30 * 1000, maxInvited = 200, maxNanoEntries = 1000, maxAccessRequests = 500, maxBoardRequests = 100, maxModel3dEntries = 1000, maxVideoEntries = 1000, trashDays = 30, dayMs = 24 * 60 * 60 * 1000;
 // Someone counts as online while their visible tab polled within this time (polls come every 30–60 seconds).
 const onlineWindow = 150000, seenWrite = 5 * 60000;
@@ -262,7 +266,8 @@ export class Directory extends DurableObject {
   }
 
   // Days and months are UTC. A reservation that was never settled (its room stopped mid-call) stops counting against
-  // the person's images after 15 minutes, but its estimate stays in the team's month: Google may have billed the call.
+  // the person's images after 15 minutes, but its estimate stays in their day's money and the team's month: the call may
+  // have been billed.
   // Every open tab asks for its limits each minute, and summing the whole month's rows for each ask used up the free
   // 5M Durable Object rows read per day on 2026-11-18. One pass per month now serves everyone for up to 30 s; every
   // write below clears it, and the 30 s bound covers reservations that stop counting without a write.
@@ -270,13 +275,13 @@ export class Directory extends DurableObject {
     const day = new Date(now).toISOString().slice(0, 10);
     let totals = this.usageTotals;
     if (!totals || totals.day !== day || now - totals.at > usageTotalsAge || now < totals.at) {
-      const rows = this.ctx.storage.sql.exec(`SELECT email, COALESCE(SUM(usd), 0) AS usd,
+      const rows = this.ctx.storage.sql.exec(`SELECT email, COALESCE(SUM(usd), 0) AS usd, COALESCE(SUM(CASE WHEN day = ? THEN usd END), 0) AS todayUsd,
         COALESCE(SUM(CASE WHEN day = ? AND (open = 0 OR createdAt > ?) THEN images END), 0) AS images FROM nano_usage WHERE month = ? GROUP BY email`,
-        day, now - nanoReservationTtl, day.slice(0, 7)).toArray();
-      totals = this.usageTotals = { at: now, day, teamSpentUsd: rows.reduce((sum, row) => sum + row.usd, 0), usedToday: new Map(rows.map(row => [row.email, row.images])) };
+        day, day, now - nanoReservationTtl, day.slice(0, 7)).toArray();
+      totals = this.usageTotals = { at: now, day, teamSpentUsd: rows.reduce((sum, row) => sum + row.usd, 0), usedToday: new Map(rows.map(row => [row.email, row.images])), spentToday: new Map(rows.map(row => [row.email, row.todayUsd])) };
     }
     const paused = this.pausedKeys(now);
-    return { usedToday: totals.usedToday.get(email) || 0, teamSpentUsd: totals.teamSpentUsd, ...(Object.keys(paused).length ? { paused } : {}) };
+    return { usedToday: totals.usedToday.get(email) || 0, spentTodayUsd: totals.spentToday.get(email) || 0, teamSpentUsd: totals.teamSpentUsd, ...(Object.keys(paused).length ? { paused } : {}) };
   }
 
   // Keys paused after a billing or key error, by provider. Stored, because an idle Directory is
@@ -337,11 +342,11 @@ export class Directory extends DurableObject {
   }
 
   // Checks and reserves in one step, so two Generates at once cannot both pass a nearly used limit.
-  // `images` is 0 for a description: it counts against the team's month, not the person's daily images.
-  reserveNano(email, { dailyImages, monthlyUsd, estimateUsd, images = 1, kind = null, via = null, provider = null }, now = Date.now()) {
-    const { usedToday, teamSpentUsd } = this.nanoUsage(email, now), paused = this.keyPaused(provider, now);
+  // Everything paid counts against the person's day and the team's month. `images` is 0 for a description, which makes none.
+  reserveNano(email, { dailyUsd, monthlyUsd, estimateUsd, images = 1, kind = null, via = null, provider = null }, now = Date.now()) {
+    const { spentTodayUsd, teamSpentUsd } = this.nanoUsage(email, now), paused = this.keyPaused(provider, now);
     if (paused) return { error: paused.reason, status: 503, paused: true };
-    if (images && usedToday + images > dailyImages) return { error: `Daily limit reached (${Math.min(usedToday, dailyImages)}/${dailyImages}).`, status: 429 };
+    if (over(spentTodayUsd + estimateUsd, dailyUsd)) return { error: dailyLimitReached(spentTodayUsd, dailyUsd), status: 429 };
     if (teamSpentUsd + estimateUsd > monthlyUsd) return { error: this.budgetUsedUp(monthlyUsd), status: 429 };
     const id = crypto.randomUUID(), day = new Date(now).toISOString().slice(0, 10);
     this.ctx.storage.sql.exec('INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt, kind, via, provider) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)', id, email, day, day.slice(0, 7), images ? 1 : 0, estimateUsd, now, spendKind(kind), callSource(via), spendProvider(provider));
@@ -359,16 +364,15 @@ export class Directory extends DurableObject {
   // Every call of a run of variants is reserved in one step, or none is, so a run never starts with only part of what was
   // asked; `fit` says how many would have fitted. The rows arrive as one JSON value because a Durable Object query
   // takes at most 100 bound values, and the room makes one call here instead of one per variant.
-  reserveNanoMany(email, { dailyImages, monthlyUsd, estimates, images = 1, kind = null, via = null, provider = null }, now = Date.now()) {
-    const { usedToday, teamSpentUsd } = this.nanoUsage(email, now), paused = this.keyPaused(provider, now);
+  reserveNanoMany(email, { dailyUsd, monthlyUsd, estimates, images = 1, kind = null, via = null, provider = null }, now = Date.now()) {
+    const { spentTodayUsd, teamSpentUsd } = this.nanoUsage(email, now), paused = this.keyPaused(provider, now);
     if (paused) return { error: paused.reason, status: 503, paused: true };
-    let fit = 0, spent = teamSpentUsd;
+    let fit = 0, spent = teamSpentUsd, today = spentTodayUsd;
     for (const estimateUsd of estimates) {
-      // The same words reserveNano would answer with after reserving the calls that fit.
-      if (images && usedToday + (fit + 1) * images > dailyImages) return { error: `Daily limit reached (${Math.min(usedToday + fit * images, dailyImages)}/${dailyImages}).`, status: 429, fit };
-      // Decimal per-model prices can accumulate just above an exact budget in binary arithmetic.
-      if (spent + estimateUsd - monthlyUsd > Number.EPSILON * Math.max(1, monthlyUsd, spent) * estimates.length) return { error: fit ? 'Team budget for this month is used up.' : this.budgetUsedUp(monthlyUsd), status: 429, fit };
-      spent += estimateUsd; fit++;
+      // The answer names what is really spent so far, without the calls of this run that would have fitted.
+      if (over(today + estimateUsd, dailyUsd, estimates.length)) return { error: dailyLimitReached(spentTodayUsd, dailyUsd), status: 429, fit };
+      if (over(spent + estimateUsd, monthlyUsd, estimates.length)) return { error: fit ? 'Team budget for this month is used up.' : this.budgetUsedUp(monthlyUsd), status: 429, fit };
+      spent += estimateUsd; today += estimateUsd; fit++;
     }
     const day = new Date(now).toISOString().slice(0, 10), rows = estimates.map(usd => ({ id: crypto.randomUUID(), usd }));
     this.ctx.storage.sql.exec(`INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt, kind, via, provider)

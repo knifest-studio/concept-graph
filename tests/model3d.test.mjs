@@ -34,12 +34,12 @@ const model = () => node('model', 'model', { asset, poster, name: 'Cube 3D' });
 const graph = (count = 1, modeler) => ({ nodes: [node('g', 'text', { text: '', task: 'model3d', ...(modeler ? { modeler } : {}) }), ...Array.from({ length: count }, (_, i) => node('i' + i, 'image', { asset: image, caption: 'Cube' }))], edges: Array.from({ length: count }, (_, i) => ({ id: 'e' + i, source: 'i' + i, target: 'g' })), groups: [], runs: [], revision: 0 });
 
 test('3D readiness blocks separate access and quota failures with translated reasons', () => {
-  const status = { configured: true, allowed: true, dailyImages: 50, usedToday: 1, monthlyUsd: 50, teamSpentUsd: .375 };
+  const status = { configured: true, allowed: true, dailyUsd: 50, spentTodayUsd: 1, monthlyUsd: 50, teamSpentUsd: .375 };
   assert.equal(nanoState(status, 'model3d').ready, true);
   const denied = nanoState({ configured: true, allowed: false }, 'model3d');
   assert.equal(denied.ready, false); assert.equal(denied.note, '3D generation isn’t available for your account. Ask a site admin for access.');
   assert.match(nanoState({ configured: false, allowed: true }, 'model3d').note, /3D generation isn’t set up/);
-  assert.equal(nanoState({ ...status, usedToday: 50 }, 'model3d').ready, false);
+  assert.equal(nanoState({ ...status, spentTodayUsd: 50 }, 'model3d').ready, false);
   assert.equal(nanoState({ ...status, teamSpentUsd: 50 }, 'model3d').ready, false);
   setLanguage('uk');
   try {

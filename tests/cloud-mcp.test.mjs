@@ -702,7 +702,7 @@ runtimeTest('UI and MCP enforce separate 3D access and whoami reports it indepen
   assert.equal((await denied.json()).error, message); assert.equal((await lead.tool('start_run', { boardId, nodeId })).error, message);
   assert.equal(rooms.get(boardId).document.getMap('runs').size, 0); assert.equal(directory.nanoUsage('lead@studio.example').usedToday, 0);
   directory.changeTeamAccess('owner@studio.example', { model3d: { email: 'lead@studio.example', allowed: true }, nano: { entry: '@studio.example', allowed: false } });
-  const allowed = await lead.tool('whoami'); assert.equal(allowed.nanoBanana.allowed, false); assert.equal(allowed.model3d.allowed, true); assert.equal(allowed.model3d.dailyImages, 300);
+  const allowed = await lead.tool('whoami'); assert.equal(allowed.nanoBanana.allowed, false); assert.equal(allowed.model3d.allowed, true); assert.equal(allowed.model3d.dailyUsd, 30);
   const { cubeGlb } = await import('./fixtures/cube-glb.mjs'); let submissions = 0;
   t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
     if (init.method === 'POST') { assert.equal(url, 'https://queue.fal.run/tripo3d/h3.1/image-to-3d'); submissions++; return Response.json({ status_url: 'https://queue.fal.run/status', response_url: 'https://queue.fal.run/result' }); }
@@ -713,7 +713,7 @@ runtimeTest('UI and MCP enforce separate 3D access and whoami reports it indepen
   const started = await lead.tool('start_run', { boardId, nodeId }); assert.ok(started.runId); await settle();
   assert.equal(rooms.get(boardId).document.getMap('runs').get(started.runId).status, 'completed');
   assert.equal((await start()).status, 202); await settle(); assert.equal(submissions, 2);
-  const usage = (await lead.tool('whoami')).model3d; assert.equal(usage.usedToday, 2); assert.equal(usage.teamSpentUsd, undefined); assert.equal(usage.monthlyUsd, undefined);
+  const usage = (await lead.tool('whoami')).model3d; assert.equal(usage.spentTodayUsd, .60); assert.equal(usage.teamSpentUsd, undefined); assert.equal(usage.monthlyUsd, undefined);
   assert.equal(directory.nanoUsage('lead@studio.example').teamSpentUsd, .60);
   directory.changeTeamAccess('owner@studio.example', { model3d: { email: 'lead@studio.example', allowed: false } });
   assert.equal((await lead.tool('whoami')).model3d.allowed, false); assert.equal((await start()).status, 403);

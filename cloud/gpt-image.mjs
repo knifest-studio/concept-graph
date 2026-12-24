@@ -134,14 +134,15 @@ export function gptImageResult(status, body) {
 
 const tokens = value => Number.isFinite(value) && value >= 0 ? value : 0;
 // OpenAI publishes no per-image figures for 2.5 Flare. These follow gpt-image-2's at 1024² (low $0.006, medium $0.053,
-// high $0.211: about a ninth and four times medium) until logged usage calibrates them; a larger chosen size holds more
+// high $0.211: about a ninth and four times medium) times two: a month of logged usage (December 2026)
+// came to $0.06 an image on average and rarely over $0.15. A larger chosen size holds more
 // in proportion to its pixels beyond the 1536×1024 preset that the flat medium figure already covers.
 export const gptQualityFactors = Object.freeze({ low: .25, medium: 1, high: 4 });
 const presetMegapixels = 1536 * 1024 / 1e6;
 export function gptImageEstimate({ promptLength = 0, references = 0, images = 1, quality = 'medium', megapixels } = {}) {
   // Hold more than a typical image of that quality and size costs, including generously sized reference inputs.
   const scale = (gptQualityFactors[quality] ?? 1) * Math.max(1, (Number(megapixels) || 0) / presetMegapixels);
-  return images * .25 * scale + (Math.ceil(promptLength / 3) * gptImagePrices.textInput + references * 16000 * gptImagePrices.imageInput) / 1e6;
+  return images * .1 * scale + (Math.ceil(promptLength / 3) * gptImagePrices.textInput + references * 16000 * gptImagePrices.imageInput) / 1e6;
 }
 export function gptImageCost(usage, fallback) {
   if (!Number.isFinite(usage?.input_tokens) || !Number.isFinite(usage?.output_tokens)) return gptImageEstimate(fallback);

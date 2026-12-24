@@ -129,13 +129,18 @@ async function adminRoute(request, env, user) {
   return panel ? json({ admin: { ...panel, signIns } }) : error('Only the site owner can open the admin panel.', 403);
 }
 
+// Tabs opened before the daily limit was money read it from these names and would refuse to generate without them; they
+// show whole dollars as if they were images. Safe to delete once no such tab is left (January 2027).
+const withOldLimits = status => ({ ...Object.fromEntries(Object.entries(status).map(([key, value]) => [key, typeof value?.dailyUsd === 'number' ? withOldLimits(value) : value])),
+  ...(typeof status.dailyUsd === 'number' ? { dailyImages: status.dailyUsd, usedToday: Math.floor(status.spentTodayUsd) } : {}) });
+
 // Only the site owner sees who spent what on the team's keys, by month, with the names people signed in with.
 async function spendingRoute(request, env, user, url) {
   if (request.method !== 'GET') return error('Method not allowed.', 405);
   const spending = await directory(env).spending(user.email, url.searchParams.get('month'));
   if (!spending) return error('Only the site owner can see spending.', 403);
-  const names = new Map((await signedIn(env) || []).map(person => [person.email, person.name])), { dailyImages, monthlyUsd } = nanoSettings(env);
-  return json({ spending: { ...spending, dailyImages, monthlyUsd, people: spending.people.map(person => ({ ...person, name: names.get(person.email) || null })) } });
+  const names = new Map((await signedIn(env) || []).map(person => [person.email, person.name])), { dailyUsd, monthlyUsd } = nanoSettings(env);
+  return json({ spending: { ...spending, dailyUsd, monthlyUsd, people: spending.people.map(person => ({ ...person, name: names.get(person.email) || null })) } });
 }
 
 // Generation runs in the board's room, which holds the board; the Worker only checks who may spend the site's key.
@@ -332,7 +337,7 @@ async function route(request, env) {
     // Someone without access learns whom to ask, and whether they already asked.
     if (((status.configured || fal) && !status.allowed) || (status.model3d.configured && !status.model3d.allowed) || (status.video.configured && !status.video.allowed) || (status.mocap.configured && !status.mocap.allowed)) Object.assign(status, await store.accessHelp(user.email));
     await here;
-    return json(status);
+    return json(withOldLimits(status));
   }
   // The Meshy tools card's move picker: Meshy's free animation library, for people with 3D access (cloud/meshy-tools.mjs).
   if (path === '/api/meshy/animations') {
@@ -372,7 +377,7 @@ async function route(request, env) {
     if (!await store.model3dAllowed(user.email)) return error('3D generation isn’t available for your account. Ask a site admin for access.', 403);
     const input = await body(request), model = typeof input.nodeId === 'string' && await (await getServerByName(env.BoardRoom, board.id)).modelCard(input.nodeId);
     if (!model) return error('Model not found.', 404);
-    try { const { dailyImages, monthlyUsd } = nanoSettings(env); return await meshyConvert({ env, user, model, format: input.format, siteOrigin: url.origin, directory: store, limits: { dailyImages, monthlyUsd } }); }
+    try { const { dailyUsd, monthlyUsd } = nanoSettings(env); return await meshyConvert({ env, user, model, format: input.format, siteOrigin: url.origin, directory: store, limits: { dailyUsd, monthlyUsd } }); }
     catch (cause) {
       return error(await meshyFailure(env, 'convert', cause) || 'Meshy could not convert this model. Try again.', cause instanceof NanoError && ['bad_request', 'quota'].includes(cause.kind) ? 400 : 502);
     }

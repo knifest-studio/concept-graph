@@ -9,7 +9,7 @@ import { runAnalytics } from '../src/generation-analytics.mjs';
 import { setLanguage } from '../src/i18n.mjs';
 
 const nano = generators.nanoBanana, gpt = generators.gptImage;
-const ready = nanoState({ configured: true, allowed: true, dailyImages: 100, usedToday: 2, monthlyUsd: 100, teamSpentUsd: 0 }), spent = nanoState({ configured: true, allowed: true, dailyImages: 100, usedToday: 100, monthlyUsd: 100, teamSpentUsd: 0 });
+const ready = nanoState({ configured: true, allowed: true, dailyUsd: 100, spentTodayUsd: 2, monthlyUsd: 100, teamSpentUsd: 0 }), spent = nanoState({ configured: true, allowed: true, dailyUsd: 100, spentTodayUsd: 100, monthlyUsd: 100, teamSpentUsd: 0 });
 const unavailable = nanoState({ configured: false });
 const offer = options => promptGenerators({ cloud: true, known: true, codexReady: true, nano: ready, gpt: ready, ...options });
 

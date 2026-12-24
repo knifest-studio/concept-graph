@@ -68,7 +68,7 @@ export function t(text, values) {
       if ((match = /^(.*) Only (\d+) of (\d+) models fit; choose fewer\.$/s.exec(text))) return t('{reason} Only {count} of {total} models fit; choose fewer.', { reason: t(match[1]), count: match[2], total: match[3] });
       if ((match = /^(.*) Only (\d+) of (\d+) images fit; connect fewer\.$/s.exec(text))) return t('{reason} Only {count} of {total} images fit; connect fewer.', { reason: t(match[1]), count: match[2], total: match[3] });
     }
-    if (text.startsWith('Daily limit reached (') && (match = /^Daily limit reached \((\d+)\/(\d+)\)\.$/.exec(text))) return t('Daily limit reached ({used}/{limit}).', { used: match[1], limit: match[2] });
+    if (text.startsWith('Daily limit reached (') && (match = /^Daily limit reached \((\$?[\d.]+)\/(\$?[\d.]+)\)\.$/.exec(text))) return t('Daily limit reached ({used}/{limit}).', { used: match[1], limit: match[2] });
     if (text.includes(' took longer than ') && (match = /^(Nano Banana|GPT Image|Gemini|GPT|Pose|ControlNet) took longer than (\d+) minutes\. Try again\.$/.exec(text))) return t('{name} took longer than {minutes} minutes. Try again.', { name: t(match[1]), minutes: match[2] });
     if ((match = /^GPT failed \((\d+)\)\. Try again\.$/.exec(text))) return t('GPT failed ({status}). Try again.', { status: match[1] });
     // Reference size errors from the board room (cloud/reference-prep.mjs) name the image and the provider.

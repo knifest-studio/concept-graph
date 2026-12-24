@@ -110,7 +110,7 @@ runtimeTest('admins manage per-person 3D separately from image access, including
   assert.equal(directory.model3dAllowed('waiting@studio.example'), true); assert.equal(directory.nanoAllowed('waiting@studio.example'), false);
   assert.deepEqual((await (await request('/api/nano', { email: 'solo@mail.example' })).json()).model3d, { configured: true, allowed: false, tripo: false, meshy: false });
   const status = await (await request('/api/nano', { email: 'waiting@studio.example' })).json();
-  assert.equal(status.allowed, false); assert.equal(status.model3d.allowed, true); assert.equal(status.model3d.dailyImages, 300);
+  assert.equal(status.allowed, false); assert.equal(status.model3d.allowed, true); assert.equal(status.model3d.dailyUsd, 30);
   await patch('admin@studio.example', { email: 'waiting@studio.example', allowed: false });
   assert.equal((await (await request('/api/nano', { email: 'waiting@studio.example' })).json()).model3d.allowed, false);
   for (const email of ['@studio.example', 'studio.example', 'not an email', 'a@b@c', '', null]) assert.equal((await patch('admin@studio.example', { email, allowed: true })).status, 400, String(email));
@@ -146,7 +146,7 @@ runtimeTest('Video seeds only the owner once and admins grant/revoke it independ
   directory.changeTeamAccess('owner@studio.example', { admin: { email: 'admin@studio.example', admin: true } });
   const granted = directory.changeTeamAccess('admin@studio.example', { video: { email: 'Video@Studio.example', allowed: true } });
   assert.ok(granted.access.video.some(person => person.email === 'video@studio.example')); assert.equal(directory.nanoAllowed('video@studio.example'), false); assert.equal(directory.model3dAllowed('video@studio.example'), false);
-  const status = await (await request('/api/nano', { email: 'video@studio.example' })).json(); assert.equal(status.video.allowed, true); assert.equal(status.video.dailyImages, 300);
+  const status = await (await request('/api/nano', { email: 'video@studio.example' })).json(); assert.equal(status.video.allowed, true); assert.equal(status.video.dailyUsd, 30);
   directory.changeTeamAccess('owner@studio.example', { video: { email: 'owner@studio.example', allowed: false } });
   const reopened = new Directory({ storage: { sql } }, env); assert.equal(reopened.videoAllowed('owner@studio.example'), false); assert.equal(reopened.videoAllowed('video@studio.example'), true);
   directory.changeTeamAccess('admin@studio.example', { video: { email: 'video@studio.example', allowed: false } }); assert.equal(directory.videoAllowed('video@studio.example'), false);
@@ -154,7 +154,7 @@ runtimeTest('Video seeds only the owner once and admins grant/revoke it independ
 
 runtimeTest('only the owner sees spending: each person by month and by what they made, refunds and stale holds counted as the budget counts them', async t => {
   const { sql, directory, request } = setup(t);
-  const now = Date.parse('2026-11-18T10:00:00.000Z'), limits = { dailyImages: 300, monthlyUsd: 300 };
+  const now = Date.parse('2026-11-18T10:00:00.000Z'), limits = { dailyUsd: 300, monthlyUsd: 300 };
   // Usage recorded before kinds existed has none and is shown as earlier.
   sql.exec("INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt) VALUES ('old', 'new@studio.example', '2026-11-02', '2026-11', 1, 0.04, 0, ?)", now - 16 * 86400000);
   sql.exec("INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt) VALUES ('october', 'new@studio.example', '2026-10-30', '2026-10', 1, 1.5, 0, ?)", now - 19 * 86400000);
@@ -184,12 +184,12 @@ runtimeTest('only the owner sees spending: each person by month and by what they
   const shown = await request('/api/cloud/spending?month=2026-10', { email: 'owner@studio.example' });
   assert.equal(shown.status, 200);
   const body = (await shown.json()).spending;
-  assert.equal(body.month, '2026-10'); assert.equal(body.dailyImages, 300); assert.equal(body.people[0].name, 'Newcomer');
+  assert.equal(body.month, '2026-10'); assert.equal(body.dailyUsd, 30); assert.equal(body.people[0].name, 'Newcomer');
 });
 
 runtimeTest('spending lists the month day by day with whose key paid, derived for older rows only where the kind tells', async t => {
   const { sql, directory } = setup(t);
-  const now = Date.parse('2026-11-23T10:00:00.000Z'), limits = { dailyImages: 300, monthlyUsd: 300 };
+  const now = Date.parse('2026-11-23T10:00:00.000Z'), limits = { dailyUsd: 300, monthlyUsd: 300 };
   sql.exec("INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt) VALUES ('lump', 'new@studio.example', '2026-11-03', '2026-11', 1, 0.5, 0, ?)", now - 20 * 86400000);
   sql.exec("INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt, kind) VALUES ('up', 'new@studio.example', '2026-11-19', '2026-11', 1, 0.08, 0, ?, 'upscale')", now - 4 * 86400000);
   sql.exec("INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt, kind) VALUES ('banana', 'new@studio.example', '2026-11-19', '2026-11', 1, 0.07, 0, ?, 'nano')", now - 4 * 86400000);
@@ -224,7 +224,7 @@ runtimeTest('only the site owner sees who is online and where, boards, generatio
   const board = directory.createBoard('Moodboard', { email: 'new@studio.example', name: 'Newcomer' });
   directory.createBoard('Second', { email: 'new@studio.example', name: 'Newcomer' });
   sql.exec("INSERT INTO board_people (board, email, role) VALUES (?, 'admin@studio.example', 'edit')", board.id);
-  directory.settleNano(directory.reserveNano('new@studio.example', { dailyImages: 300, monthlyUsd: 300, estimateUsd: 0.05, kind: 'nano' }).reservation, { images: 1, usd: 0.04 });
+  directory.settleNano(directory.reserveNano('new@studio.example', { dailyUsd: 300, monthlyUsd: 300, estimateUsd: 0.05, kind: 'nano' }).reservation, { images: 1, usd: 0.04 });
   directory.agentSeen('new@studio.example', Date.now() - 60000);
 
   // Polls mark presence: the boards list (online, no board) and a board's generator status (online on that board).
@@ -265,21 +265,21 @@ runtimeTest('only the site owner sees who is online and where, boards, generatio
 
 runtimeTest('limit checks reuse one month pass for 30 s, and every reservation or settle is counted at once', async t => {
   const { sql, directory } = setup(t);
-  const now = Date.parse('2026-11-18T10:00:00.000Z'), limits = { dailyImages: 3, monthlyUsd: 1 };
+  const now = Date.parse('2026-11-18T10:00:00.000Z'), limits = { dailyUsd: 3, monthlyUsd: 1 };
   sql.exec("INSERT INTO nano_usage (id, email, day, month, images, usd, open, createdAt) VALUES ('earlier', 'new@studio.example', '2026-11-02', '2026-11', 1, 0.5, 0, ?)", now - 16 * 86400000);
   const original = directory.ctx.storage.sql.exec.bind(directory.ctx.storage.sql); let scans = 0;
   directory.ctx.storage.sql.exec = (query, ...bindings) => { if (/FROM nano_usage WHERE month/.test(query)) scans++; return original(query, ...bindings); };
   // Every open tab's status poll: one pass, then answers from memory for everyone.
   for (const email of ['new@studio.example', 'admin@studio.example', 'new@studio.example']) directory.nanoUsage(email, now + 1000);
-  assert.equal(scans, 1); assert.deepEqual(directory.nanoUsage('new@studio.example', now + 2000), { usedToday: 0, teamSpentUsd: 0.5 });
+  assert.equal(scans, 1); assert.deepEqual(directory.nanoUsage('new@studio.example', now + 2000), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0.5 });
   // A reservation counts immediately for the person and the team, so the limit cannot be passed twice.
   const first = directory.reserveNano('new@studio.example', { ...limits, estimateUsd: 0.3 }, now + 3000);
-  assert.deepEqual(directory.nanoUsage('new@studio.example', now + 3000), { usedToday: 1, teamSpentUsd: 0.8 });
+  assert.deepEqual(directory.nanoUsage('new@studio.example', now + 3000), { usedToday: 1, spentTodayUsd: 0.3, teamSpentUsd: 0.8 });
   assert.equal(directory.reserveNano('admin@studio.example', { ...limits, estimateUsd: 0.3 }, now + 3000).status, 429);
   directory.settleNano(first.reservation, { images: 0, usd: 0 });
-  assert.deepEqual(directory.nanoUsage('new@studio.example', now + 4000), { usedToday: 0, teamSpentUsd: 0.5 });
+  assert.deepEqual(directory.nanoUsage('new@studio.example', now + 4000), { usedToday: 0, spentTodayUsd: 0, teamSpentUsd: 0.5 });
   const many = directory.reserveNanoMany('admin@studio.example', { ...limits, estimates: [0.1, 0.1] }, now + 5000);
-  assert.equal(many.reservations.length, 2); assert.deepEqual(directory.nanoUsage('admin@studio.example', now + 5000), { usedToday: 2, teamSpentUsd: 0.7 });
+  assert.equal(many.reservations.length, 2); assert.deepEqual(directory.nanoUsage('admin@studio.example', now + 5000), { usedToday: 2, spentTodayUsd: 0.2, teamSpentUsd: 0.7 });
   // An unsettled hold stops counting against the person after 15 minutes; memory is at most 30 s behind that.
   const scansBefore = scans; directory.nanoUsage('admin@studio.example', now + 20000); assert.equal(scans, scansBefore);
   assert.equal(directory.nanoUsage('admin@studio.example', now + 16 * 60000).usedToday, 0); assert.equal(scans, scansBefore + 1);
@@ -290,7 +290,7 @@ runtimeTest('the owner hears once a month, while generations still run, that fou
   const { directory } = setup(t), sent = [], pending = [];
   directory.alerts.send = async text => { sent.push(text); return true; };
   directory.ctx.waitUntil = promise => pending.push(promise); directory.ctx.storage.setAlarm = async () => {};
-  const now = Date.parse('2026-12-19T10:00:00.000Z'), limits = { dailyImages: 300, monthlyUsd: 10 }, told = async () => { await Promise.all(pending.splice(0)); return sent.splice(0); };
+  const now = Date.parse('2026-12-19T10:00:00.000Z'), limits = { dailyUsd: 300, monthlyUsd: 10 }, told = async () => { await Promise.all(pending.splice(0)); return sent.splice(0); };
   const spend = (usd, at = now, monthlyUsd = 10) => directory.reserveNano('admin@studio.example', { ...limits, monthlyUsd, estimateUsd: usd }, at);
   assert.ok(spend(7.9).reservation); assert.deepEqual(await told(), []);
   // The call that crosses four fifths still runs, and the owner is told then.

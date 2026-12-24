@@ -18,8 +18,8 @@ import { signSession } from '../cloud/auth.mjs';
 // sent to pair it; the team-key options were disabled without a word; and the first thing a newcomer saw was the
 // custom-node invitation instead of where to write a prompt.
 const memory = () => { const values = new Map(); return { values, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, String(value)) }; };
-const allowed = nanoState({ configured: true, allowed: true, dailyImages: 100, usedToday: 3, monthlyUsd: 100, teamSpentUsd: 4 });
-const noAccess = nanoState({ configured: true, allowed: false }), unknown = nanoState(undefined), spent = nanoState({ configured: true, allowed: true, dailyImages: 100, usedToday: 100, monthlyUsd: 100, teamSpentUsd: 4 });
+const allowed = nanoState({ configured: true, allowed: true, dailyUsd: 100, spentTodayUsd: 3, monthlyUsd: 100, teamSpentUsd: 4 });
+const noAccess = nanoState({ configured: true, allowed: false }), unknown = nanoState(undefined), spent = nanoState({ configured: true, allowed: true, dailyUsd: 100, spentTodayUsd: 100, monthlyUsd: 100, teamSpentUsd: 4 });
 
 test('a new prompt starts on the generator that works for this person, and on Codex where Codex is all they have', () => {
   const start = options => startingGenerator({ known: true, nano: allowed, gpt: allowed, codexReady: false, ...options });

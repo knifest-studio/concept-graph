@@ -47,7 +47,7 @@ export function cloudSetup(t, extra = {}) {
   const files = new Map(), waits = [], rooms = new Map();
   let directory;
   const env = {
-    SESSION_SECRET: 'session-test', NANO_BANANA_ALLOWED: '@studio.example', NANO_BANANA_DAILY_IMAGES: '100', NANO_BANANA_MONTHLY_USD: '100', SITE_OWNER_EMAIL: 'lead@studio.example',
+    SESSION_SECRET: 'session-test', NANO_BANANA_ALLOWED: '@studio.example', NANO_BANANA_DAILY_USD: '100', NANO_BANANA_MONTHLY_USD: '100', SITE_OWNER_EMAIL: 'lead@studio.example',
     Directory: { idFromName: name => name, get: () => directory },
     BoardRoom: { idFromName: name => name, get: name => rooms.get(name) || room(name) },
     FILES: {
