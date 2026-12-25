@@ -78,7 +78,7 @@ export const localEndpoint = value => {
 };
 
 // Production sets the same numbers in wrangler.jsonc; these apply when a variable is missing or unreadable.
-export const defaultDailyUsd = 30, defaultMonthlyUsd = 800;
+export const defaultDailyUsd = 40, defaultMonthlyUsd = 800;
 export function nanoSettings(env) {
   return {
     configured: typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim() !== '', provider: 'google',

@@ -117,7 +117,7 @@ Pricing and request shapes were checked on 2026-12-09 against Google’s [image 
    ```
 
    Then choose who may use it in **Team access** on the boards page (see below). Everyone else can still sign in and use their own Codex.
-3. Limits are variables in `cloud/wrangler.jsonc`: `NANO_BANANA_DAILY_USD` (dollars per person per UTC day for everything generated on the site's keys, $30) and `NANO_BANANA_MONTHLY_USD` (the team's spend per UTC calendar month, $800). The code falls back to the same $30 and $800 when a variable is missing or unreadable, and a test keeps the two in step. Edit the values and run `npm run cloud:deploy`; `0` stops generation through both site providers.
+3. Limits are variables in `cloud/wrangler.jsonc`: `NANO_BANANA_DAILY_USD` (dollars per person per UTC day for everything generated on the site's keys, $40) and `NANO_BANANA_MONTHLY_USD` (the team's spend per UTC calendar month, $800). The code falls back to the same $40 and $800 when a variable is missing or unreadable, and a test keeps the two in step. Edit the values and run `npm run cloud:deploy`; `0` stops generation through both site providers.
 
 Without `GEMINI_API_KEY`, no Nano Banana button is offered; the model-options menu explains **Nano Banana isn’t set up on this site**. Also set a budget alert in Google Cloud: the monthly cap is the site's own estimate, not a limit Google enforces.
 

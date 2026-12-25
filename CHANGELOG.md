@@ -10,7 +10,7 @@
 
 - Cloud team boards and MCP now use Nano Banana 3 for image generation with transparent PNG, hard masks, editable SVG and 8K output. The Layers node separates an image into ordered PNGs, and Nano Banana Upscale uses direct 2K, 4K or 8K upsampling.
 
-- Cloud team boards: generation limits are $30 a day per person, for everything generated on the team’s keys, and $800 a month for the team.
+- Cloud team boards: generation limits are $40 a day per person, for everything generated on the team’s keys, and $800 a month for the team.
 
 - Cloud team boards: invite people to voice from the voice panel — each person on the board who isn’t in voice gets an Invite button and a card with Join voice, Invite everyone reaches the whole board, and Copy invite link opens the board with the voice panel ready.
 
