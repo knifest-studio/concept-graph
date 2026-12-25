@@ -98,6 +98,8 @@ import { keepDialogFocus, restoreDialogFocus } from './dialog-focus.mjs';
 import { NodeFeedback, useInteractionFeedback } from './InteractionFeedback.jsx';
 import { useDictationLanguage, usePromptDictation } from './usePromptDictation.jsx';
 import { BoardPages } from './BoardPages.jsx';
+import { BoardOverview } from './BoardOverview.jsx';
+import { overviewAt, overviewHit } from './board-overview.mjs';
 import { useThemePreference } from './useThemePreference.jsx';
 import { Preferences } from './Preferences.jsx';
 import { BoardMenu } from './BoardMenu.jsx';
@@ -689,6 +691,7 @@ const connectionRadius = 32;
 const edgeTypes = { feedback: FeedbackEdge, pending: PendingEdge, numbered: NumberedEdge, over: OverEdge };
 // Constant props: React Flow copies changed props into its store, and every copy re-runs every card's and edge's selector.
 // As in FigJam, Shift (or ⌘) toggles a card in or out of the selection, and a Shift drag starts on empty canvas like any box.
+const fitFloor = .01, noEdges = Object.freeze([]);
 const defaultEdgeOptions = { type: 'default' }, panButtons = [1, 2], multiSelectKeys = ['Shift', 'Meta'], proOptions = { hideAttribution: true };
 // One generation in the History tab. Memoized: a board can hold thousands, and only active runs need the 1 s timer.
 const HistoryItem = React.memo(function HistoryItem({ run, now, page, canCancel, canvas, deleted = 0, nowhere = false }) {
@@ -1122,14 +1125,17 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const scoped = useMemo(() => pageContent({ nodes, edges, groups, sections }, activePage, pages), [nodes, edges, groups, sections, activePage, pages]);
   // Board-sized derivations are memoized, so the 1 s generation timer and other small updates do no per-node work.
   const canAlign = useMemo(() => { const alignable = alignIds(scoped); return scoped.nodes.filter(node => alignable.has(node.id) && !isAnnotation(node)).length >= 2; }, [scoped]);
-  // Fitting may zoom out past the 0.15 gesture limit only on pages small enough to draw every card at once.
-  const fitFloor = () => pageGraph().nodes.length > 1500 ? .15 : .01;
+  // Fitting can always step back to the whole page: a big page far out is one picture (board-overview.mjs). React Flow
+  // holds its cards hidden then, so a fit names the ones it means.
+  const [overview, setOverview] = useState(false), overviewRef = useRef(false), pageView = useRef(null);
+  const shownCards = () => overviewRef.current ? pageView.current.nodes : flow.getNodes();
+  const fitView = (options = {}) => flow.fitView({ minZoom: fitFloor, ...options, ...(pageView.current ? { includeHiddenNodes: true, nodes: options.nodes || pageView.current.nodes.filter(node => !node.hidden) } : {}) });
   useEffect(() => {
     if (!loaded || openingViewDone.current || activePageRef.current !== activePage) return;
     if (!scoped.nodes.length && !scoped.sections.length) { openingViewDone.current = true; return; }
     if (!nodesInitialized || !flow.viewportInitialized) return;
     openingViewDone.current = true;
-    const page = activePageRef.current, fit = () => flow.fitView({ padding: .18, minZoom: fitFloor(), maxZoom: 1 });
+    const page = activePageRef.current, fit = () => fitView({ padding: .18, minZoom: fitFloor, maxZoom: 1 });
     // Reopening returns to this person's last view of the page while it still shows something; first visits fit the page.
     const size = measureView(viewCache.current), { width, height } = flowStore.getState();
     const boxes = [...scoped.nodes.map(node => ({ ...node.position, ...size(node) })), ...scoped.sections];
@@ -1167,7 +1173,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   const history = useRef([]), future = useRef([]), lastHistory = useRef('');
   const remoteGroups = useRef({ version: 0, added: new Map() });
   const remoteCaptions = useRef({ version: 0, added: new Map() });
-  const mouse = useRef({ x: innerWidth / 2, y: innerHeight / 2 }), fileInput = useRef(null), modelInput = useRef(null), toastTimer = useRef(null);
+  const mouse = useRef({ x: innerWidth / 2, y: innerHeight / 2 }), mouseInside = useRef(false), fileInput = useRef(null), modelInput = useRef(null), toastTimer = useRef(null);
   const keepToastRoom = useMemo(() => toastRoom(), []);
   const saveFn = useRef(null);
   // Both show the same toast. notify is for a problem: analytics logs it as an error, keeping only the interface's fixed
@@ -1723,12 +1729,13 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     const kind = cloud && generatorKind(data), generator = kind && startingGenerator({ describe: kind === 'describe', last: readLastGenerators()[kind], codexReady: readinessRef.current.key === 'ready', known: !!cloudSession.nano, nano: nanoRef.current, gpt: gptRef.current });
     return generator ? { generator } : {};
   };
-  const addText = (position, text = '', template = null, extra = {}, via = analyticsVia('toolbar')) => {
+  const addText = (position, text = '', template = null, extra = {}, via = analyticsVia('toolbar'), centred = false) => {
     if (template) { templateUsed(); if (cloud) track('template_applied', { source: via === 'drop' ? 'sidebar_drag' : 'sidebar_click' }); }
     checkpoint();
     const node = placeOnPage({ id: id(), type: 'text', z: nextLayer(nodeRef.current), position: position || flow.screenToFlowPosition({ x: innerWidth * .52, y: innerHeight * .36 }), data: { text, createdAt: new Date().toISOString(), ...startOn(extra), ...(extra.task === poseTask ? { outputMaps:['pose'], poseHands:true } : {}), ...(extra.task === controlnetTask ? { controlCombine:true, controlMap:true } : {}), ...(template ? { labelOutputs: !!template.labelOutputs, template: templateSnapshot(template) } : {}), ...extra } });
     // Room for the card as it will draw, Inputs row included: a prompt made from an image gets its connection next.
-    node.position = freeSpot(creationGraph(), node.position, visiblePlacementBounds(), { width: 310, height: cardSize(node).height });
+    const height = cardSize(node).height;
+    node.position = centred ? { x: position.x - 155, y: position.y - height / 2 } : freeSpot(creationGraph(), node.position, visiblePlacementBounds(), { width: 310, height });
     if (cloud) track('node_created', { nodeType: node.type, via });
     effects.createNodes([node.id]);
     putNodes(current => [...current.map(deselected), { ...node, selected: true }]); markDirty();
@@ -1891,7 +1898,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     // Images still come from a file; they are placed where the item was dropped.
     else if (value?.kind === 'image') { imageDrop.current = point; fileInput.current.click(); }
   };
-  const addFiles = async (files, position) => {
+  const addFiles = async (files, position, centred = false) => {
     if (readOnlyRef.current || mcpLocked.current || switchingRef.current) return;
     checkpoint(); uploads.current++; setUploading(true);
     const page = activePageRef.current, added = [], via = analyticsVia('toolbar'), used = new Set(), missing = new Set();
@@ -1949,7 +1956,8 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
             : { asset, caption: uniqueImageName(nodeRef.current, imageName({ data: { label: file.name } })), label: file.name || 'Pasted image', ...shape };
           const node = assignPage({ id: id(), type: isClip ? 'video' : isModel ? 'model' : 'image', z: nextLayer(nodeRef.current), position: { x: start.x + index * 35, y: start.y + index * 35 }, data: { ...data, createdAt: new Date().toISOString(), ...(author ? { author } : {}) } }, page);
           const caption = captionHeight(node), renderedSize = nodeSize(node);
-          const spot = freeSpot(creationGraph(page), { x: node.position.x, y: node.position.y - caption }, page === activePageRef.current ? visiblePlacementBounds() : undefined, { width: renderedSize.width, height: renderedSize.height + caption });
+          // The first pasted file takes the pointer; the rest find room around it.
+          const spot = centred && !added.length ? { x: start.x - renderedSize.width / 2, y: start.y - (renderedSize.height + caption) / 2 } : freeSpot(creationGraph(page), { x: node.position.x, y: node.position.y - caption }, page === activePageRef.current ? visiblePlacementBounds() : undefined, { width: renderedSize.width, height: renderedSize.height + caption });
           node.position = { x: spot.x, y: spot.y + caption }; added.push(node);
           if (cloud) track('node_created', { nodeType: node.type, via });
           effects.createNodes([node.id]); putNodes(current => [...current, node]); markDirty();
@@ -2131,7 +2139,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (!nodeRef.current.some(node => node.id === nodeId && node.data.mask)) return;
     checkpoint(); putNodes(current => current.map(node => { if (node.id !== nodeId) return node; const { mask, ...data } = node.data; return { ...node, data }; })); markDirty();
   };
-  const insertSelection = (selection, position, duplicate = false) => {
+  const insertSelection = (selection, position, duplicate = false, centred = false) => {
     if (readOnlyRef.current || mcpLocked.current) return;
     if (!selection.nodes.length && !selection.sections?.length) return;
     let copied;
@@ -2142,7 +2150,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     copied = { ...copied, nodes: stackOnTop(nodeRef.current, copied.nodes).map(placeOnPage) };
     if (cloud) for (const node of copied.nodes) track('node_created', { nodeType: node.type, via: duplicate ? 'shortcut' : 'paste' });
     const box = boundingBox([...copied.nodes.map(cardBox), ...copiedSections]);
-    const spot = freeSpot(creationGraph(), box, visiblePlacementBounds(), box), dx = spot.x - box.x, dy = spot.y - box.y;
+    const spot = centred ? { x: position.x - box.width / 2, y: position.y - box.height / 2 } : freeSpot(creationGraph(), box, visiblePlacementBounds(), box), dx = spot.x - box.x, dy = spot.y - box.y;
     copied.nodes = copied.nodes.map(node => ({ ...node, position: { x: node.position.x + dx, y: node.position.y + dy }, ...(node.type === 'arrow' ? { data: shiftArrow(node.data, dx, dy) } : {}) }));
     copiedSections = copiedSections.map(section => ({ ...section, x: section.x + dx, y: section.y + dy }));
     checkpoint();
@@ -2375,11 +2383,11 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     } else if (toolRef.current === 'arrow') {
       // FigJam's connector: press on a thing (or anywhere), drag, release on another thing; ends hold on to what they touch.
       finishBoardEdit(); moving.current = true;
-      const node = arrowTargetAt(flow.getNodes(), position);
+      const node = arrowTargetAt(shownCards(), position);
       arrowDraft.current = { pointerId: event.pointerId, from: { x: position.x, y: position.y, ...(node ? { node } : {}) }, screen: { x: event.clientX, y: event.clientY } };
       event.currentTarget.setPointerCapture(event.pointerId);
     } else {
-      const attachedTo = stampTargetAt(flow.getNodes(), position);
+      const attachedTo = stampTargetAt(shownCards(), position);
       addAnnotation({ type: 'stamp', position: { x: position.x - 24, y: position.y - 24 }, data: { kind: stamp, ...(attachedTo === undefined ? {} : { attachedTo }) } });
     }
   };
@@ -2458,7 +2466,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
       event.stopPropagation(); moving.current = false; arrowDraft.current = null; strokePreview.current?.show([]);
       if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
       if (cancelled) return;
-      const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }), node = arrowTargetAt(flow.getNodes(), point);
+      const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }), node = arrowTargetAt(shownCards(), point);
       // A click draws a short arrow to the right; a drag that ends on its own start node does too.
       const short = Math.hypot(event.clientX - line.screen.x, event.clientY - line.screen.y) < 8 || (node && node === line.from.node);
       const to = short ? { x: line.from.x + 160, y: line.from.y } : { x: point.x, y: point.y, ...(node ? { node } : {}) };
@@ -2766,7 +2774,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     if (next === scoped.nodes) return;
     const aligned = new Map(next.map(node => [node.id, node]));
     checkpoint(); putNodes(current => current.map(node => aligned.get(node.id) || node)); markDirty();
-    requestAnimationFrame(() => flow.fitView({ nodes: [...ids].map(id => ({ id })), duration: 300, padding: .18, maxZoom: 1 }));
+    requestAnimationFrame(() => fitView({ nodes: [...ids].map(id => ({ id })), duration: 300, padding: .18, maxZoom: 1 }));
   };
   const addPage = () => {
     if (mcpLocked.current || !loaded || switchingRef.current) return null;
@@ -2811,8 +2819,8 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     const page = [run.nodeId, ...(run.outputIds || [])].map(id => nodeRef.current.find(node => node.id === id)).find(Boolean);
     const switched = showPage(page ? nodePage(page, pagesRef.current) : resolvePage(pagesRef.current, run.page), { restoreView: false });
     afterPageShown(switched, () => {
-      const targets = generationFocusNodes(run, flow.getNodes(), groupRef.current);
-      if (targets.length) flow.fitView({ nodes: targets, duration: 350, padding: .25, minZoom: fitFloor(), maxZoom: 1 });
+      const targets = generationFocusNodes(run, shownCards(), groupRef.current);
+      if (targets.length) fitView({ nodes: targets, duration: 350, padding: .25, minZoom: fitFloor, maxZoom: 1 });
     });
   };
   // FigJam selection: the box picks what it touches, Shift flips that against the selection the drag started from, and a
@@ -2840,6 +2848,15 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
       const next = reselect(list.current, picked, scope);
       if (next !== list.current) put(next);
     }
+  };
+  // In the overview a click lands on the canvas, so the card under it is looked up.
+  const overviewClick = event => {
+    if (toolRef.current !== 'select' || mcpLocked.current) return;
+    const hit = overviewHit(pageView.current.nodes, flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }), 6 / flow.getZoom()), adding = event.shiftKey || event.metaKey;
+    if (!hit) return;
+    const ids = new Set(adding ? [...nodeRef.current, ...groupRef.current, ...sectionRef.current].filter(item => item.selected).map(item => item.id) : []);
+    if (!ids.delete(hit.id)) ids.add(hit.id);
+    marquee.current = { base: null, ids }; boxSelect(); marquee.current = null;
   };
   // A plain click (a drag moves them all) on one of several selected items leaves just that one selected, as in FigJam.
   const nodeClick = (event, node) => { if (!nodeDragged.current && !event.shiftKey && !event.metaKey && node.selected && [...flowStore.getState().nodeLookup.values()].some(item => item.selected && item.id !== node.id)) flowStore.getState().addSelectedNodes([node.id]); };
@@ -3080,16 +3097,22 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
 
   useEffect(() => {
     if (!loaded) return;
+    // Pasted things land with their middle under the pointer, over other cards if need be; with the pointer off the
+    // canvas, in the middle of it.
+    const pastePoint = () => {
+      const box = canvasElement.current.getBoundingClientRect();
+      return flow.screenToFlowPosition(mouseInside.current ? mouse.current : { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    };
     const paste = async event => {
       if (mcpLocked.current || modalOpen.current || readOnlyRef.current) return;
       const files = [...event.clipboardData.files];
       if (!files.length) files.push(...[...event.clipboardData.items].filter(item => item.kind === 'file' || item.type.startsWith('image/')).map(item => item.getAsFile()).filter(Boolean));
-      if (files.length) { event.preventDefault(); addFiles(files, flow.screenToFlowPosition(mouse.current)); return; }
+      if (files.length) { event.preventDefault(); addFiles(files, pastePoint(), true); return; }
       if (event.target.closest('textarea,input,[contenteditable="true"]')) return;
       const selection = readNodeClipboard(event.clipboardData.getData(nodeClipboardType) || event.clipboardData.getData('text/plain'));
       if (selection) {
         event.preventDefault();
-        const position = flow.screenToFlowPosition(mouse.current);
+        const position = pastePoint();
         const assets = [...new Set(selection.nodes.flatMap(imageAssets))];
         uploads.current++; setUploading(true);
         try {
@@ -3098,13 +3121,13 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
             if (!response.ok) throw new Error(t('A copied asset is unavailable in this app installation.'));
             if (cloud) response.body?.cancel().catch(() => {});
           }));
-          insertSelection(selection, position);
+          insertSelection(selection, position, false, true);
         } catch (error) { notify(error.message); }
         finally { uploads.current--; setUploading(uploads.current > 0); }
         return;
       }
       const text = event.clipboardData.getData('text/plain');
-      if (text.trim()) { event.preventDefault(); addText(flow.screenToFlowPosition(mouse.current), text); }
+      if (text.trim()) { event.preventDefault(); addText(pastePoint(), text, null, {}, undefined, true); }
     };
     const copy = event => {
       if (mcpLocked.current || modalOpen.current || event.target.closest('textarea,input,[contenteditable="true"]')) return;
@@ -3676,7 +3699,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     const box = canvasElement.current?.getBoundingClientRect(), [[left, top], [right, bottom]] = boardExtent(displayed, measureView(viewCache.current), 0);
     if (!box?.width || right <= left) return .15;
     const fit = Math.min(box.width / ((right - left) * 1.36), box.height / ((bottom - top) * 1.36));
-    return Math.max(fitFloor(), Math.min(.15, fit * .9));
+    return Math.max(fitFloor, Math.min(.15, fit * .9));
   }, [displayed]);
   const inputMemo = useRef(null);
   const inputs = useMemo(() => inputMemo.current = inputCounts(nodes, edges, inputMemo.current), [nodes, edges]);
@@ -3705,9 +3728,17 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   // A new connection animates for 300 ms; otherwise the edge list keeps its identity and React Flow skips it.
   const viewEdges = useMemo(() => effects.edges.size || numbered.size ? view.edges.map(edge => effects.edges.has(edge.id) ? { ...edge, type: 'feedback', className: 'feedback-edge' }
     : numbered.has(edge.id) && !edge.hidden ? numberedView(edge, numbered.get(edge.id)) : edge) : view.edges, [view.edges, effects.edges, numbered]);
-  const flowEdges = useMemo(() => view.copies.length ? [...viewEdges, ...view.copies] : viewEdges, [viewEdges, view.copies]);
+  // The overview draws every card and connection itself; React Flow keeps the cards, hidden, for selecting and moving.
+  const hiddenViews = useRef(new WeakMap()), hiddenNodes = nodes => nodes.map(node => {
+    if (node.hidden) return node;
+    let copy = hiddenViews.current.get(node);
+    if (!copy) hiddenViews.current.set(node, copy = { ...node, hidden: true });
+    return copy;
+  });
+  pageView.current = view;
+  const flowEdges = useMemo(() => overview ? noEdges : view.copies.length ? [...viewEdges, ...view.copies] : viewEdges, [overview, viewEdges, view.copies]);
   // An Alt-drag copy looks picked up, as the card under the pointer does in a plain drag (duplicate-drag.css).
-  const flowNodes = useMemo(() => dragCopy ? view.nodes.map(node => node.id === dragCopy ? { ...node, className: node.className ? `${node.className} dragging drag-copy` : 'dragging drag-copy' } : node) : view.nodes, [view.nodes, dragCopy]);
+  const flowNodes = useMemo(() => overview ? hiddenNodes(view.nodes) : dragCopy ? view.nodes.map(node => node.id === dragCopy ? { ...node, className: node.className ? `${node.className} dragging drag-copy` : 'dragging drag-copy' } : node) : view.nodes, [overview, view.nodes, dragCopy]);
   const fitNodes = useMemo(() => view.nodes.filter(node => node.selected && !node.hidden), [view.nodes]);
   const compareImages = useMemo(() => fitNodes.filter(node => node.type === 'image' && node.data.asset), [fitNodes]);
   const canCompare = compareImages.length >= 2;
@@ -3842,7 +3873,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     editText: (nodeId, text) => { if (mcpLocked.current) return; putNodesSoon(current => current.map(node => node.id === nodeId ? { ...node, data: { ...node.data, text } } : node)); markDirty(); },
     editCaption: (nodeId, caption) => { if (mcpLocked.current) return; putNodesSoon(current => current.map(node => node.id === nodeId ? { ...node, data: { ...node.data, caption } } : node)); markDirty(); },
     run, cancel, showRun, view: openSkeleton, viewTemplate: setTemplateDetails, fire: (...args) => effects.fire(...args), outputReady: nodeId => effects.outputReady(nodeId), outputFailed: nodeId => effects.outputFailed(nodeId),
-    nodesChanged, edgesChanged, connect, connectStart, connectEnd, connectionLines, nodeDragStart, nodeDrag, nodeDragStopped, moveStart, moveEnd, paneClick: () => setViewId(null),
+    nodesChanged, edgesChanged, connect, connectStart, connectEnd, connectionLines, nodeDragStart, nodeDrag, nodeDragStopped, moveStart, moveEnd, paneClick: event => { setViewId(null); if (overviewRef.current) overviewClick(event); },
     marqueeDown, shiftTextClick, nodeClick, marqueeEnd: () => { marquee.current = null; } };
   const historyPeople = useMemo(() => peopleInHistory(runs), [runs]), { person: historyPerson, runs: historyRuns } = runsBy(runs, historyPeople, historyBy);
   const videoInputs = useMemo(() => new Map(nodes.filter(isVideo).map(node => [node.id, videoConnectionInputs(nodes, edges, node.id)])), [nodes, edges]);
@@ -3916,11 +3947,31 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
     follow(flowStore.getState());
     return flowStore.subscribe(follow);
   }, []);
+  // Going into the overview hides the cards before React Flow draws a frame with all of them on screen.
+  const pageSize = useRef(0); pageSize.current = displayed.nodes.length;
+  const checkOverview = useRef(null);
+  useLayoutEffect(() => {
+    let timer = 0;
+    const check = resting => {
+      const next = overviewAt(pageSize.current, flowStore.getState().transform[2], overviewRef.current, resting);
+      if (next === overviewRef.current) return;
+      overviewRef.current = next; setOverview(next);
+      if (next) { flowStore.getState().setEdges(noEdges); flowStore.getState().setNodes(hiddenNodes(pageView.current.nodes)); }
+    };
+    checkOverview.current = check; check(true);
+    const stop = flowStore.subscribe((state, before) => {
+      if (state.transform[2] === before.transform[2]) return;
+      check(false); clearTimeout(timer);
+      if (overviewRef.current) timer = setTimeout(check, 140, true);
+    });
+    return () => { stop(); clearTimeout(timer); };
+  }, []);
+  useLayoutEffect(() => { checkOverview.current(true); }, [displayed.nodes.length]);
   // While the selection box is out, the board selects what it touches (see marqueeDown).
   useLayoutEffect(() => flowStore.subscribe(({ userSelectionActive, userSelectionRect: box, transform: [x, y, zoom], nodeLookup }, previous) => {
     if (!userSelectionActive || !box || box === previous.userSelectionRect || !marquee.current || mcpLocked.current) return;
     const area = { x: (box.x - x) / zoom, y: (box.y - y) / zoom, width: box.width / zoom, height: box.height / zoom };
-    const touched = boxTouches(nodeLookup.values(), area, { x: box.startX, y: box.startY });
+    const touched = boxTouches(overviewRef.current ? pageView.current.nodes : nodeLookup.values(), area, { x: box.startX, y: box.startY });
     // Connections it crosses, by the curves on screen: the box is in view, so every connection through it is drawn.
     for (const element of canvasElement.current?.querySelectorAll('.react-flow__edge[data-id]') || []) {
       if (element.classList.contains('pending-edge') || element.classList.contains('link-over')) continue;
@@ -3935,7 +3986,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
   useEffect(() => {
     if (!effects.pending.size) return;
     const viewport = flow.getViewport(), { width, height } = flowStore.getState(), far = crowded && canvasStore.get().detail === 'tiny';
-    for (const node of view.nodes) if (effects.pending.has(node.id) && (far || node.hidden || outsideViewport(node, viewport, width, height))) effects.outputReady(node.id);
+    for (const node of view.nodes) if (effects.pending.has(node.id) && (far || overviewRef.current || node.hidden || outsideViewport(node, viewport, width, height))) effects.outputReady(node.id);
   });
   const connectionLineStyle = useMemo(() => ({ stroke: connectionColor(connectionType), strokeWidth: 2 }), [connectionType]);
 
@@ -3972,11 +4023,11 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
           {historyPeople.map(person => <button type="button" key={person.name} aria-pressed={historyPerson === person.name} onClick={() => setHistoryBy(person.name)}><i style={person.color ? { background: person.color } : undefined}/>{person.name}<small>{person.count}</small></button>)}</div>}
         {[...historyRuns].reverse().map(run => { const remains = !busy(run) && boardNodeIds ? runRemains(run, boardNodeIds) : null; return <HistoryItem key={run.id} run={run} now={busy(run) ? now : 0} page={pages.length > 1 ? pageNames.get(runPage(run.page)) : ''} canCancel={!readOnly && (!cloud || run.by?.name === cloudSession.user.name)} canvas={canvas} deleted={remains?.deleted || 0} nowhere={!!remains?.nowhere}/>; })}</div>}
     </aside>
-    <main ref={canvasRef} data-board-tool={tool} style={{ '--laser-cursor': laserCursor(ownLaserColor) }} onClickCapture={annotationClick} onDoubleClickCapture={annotationClick} onTouchStartCapture={event => { if (toolRef.current !== 'select' && event.target.closest('.react-flow')) event.stopPropagation(); }} onPointerDownCapture={annotationDown} onPointerMoveCapture={annotationMove} onPointerUpCapture={event => annotationUp(event)} onPointerCancelCapture={event => annotationUp(event, true)} onLostPointerCapture={event => annotationUp(event, true)} className={`canvas${fileOver ? ' file-drag-over' : ''}`} inert={switching || !!transfer || !loaded ? true : undefined} onPointerMove={event => { mouse.current = { x: event.clientX, y: event.clientY }; cloudSession?.pointer(flow.screenToFlowPosition(mouse.current)); }} onPointerLeave={() => cloudSession?.pointer(null)} onDragOver={event => { event.preventDefault(); if (mcpLocked.current || readOnly) return; const types = [...event.dataTransfer.types]; if (types.includes(toolType)) event.dataTransfer.dropEffect = 'copy'; else if (types.includes('Files')) { event.dataTransfer.dropEffect = 'copy'; setFileOver(true); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFileOver(false); }} onDrop={event => { event.preventDefault(); setFileOver(false); if (mcpLocked.current || readOnly) return; const position = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); if ([...event.dataTransfer.types].includes(toolType)) dropTool(event.dataTransfer.getData(toolType), position, event.target); else addFiles([...event.dataTransfer.files], position); }}>
+    <main ref={canvasRef} data-board-tool={tool} data-overview={overview || undefined} style={{ '--laser-cursor': laserCursor(ownLaserColor) }} onClickCapture={annotationClick} onDoubleClickCapture={annotationClick} onTouchStartCapture={event => { if (toolRef.current !== 'select' && event.target.closest('.react-flow')) event.stopPropagation(); }} onPointerDownCapture={annotationDown} onPointerMoveCapture={annotationMove} onPointerUpCapture={event => annotationUp(event)} onPointerCancelCapture={event => annotationUp(event, true)} onLostPointerCapture={event => annotationUp(event, true)} className={`canvas${fileOver ? ' file-drag-over' : ''}`} inert={switching || !!transfer || !loaded ? true : undefined} onPointerMove={event => { mouse.current = { x: event.clientX, y: event.clientY }; mouseInside.current = true; cloudSession?.pointer(flow.screenToFlowPosition(mouse.current)); }} onPointerLeave={() => { mouseInside.current = false; cloudSession?.pointer(null); }} onDragOver={event => { event.preventDefault(); if (mcpLocked.current || readOnly) return; const types = [...event.dataTransfer.types]; if (types.includes(toolType)) event.dataTransfer.dropEffect = 'copy'; else if (types.includes('Files')) { event.dataTransfer.dropEffect = 'copy'; setFileOver(true); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFileOver(false); }} onDrop={event => { event.preventDefault(); setFileOver(false); if (mcpLocked.current || readOnly) return; const position = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }); if ([...event.dataTransfer.types].includes(toolType)) dropTool(event.dataTransfer.getData(toolType), position, event.target); else addFiles([...event.dataTransfer.files], position); }}>
       <div className="canvas-top">{loaded && <GenerationTray launching={!!starting} runs={runs} user={cloudSession?.user} viewer={viewer} onCancel={cancel} onFocus={showRun} onHistory={() => setTab('history')}/>}</div>
       <ReactFlow nodes={flowNodes} edges={flowEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onlyRenderVisibleElements elevateNodesOnSelect={false} onNodesChange={canvas.nodesChanged} onEdgesChange={canvas.edgesChanged} onConnect={canvas.connect} onConnectStart={canvas.connectStart} onConnectEnd={canvas.connectEnd} connectionLineStyle={connectionLineStyle} connectionLineComponent={ConnectionLine} connectionRadius={connectionRadius} onNodeDragStart={canvas.nodeDragStart} onNodeDrag={canvas.nodeDrag} onNodeDragStop={canvas.nodeDragStopped} onMoveStart={canvas.moveStart} onMoveEnd={canvas.moveEnd} onPaneClick={canvas.paneClick} zoomOnDoubleClick={tool === 'select'} nodesDraggable={tool === 'select' && !readOnly} nodesConnectable={tool === 'select' && !readOnly} elementsSelectable={tool === 'select'} defaultEdgeOptions={defaultEdgeOptions} translateExtent={extent} minZoom={minZoom} maxZoom={2} deleteKeyCode={null} panOnScroll selectionOnDrag={tool === 'select'} selectionMode={SelectionMode.Partial} panOnDrag={panButtons} selectionKeyCode={null} multiSelectionKeyCode={multiSelectKeys} onNodeClick={canvas.nodeClick} onPointerDownCapture={canvas.marqueeDown} onClickCapture={canvas.shiftTextClick} onPointerUp={canvas.marqueeEnd} onPointerCancel={canvas.marqueeEnd} proOptions={proOptions}>
         {!readOnly && !modalOpen.current && <CustomNodeActions node={selectedCount === 1 ? view.nodes.find(node => node.selected && !node.hidden && plainPrompt(node)) : null} tip={!discovery.used && templateTip && selectedCount === 1 ? view.nodes.find(node => node.id === templateTip.id && node.selected && !node.hidden) : null} actions={canvas} onDismiss={() => { if (cloud) track('tip_event', { tip: 'duplicate_to_custom_node', action: 'dismissed' }); setTemplateTip(null); }}/>}
-        <Background color="var(--grid)" gap={24} size={1}/><ConnectionNumbers/><SectionTitles sections={view.sections}/><SelectionBounds nodes={view.nodes}/><DeckAnimation page={activePage} groups={scoped.groups} nodes={view.nodes} edges={scoped.edges} links={view.edges} copies={view.copies} src={assetUrl}/>{cloudSession?.cursors(peer => resolvePage(pages, peer.page) === activePage)}<StrokePreview ref={strokePreview}/><LaserLayer ref={laserLayer}/><SectionPreview ref={sectionPreview}/>
+        {overview ? <BoardOverview view={view} page={activePage} src={assetUrl}/> : <Background color="var(--grid)" gap={24} size={1}/>}<ConnectionNumbers/><SectionTitles sections={view.sections}/><SelectionBounds nodes={view.nodes}/><DeckAnimation page={activePage} groups={scoped.groups} nodes={view.nodes} edges={scoped.edges} links={view.edges} copies={view.copies} src={assetUrl}/>{cloudSession?.cursors(peer => resolvePage(pages, peer.page) === activePage)}<StrokePreview ref={strokePreview}/><LaserLayer ref={laserLayer}/><SectionPreview ref={sectionPreview}/>
       </ReactFlow>
       {loaded && !scoped.nodes.length && !scoped.sections.length && tool === 'select' && <div className="empty-board"><div className="empty-glyph"><Icon name="branch" size={36}/></div><span className="eyebrow">{t('ONE IDEA. MANY DIRECTIONS.')}</span>{readOnly ? <><h2>{t('This page is empty')}</h2><p>{t('You can view this board but not change it.')}</p></> : <><h2>{t('What are you imagining?')}</h2><p>{t('Describe an image, then click Generate.')}</p><button className="primary-button" onClick={() => addText()}><Icon name="plus" size={16}/> {t('Add text prompt')}</button></>}</div>}
       {readOnly && <div className="view-only-banner" role="status"><Icon name="eye" size={15}/><span><strong>{t('View only.')}</strong> {cloudSession.editRequested ? t('You asked its owner for edit access. Editing turns on here as soon as they allow it.') : t('You can look around, but you can’t edit or generate on this board.')}</span>
@@ -3993,7 +4044,7 @@ function App({ boardId, boards, updateBoards, selectBoard, theme, setTheme, wait
           {!readOnly && <><AnnotationTools tool={tool} onTool={chooseTool} pen={pen} setPen={setPen} stickyColor={stickyColor} setStickyColor={setStickyColor} stamp={stamp} setStamp={setStamp} shape={shape} setShape={setShape} arrowColor={arrowColor} setArrowColor={setArrowColor} text={textStyle} setText={setTextStyle} drag={toolDrag}/><i className="toolbar-divider"/>
           <div className="toolbar-group"><button className="tool-button" data-tooltip={withShortcut(t('Undo'), 'edit.undo', shortcuts, mac)} aria-label={t('Undo')} onClick={() => undo()}><Icon name="undo" size={19}/></button><button className="tool-button" data-tooltip={withShortcut(t('Redo'), 'edit.redo', shortcuts, mac)} aria-label={t('Redo')} onClick={() => undo(true)}><Icon name="redo" size={19}/></button>
             <button className="tool-button" data-tooltip={canAlign ? t('Align selected nodes left to right') : t('Select nodes to align them')} aria-label={t('Auto-align selected nodes')} disabled={!canAlign} onClick={autoAlign}><Icon name="align" size={20}/></button><button className="tool-button" data-tooltip={canGroup ? withShortcut(t('Group selected nodes'), 'group.create', shortcuts, mac) : t('Select 2+ ungrouped nodes')} aria-label={t('Group selected nodes')} disabled={!canGroup} onClick={groupSelected}><Icon name="group" size={20}/></button>{selectedCount > 0 && <button className="tool-button" data-tooltip={t('Delete selected')} aria-label={t('Delete selected')} onClick={removeSelected}><Icon name="trash" size={18}/></button>}</div></>}</div>}
-        <div className="zoom-controls" role="group" aria-label={t('Zoom')}><button data-tooltip={t('Zoom out')} data-analytics-repeat aria-label={t('Zoom out')} onClick={() => flow.zoomOut({ duration: 150 })}><Icon name="minus" size={18}/></button><i/><button data-tooltip={fitNodes.length ? t('Fit selected nodes in view') : t('Fit all nodes in view')} aria-label={t('Fit canvas')} onClick={() => flow.fitView({ nodes: fitNodes.length ? fitNodes : undefined, duration: 300, padding: .2, maxZoom: 1 })}><Icon name="expand" size={17}/></button><i/><button data-tooltip={t('Zoom in')} data-analytics-repeat aria-label={t('Zoom in')} onClick={() => flow.zoomIn({ duration: 150 })}><Icon name="plus" size={18}/></button></div></div>
+        <div className="zoom-controls" role="group" aria-label={t('Zoom')}><button data-tooltip={t('Zoom out')} data-analytics-repeat aria-label={t('Zoom out')} onClick={() => flow.zoomOut({ duration: 150 })}><Icon name="minus" size={18}/></button><i/><button data-tooltip={fitNodes.length ? t('Fit selected nodes in view') : t('Fit all nodes in view')} aria-label={t('Fit canvas')} onClick={() => fitView({ nodes: fitNodes.length ? fitNodes : undefined, duration: 300, padding: .2, maxZoom: 1 })}><Icon name="expand" size={17}/></button><i/><button data-tooltip={t('Zoom in')} data-analytics-repeat aria-label={t('Zoom in')} onClick={() => flow.zoomIn({ duration: 150 })}><Icon name="plus" size={18}/></button></div></div>
     </main>{cloud && <input ref={modelInput} type="file" accept={modelInputAccept} multiple hidden onChange={event => { addFiles([...event.target.files], imageDrop.current || undefined); imageDrop.current = null; event.target.value = ''; }}/>}<input ref={fileInput} type="file" accept={cloud ? "image/png,image/jpeg,image/webp,image/gif,video/mp4,.mp4" : "image/png,image/jpeg,image/webp,image/gif"} multiple hidden onChange={event => { addFiles([...event.target.files], imageDrop.current || undefined); imageDrop.current = null; event.target.value = ''; }}/>
     {!cloud && <input ref={boardFileInput} type="file" accept=".conceptgraph,.zip" aria-label={t('Board archive file')} hidden onChange={event => { const file = event.target.files[0]; event.target.value = ''; importBoard(file); }}/>}
     {boardForm === 'delete' && <div className="board-modal" data-analytics-area="dialog:Delete board" role="dialog" aria-modal="true" aria-labelledby="board-delete-title"><form onSubmit={deleteBoard}><h2 id="board-delete-title">{t('Delete “{name}”?', { name: currentBoard?.name ?? '' })}</h2>

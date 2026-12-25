@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pages with more than 1,500 nodes zoom out to the whole page: from afar the page is drawn as one light picture, in which cards can still be selected and moved. Pasted images, nodes and text land with their middle under the pointer.
+
 - Custom nodes can have variables: text, a number or a list to choose from, mentioned in the instructions as `{{name}}`. Each prompt made from the custom node shows a field per variable and sends the instructions with its values filled in. MCP: `create_template` and `update_template` take `variables`; `add_template_node` and `update_node` set a prompt’s values.
 
 - Cloud board editors can select objects by clicking an image, then change the font, colour or material, move or remove the object, or apply a custom edit with Nano Banana 3. MCP supports point-based edits through `edit_object`.
