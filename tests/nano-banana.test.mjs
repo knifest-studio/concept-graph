@@ -659,6 +659,30 @@ runtimeTest('a call Google will not run in the background is sent once more as i
   assert.deepEqual([run.status, run.error, calls.length, run.failure.attempts], ['failed', 'Nano Banana is busy right now. Try again in a minute.', 3, 2]);
 });
 
+runtimeTest('a call lost on the way to Google (520) is sent once more as it was, and only once', async t => {
+  const { request, cookie, board, boardRoom, settle, directory } = cloudSetup(t);
+  boardRoom.resendDelay = 0;
+  const lead = await cookie('lead@studio.example');
+  const start = async () => { const { run } = await (await request(`/api/boards/${board.id}/nano`, { method: 'POST', cookie: lead, data: { nodeId: 'p' } })).json(); await settle(); await settle(); return boardRoom.document.getMap('runs').get(run.id); };
+  const lost = () => new Response('<html>520</html>', { status: 520, headers: { 'cf-ray': '8f00aa11bb22cc33-WAW' } }), finished = () => Response.json(interaction([png(200, 100)]));
+  let answers = [lost, finished];
+  const calls = slowGemini(t, { plain: () => answers.shift()() });
+  let run = await start();
+  assert.deepEqual([run.status, run.count, run.failure], ['completed', 1, undefined]);
+  // Not in the background: the call was lost, not slow.
+  assert.deepEqual(sent(calls), ['POST /', 'POST /']);
+  assert.deepEqual(calls[1].body, calls[0].body);
+  assert.equal(directory.nanoUsage('lead@studio.example').usedToday, 1);
+  // One resend in all, whichever of the network's codes comes second.
+  for (const [second, status] of [[lost, 520], [gaveUp, 524]]) {
+    answers = [lost, second, finished]; calls.length = 0;
+    run = await start();
+    assert.deepEqual([run.status, run.error, calls.length], ['failed', `Nano Banana failed (${status}). Try again.`, 2]);
+    assert.deepEqual(run.failure, { status, json: false, ray: '8f00aa11bb22cc33-WAW', attempts: 2 });
+  }
+  assert.equal(directory.nanoUsage('lead@studio.example').usedToday, 1);
+});
+
 runtimeTest('a background call that fails or is lost ends the run with what happened, is not sent again, and is removed from Google', async t => {
   const { request, cookie, board, boardRoom, settle, directory } = cloudSetup(t);
   boardRoom.pollDelays = [0];

@@ -118,6 +118,8 @@ export class BoardRoom extends YServer {
   retryDelays = forbiddenRetryDelays;
   // Waits between looks at a Nano Banana call that runs in the background; tests shorten them.
   pollDelays = backgroundPollDelays;
+  // The pause before a call lost on the way to its provider is sent again.
+  resendDelay = 1000;
   // How long a room that starts again waits for its tabs before it goes on with its runs; tests shorten it.
   restartDelay = restartDelay;
   // AIMoCap client options (cloud/mocap.mjs): poll intervals in ms and a fetch stand-in; tests set them.
@@ -1797,6 +1799,12 @@ export class BoardRoom extends YServer {
   // call Google will not run that way is sent once more as it was. `watch.first` asks for the background from the
   // start, `watch.slow` is told when a call starts over there, and `watch.facts` is how far it has got.
   // `watch.images` holds the references left out of the request's text (request-body.mjs).
+  //
+  // The other codes of Cloudflare's network (520–523: the connection to the provider broke or gave "an empty, unknown, or
+  // unexpected response", https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-520/,
+  // read 2026-12-28) are no answer of the provider's either, and say nothing of how long the call takes: after a short
+  // pause it is sent once more as it was. On Dec 28 2026 a Layers call failed with a 520 after 33 s. One resend in all,
+  // whichever of these codes came first: the provider may have done, and billed, the work of the call that was lost.
   async providerCall(url, init, signal, gpt, limits, watch = {}) {
     const read = response => readImageResponse(response, { ...limits, name: gpt ? 'GPT Image' : 'Nano Banana' });
     // Only Google's calls: an OpenAI request can end with the same field and means something else by it.
@@ -1835,6 +1843,11 @@ export class BoardRoom extends YServer {
         gaveUp = true;
         background = can && !facts.background;
         if (background) watch.slow?.();
+        continue;
+      }
+      if (response.status >= 520 && response.status <= 523 && !gaveUp && (!facts.background || facts.background === 'refused')) {
+        gaveUp = true;
+        await abortableDelay(this.resendDelay, signal);
         continue;
       }
       const misplaced = gpt && retriesForbidden(response.status, body);
